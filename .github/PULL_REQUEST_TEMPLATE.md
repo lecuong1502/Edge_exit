@@ -2,11 +2,8 @@
 <!-- What does this PR change, and why? -->
 
 ## Type of change
-- [ ] Bug fix
-- [ ] New feature / method
-- [ ] Experiment (new traces or results)
-- [ ] Documentation
-- [ ] Refactor
+<!-- Keep the types that apply: feat | fix | exp | docs | refactor (matches the commit prefix). Not a checklist, so it does not count toward GitHub's task progress. -->
+Type: feat | fix | exp | docs | refactor
 
 ## Checklist
 - [ ] Written in English (code, comments, docs, commit messages)
