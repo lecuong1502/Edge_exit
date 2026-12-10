@@ -1,6 +1,6 @@
 # EdgeExit System Specification
 
-Version 0.1 (2026-12-10). Status: **accepted design, nothing implemented yet.**
+Version 0.1 (2026-12-10). Status: **accepted design; build scaffold implemented (#2), engine not yet.**
 
 This document specifies what we build to answer the research questions in [`RESEARCH_PLAN.md`](RESEARCH_PLAN.md). Architectural decisions and their reasons are in [`adr/`](adr/), and terms are defined in [`../CONTEXT.md`](../CONTEXT.md). When this spec and the research plan disagree, the ADRs win, then this spec, then the plan.
 
@@ -67,14 +67,14 @@ This document specifies what we build to answer the research questions in [`RESE
 │   │   ├── signals/                # signal extractors
 │   │   ├── steering/               # logits processors (NoWait, logit penalty)
 │   │   └── measure/                # CUDA events, NVML energy counter, thermal/clock log
-│   ├── exitrules/                  # stopping rules (pure C++, no CUDA)
+│   ├── exitrules/                  # stopping rules (pure C++, no CUDA): include/, src/, tests/
 │   ├── tools/                      # CLI entry points: nanoinfer, edgeexit-replay
 │   └── tests/                      # GoogleTest
 ├── edgeexit/                       # Tier 2: Python package
 │   ├── runspec/  quant/  oracle/  probes/  fidelity/  eval/  analysis/
 ├── tests/                          # pytest for the Python tier
 ├── configs/                        # run, sweep, and model configs (YAML)
-├── third_party/                    # vendored code, each with LICENSE and pinned version
+├── third_party/                    # third-party inventory (README.md) and licenses; pinned versions
 ├── data/                           # git-ignored: checkpoints, traces, signals, results
 └── docs/  SPEC.md  RESEARCH_PLAN.md  adr/  gates/
 ```

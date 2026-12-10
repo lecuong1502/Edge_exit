@@ -13,6 +13,7 @@ if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
   set(CMAKE_BUILD_TYPE Release CACHE STRING "Build type" FORCE)
 endif()
 add_compile_options($<$<COMPILE_LANGUAGE:CXX>:-Wall$<SEMICOLON>-Wextra$<SEMICOLON>-Wpedantic>)
+add_compile_definitions(EDGEEXIT_VERSION="${PROJECT_VERSION}")
 
 include(CTest)
 if(BUILD_TESTING)
@@ -36,13 +37,18 @@ if(EDGEEXIT_ENABLE_CUDA)
   # architecture. Bitwise determinism depends on this (ADR-0003).
   if(DEFINED CMAKE_CUDA_ARCHITECTURES AND NOT CMAKE_CUDA_ARCHITECTURES STREQUAL "89-real")
     message(FATAL_ERROR
-      "NanoInfer supports sm_89 only (ADR-0003); do not set CMAKE_CUDA_ARCHITECTURES "
-      "(got '${CMAKE_CUDA_ARCHITECTURES}').")
+      "NanoInfer builds SASS for sm_89 only (ADR-0003): leave CMAKE_CUDA_ARCHITECTURES "
+      "unset or set it to 89-real (got '${CMAKE_CUDA_ARCHITECTURES}').")
   endif()
   set(CMAKE_CUDA_ARCHITECTURES 89-real)
   enable_language(CUDA)
   set(CMAKE_CUDA_STANDARD 20)
   set(CMAKE_CUDA_STANDARD_REQUIRED ON)
-  find_package(CUDAToolkit 12.9 REQUIRED)
+  # Pin the toolkit minor version: a different ptxas may emit different SASS, which
+  # would break bitwise identity between machines (ADR-0003).
+  find_package(CUDAToolkit REQUIRED)
+  if(NOT CUDAToolkit_VERSION_MAJOR EQUAL 12 OR NOT CUDAToolkit_VERSION_MINOR EQUAL 9)
+    message(FATAL_ERROR "NanoInfer requires CUDA 12.9.x (found ${CUDAToolkit_VERSION}).")
+  endif()
   add_subdirectory(nanoinfer)
 endif()

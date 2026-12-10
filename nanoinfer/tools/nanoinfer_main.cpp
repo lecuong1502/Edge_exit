@@ -1,6 +1,7 @@
 // nanoinfer: command-line entry point of the engine (docs/SPEC.md §5).
 // Subcommands generate, signals, answers, and run are added by later milestones.
 #include "nanoinfer/device.h"
+#include "nanoinfer/version.h"
 
 #include <exception>
 #include <iostream>
@@ -18,7 +19,7 @@ constexpr std::string_view kUsage =
 int cmd_device() {
   const nanoinfer::DeviceInfo info = nanoinfer::query_device(0);
   std::cout << "device 0: " << info.name << "\n"
-            << "  compute capability: sm_" << info.cc_major << info.cc_minor << "\n"
+            << "  compute capability: " << nanoinfer::arch_name(info) << "\n"
             << "  SMs: " << info.sm_count << "\n"
             << "  memory: " << (info.total_memory_bytes >> 20) << " MiB\n";
   if (const auto reason = nanoinfer::unsupported_reason(info)) {

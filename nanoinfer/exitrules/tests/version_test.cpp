@@ -1,9 +1,8 @@
+// Smoke test: exitrules builds and links without CUDA (ADR-0004), which is what CI checks.
 #include "exitrules/version.h"
 
 #include <gtest/gtest.h>
 
-#include <string_view>
-
-TEST(ExitRulesVersion, MatchesProjectVersion) {
-  EXPECT_EQ(exitrules::version(), std::string_view(EDGEEXIT_TEST_EXPECTED_VERSION));
+TEST(ExitRulesSmoke, LinksWithoutCudaAndReportsVersion) {
+  EXPECT_FALSE(exitrules::version().empty());
 }

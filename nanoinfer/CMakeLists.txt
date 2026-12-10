@@ -1,9 +1,7 @@
 # NanoInfer: the C++/CUDA engine (ADR-0001). sm_89 only (ADR-0003).
-add_library(nanoinfer src/device.cu src/device_check.cpp)
-add_library(edgeexit::nanoinfer ALIAS nanoinfer)
+add_library(nanoinfer src/device.cu src/device_check.cpp src/version.cpp)
 target_include_directories(nanoinfer PUBLIC include)
 target_link_libraries(nanoinfer PUBLIC CUDA::cudart)
-target_compile_definitions(nanoinfer PRIVATE EDGEEXIT_VERSION="${PROJECT_VERSION}")
 
 add_executable(nanoinfer_cli tools/nanoinfer_main.cpp)
 set_target_properties(nanoinfer_cli PROPERTIES OUTPUT_NAME nanoinfer)

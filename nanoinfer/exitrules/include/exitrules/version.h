@@ -4,7 +4,7 @@
 
 namespace exitrules {
 
-// Project version (from CMake's project()), recorded in replay manifests.
+// Project version, from CMake's project().
 std::string_view version() noexcept;
 
 }  // namespace exitrules

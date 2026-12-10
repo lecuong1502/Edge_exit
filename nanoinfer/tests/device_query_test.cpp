@@ -6,8 +6,7 @@
 TEST(QueryDevice, ReportsSupportedSm89Device) {
   const nanoinfer::DeviceInfo info = nanoinfer::query_device(0);
   EXPECT_FALSE(info.name.empty());
-  EXPECT_EQ(info.cc_major, 8);
-  EXPECT_EQ(info.cc_minor, 9);
+  EXPECT_EQ(nanoinfer::arch_name(info), "sm_89");
   EXPECT_GT(info.sm_count, 0);
   EXPECT_GT(info.total_memory_bytes, 0U);
   EXPECT_FALSE(nanoinfer::unsupported_reason(info).has_value());

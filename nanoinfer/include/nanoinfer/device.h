@@ -3,7 +3,6 @@
 #include <cstddef>
 #include <optional>
 #include <string>
-#include <string_view>
 
 namespace nanoinfer {
 
@@ -19,12 +18,12 @@ struct DeviceInfo {
 // Queries device `index` through the CUDA runtime. Throws std::runtime_error on failure.
 DeviceInfo query_device(int index);
 
+// Architecture name such as "sm_89".
+std::string arch_name(const DeviceInfo& info);
+
 // Returns why NanoInfer cannot run on `info`, or nullopt if it can.
 // NanoInfer runs only on sm_89 (Ada), so that kernels give bitwise-identical results on every
 // device it accepts (ADR-0003).
 std::optional<std::string> unsupported_reason(const DeviceInfo& info);
-
-// Project version (from CMake's project()), recorded in every manifest.
-std::string_view version() noexcept;
 
 }  // namespace nanoinfer

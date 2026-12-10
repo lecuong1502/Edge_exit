@@ -15,7 +15,7 @@ Read these before non-trivial work:
 | [`CONTEXT.md`](CONTEXT.md) | Glossary. Use these terms exactly in code, docs, and commits. |
 | [`docs/RESEARCH_PLAN.md`](docs/RESEARCH_PLAN.md) | Research questions, hypotheses, related work, paper outline |
 
-Status: design accepted on 2026-12-10, no code yet. The current milestone is **N1** (see `docs/SPEC.md` §10).
+Status: design accepted on 2026-12-10; build scaffold in place (#2). The current milestone is **N1** (see `docs/SPEC.md` §10).
 
 ## Architecture in one screen
 
@@ -41,9 +41,9 @@ Status: design accepted on 2026-12-10, no code yet. The current milestone is **N
 - Build and test commands. Ninja and clang-format come from the project's dev dependencies, so run them through `uv run`; only CMake ≥ 3.28 and the CUDA toolkit are system requirements.
   ```bash
   uv sync                                                     # Python tier + ninja + clang-format
-  uv run cmake -S . -B build -G Ninja                         # sm_89 only; never set CMAKE_CUDA_ARCHITECTURES
+  uv run cmake -S . -B build -G Ninja                         # builds sm_89 SASS only (89-real); CUDA 12.9.x required
   uv run cmake --build build
-  ctest --test-dir build --output-on-failure                  # all C++ tests (needs the sm_89 GPU)
+  ctest --test-dir build --output-on-failure                  # all C++ tests ("gpu"-labelled ones need the sm_89 GPU)
   ctest --test-dir build -LE gpu                              # skip tests labelled "gpu"
   uv run pytest                                               # Python tests
   uv run ruff check . && uv run ruff format --check .
