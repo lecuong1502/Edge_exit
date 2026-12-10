@@ -1,0 +1,268 @@
+# EdgeExit System Specification
+
+Version 0.1 (2026-12-10). Status: **accepted design, nothing implemented yet.**
+
+This document specifies what we build to answer the research questions in [`RESEARCH_PLAN.md`](RESEARCH_PLAN.md). Architectural decisions and their reasons are in [`adr/`](adr/), and terms are defined in [`../CONTEXT.md`](../CONTEXT.md). When this spec and the research plan disagree, the ADRs win, then this spec, then the plan.
+
+---
+
+## 1. Scope
+
+**In scope**
+- NanoInfer: a from-scratch C++/CUDA inference engine for small decoder-only reasoning models on sm_89 GPUs. It covers trace generation, the signal pass, exit-answer generation, and online runs with latency and energy measurement.
+- `exitrules`, a C++ library of stopping rules, and the `edgeexit-replay` CLI.
+- A Python offline tier: quantized checkpoint building, golden files, run specs, probe training, fidelity checks, grading, analysis.
+- The Bounded-Entropy Probe (BEP) as a signal extractor, in PyTorch first (for prototyping, offline) and then as a fused CUDA kernel in NanoInfer.
+
+**Out of scope**
+- Python on any measured path (ADR-0002).
+- GPUs other than sm_89 (ADR-0003).
+- A tokenizer inside the engine (ADR-0006).
+- Paged attention, continuous batching, multi-GPU, and serving APIs.
+- Speculative-decoding methods (SpecExit). They are discussed in the paper, not run.
+
+---
+
+## 2. Architecture
+
+```
+               Python tier (offline, edgeexit/)                    C++/CUDA tier (nanoinfer/)
+ ┌──────────────────────────────────────────────┐   files   ┌─────────────────────────────────────┐
+ │ quant/    build BF16/FP8/W4/W3 checkpoints   │ ────────► │ load safetensors                    │
+ │ runspec/  chat template + tokenize → IDs     │ ────────► │ nanoinfer generate   → traces       │
+ │ oracle/   HF golden files                    │ ────────► │ nanoinfer signals    → signals      │
+ │ probes/   train hidden-state probes → weights│ ────────► │ nanoinfer answers    → exit answers │
+ │ fidelity/ run original method code           │           │ nanoinfer run        → measurements │
+ │ eval/     detokenize + grade                 │ ◄──────── │ edgeexit-replay (no CUDA)           │
+ │ analysis/ stats, Pareto, figures             │ ◄──────── │   → exit decisions (JSONL)          │
+ └──────────────────────────────────────────────┘           └─────────────────────────────────────┘
+```
+
+**End-to-end flow for one (model, precision, benchmark, seed):**
+1. `edgeexit.runspec` writes a run spec, all in token IDs.
+2. `nanoinfer generate` produces full traces (static batch, deterministic).
+3. `nanoinfer signals` computes every registered signal at its checkpoints over the stored traces.
+4. `edgeexit-replay` applies each stopping rule × threshold grid to the signals and emits exit positions.
+5. `nanoinfer answers` generates exit answers only at the distinct (query, exit position, exit suffix) triples requested in step 4, plus the label checkpoints (§6.6). Results are cached by key.
+6. `edgeexit.eval` detokenizes and grades, and `edgeexit.analysis` aggregates.
+7. For selected combinations, `nanoinfer run` performs online runs at batch 1 on the measurement GPU, and the results are checked against replay (§9, T5).
+
+---
+
+## 3. Repository layout
+
+```
+.
+├── AGENTS.md  CLAUDE.md  CONTEXT.md  README.md
+├── CMakeLists.txt                  # top-level C++/CUDA build (sm_89 only)
+├── pyproject.toml  uv.lock         # Python tier, project-local .venv/
+├── nanoinfer/                      # Tier 1: C++/CUDA
+│   ├── include/nanoinfer/          # public headers
+│   ├── src/
+│   │   ├── io/                     # safetensors (mmap), run spec reader, trace/signal writers
+│   │   ├── model/                  # qwen2, qwen3, llama graphs
+│   │   ├── kernels/                # rmsnorm, rope, attention, gemv, fp8 gemv, online softmax/entropy, bep
+│   │   ├── quant/                  # adapters over vendored Marlin / exllamav2 kernels
+│   │   ├── runtime/                # static KV cache, CUDA graphs, static batch, Philox sampler
+│   │   ├── signals/                # signal extractors
+│   │   ├── steering/               # logits processors (NoWait, logit penalty)
+│   │   └── measure/                # CUDA events, NVML energy counter, thermal/clock log
+│   ├── exitrules/                  # stopping rules (pure C++, no CUDA)
+│   ├── tools/                      # CLI entry points: nanoinfer, edgeexit-replay
+│   └── tests/                      # GoogleTest
+├── edgeexit/                       # Tier 2: Python package
+│   ├── runspec/  quant/  oracle/  probes/  fidelity/  eval/  analysis/
+├── tests/                          # pytest for the Python tier
+├── configs/                        # run, sweep, and model configs (YAML)
+├── third_party/                    # vendored code, each with LICENSE and pinned version
+├── data/                           # git-ignored: checkpoints, traces, signals, results
+└── docs/  SPEC.md  RESEARCH_PLAN.md  adr/  gates/
+```
+
+---
+
+## 4. NanoInfer engine
+
+### 4.1 Models
+
+| Model | Architecture | Role | Notes |
+|---|---|---|---|
+| DeepSeek-R1-Distill-Qwen-1.5B | Qwen2 (QKV bias, tied embeddings, 28L, 2 KV heads) | Main | First model through N1 |
+| Qwen3-1.7B (thinking mode) | Qwen3 (QK-norm, tied embeddings, 28L, 8 KV heads) | Main | BF16 does not fit at 32K on 6 GB; BF16 traces come from a trace GPU |
+| OpenReasoning-Nemotron-1.5B | Qwen2 (same shape as R1-Distill-1.5B) | Main | No extra engine work |
+| Llama-3.1-Nemotron-Nano-4B-v1.1 | Llama (llama3 RoPE, untied embeddings, 32L, 8 KV heads, 128K vocab) | Extension subset | W4-AWQ + FP8 KV only; reasoning toggled by system prompt `detailed thinking on` |
+
+Shapes above come from the models' `config.json`. The engine reads them from the config at load time and never hard-codes them.
+
+### 4.2 Precisions
+
+| Code | Weights | KV cache | Kernel source |
+|---|---|---|---|
+| BF16 | BF16 | BF16 | own |
+| FP8 | FP8 E4M3 (W8A8) | BF16 | own FP8 GEMV (cuBLASLt only if proven invariant) |
+| W4-AWQ, W4-GPTQ | INT4, group 128 | BF16 | vendored Marlin, audited for invariance (§4.4) |
+| W3 | INT3 GPTQ | BF16 | vendored exllamav2, audited |
+| W4-AWQ + KV8 | INT4 | FP8 | extension subset only |
+
+The LM head precision follows whatever the checkpoint builder produces. The builder's default must be recorded in the manifest, because Part G depends on it (`RESEARCH_PLAN.md` §6.3).
+
+### 4.3 Runtime
+
+- Batch-1 decode with CUDA graphs captured per context-length bucket, and a static batch mode (B ≤ 16) for trace generation.
+- A static, preallocated KV cache sized from the run spec's maximum length (32K tokens by default).
+- Sampling uses temperature and top-p from the run spec. Random draws come from Philox keyed by (seed, query_id, position).
+- KV fork for side branches (DEER trial answers, Dynasor probes, exit answers): the side branch reuses the prefix KV and never writes into the main sequence's cache.
+- Phase timing with CUDA events: prefill, decode, probe, answer.
+
+### 4.4 Determinism contract (ADR-0003)
+
+For a fixed (checkpoint, run spec, query, seed), the logits at every position are bitwise identical whatever the batch size and the sm_89 device. Kernels on the decode path:
+- use a reduction order that does not depend on batch size, grid size, or SM count;
+- use no atomics in reductions;
+- choose no split-K or tile shape at runtime based on batch size or the hardware.
+
+Any kernel that cannot meet this is not allowed on the decode path. Prefill may use a different kernel only if the resulting KV cache and logits are still bitwise identical to processing the same tokens through the decode path; otherwise prefill uses the decode kernels.
+
+### 4.5 Memory budget (6 GB measurement GPU, 32K context, batch 1)
+
+Rough estimates from `config.json` shapes, to be replaced by measured values:
+
+| Model | Weights W4 (LM head BF16) | KV BF16 @ 32K | Fits? |
+|---|---|---|---|
+| R1-Distill-Qwen-1.5B | ≈ 1.1 GB | ≈ 0.94 GB | yes (B ≈ 4 for trace generation) |
+| Qwen3-1.7B | ≈ 1.3 GB | ≈ 3.7 GB | yes, B = 1 |
+| OpenReasoning-Nemotron-1.5B | ≈ 1.1 GB | ≈ 0.94 GB | yes |
+| Nemotron-Nano-4B | ≈ 3.4 GB incl. untied embeddings | ≈ 4.3 GB (≈ 2.1 GB with FP8 KV) | only with FP8 KV |
+
+---
+
+## 5. Command-line interfaces
+
+All CLIs take a config file plus overrides, and write outputs together with a manifest (§6.1). These are draft signatures and may be refined during N1–N3, but any change must be recorded here.
+
+| Command | Input | Output |
+|---|---|---|
+| `nanoinfer generate --spec <runspec> --precision <code> --batch <B> --out <dir>` | run spec, checkpoint | `traces.jsonl` + manifest |
+| `nanoinfer signals --traces <dir> --extractors <list> --out <dir>` | traces, probe weights | `signals/<extractor>@<version>.jsonl` (+ `hidden/` for dev/train) |
+| `nanoinfer answers --traces <dir> --requests <file> --out <dir>` | traces, (query, position, suffix) requests | `answers.jsonl` (cached by key) |
+| `nanoinfer run --spec <runspec> --method <name> --config <cfg> --out <dir>` | run spec, method config | per-query outputs + `measurements.jsonl` |
+| `edgeexit-replay --signals <dir> --rules <sweep.yaml> --out <file>` | signals | exit decisions JSONL |
+| `python -m edgeexit.runspec`, `.quant`, `.oracle`, `.probes`, `.fidelity`, `.eval`, `.analysis` | — | offline-tier entry points |
+
+---
+
+## 6. Data contracts (schema v1, draft)
+
+All files are UTF-8 JSONL or raw little-endian binary with a JSON index. Each output directory has a `manifest.json`, and readers refuse to read a schema or provenance mismatch (ADR-0005).
+
+### 6.1 Manifest
+`schema_version`, `kind` (runspec | traces | signals | answers | decisions | measurements), `nanoinfer_commit`, `model_id` + `model_revision`, `precision`, `lm_head_dtype`, `checkpoint_sha256`, `benchmark` + `split`, `seeds`, `sampling` (temperature, top_p, max_new_tokens), `extractors` (name@version list), `device` (name, driver, CUDA, SM count), `created_at`, `inputs` (manifests of the input files, by hash).
+
+### 6.2 Run spec
+One record per query: `query_id`, `prompt_ids`, `gold_answer` (for grading only; never read by the engine). Global fields: the `cue_ids` sets, `step_boundary_ids`, `think_end_ids`, the method-specific inserted strings as ID sequences (`probe_prompts`), `exit_suffixes`, `answer_delimiters`, and the sampling settings.
+
+### 6.3 Trace
+One record per (query, seed): `query_id`, `seed`, `output_ids`, `sampled_logprobs`, `finish_reason` (eos | max_tokens), `think_end_pos`.
+
+### 6.4 Signals
+One file per extractor version. Each record covers one (query, seed): `checkpoint_kind`, `positions[]`, `values[]` (scalar or small vector per position), and the extractor's probe cost counters (`probe_tokens`, `probe_forwards`). Per-token extractors (ROM) store one value per generated token. Hidden states for the dev/train split are stored at `hidden/<layer>.bf16.bin` plus `hidden/index.jsonl`.
+
+### 6.5 Exit decisions
+One record per (query, seed, rule, config): `exit_pos` (or `null` for no exit), `exit_suffix_id`, `checkpoints_evaluated`.
+
+### 6.6 Correctness labels
+These are used for calibration analysis (AUROC, ECE) and for exit regret. An exit answer is generated and graded at every `step` checkpoint of the eval traces, possibly with a stride. The stride is fixed after the pilot measures the cost (§11).
+
+### 6.7 Measurements
+One record per online query: per-phase times (prefill, decode, probe, answer) from CUDA events, total energy (mJ) from the NVML counter difference, idle baseline, GPU clocks, temperature trace summary, peak VRAM, and token counts.
+
+---
+
+## 7. Methods
+
+Every method is a signal extractor (in NanoInfer) plus a stopping rule (in `exitrules`), except steering methods, which are logits processors that run online and change generation. Checkpoint kinds and thresholds come from each method's paper and reference code and are confirmed in the fidelity check.
+
+| Method | Signal extractor | Checkpoint kind | Probe type | Stopping rule | Reference code | Fidelity |
+|---|---|---|---|---|---|---|
+| Full CoT | none | — | — | never exit | — | — |
+| Budget forcing [19] | none | every token | — | exit at budget B | — | — |
+| NoThinking [20] | prompt variant (empty think) | — | — | — | — | — |
+| Answer stability (simple) | probe answer IDs | every N | P1 | k identical in a row | — | — |
+| DEER [2] | trial-answer confidence | cue | P1 | confidence ≥ θ | yes | 2-level |
+| Dynasor-CoT [9][10] | probe answer IDs | every N | P1 | k identical (Certaindex) | yes | 2-level |
+| EAT [11] | entropy after `</think>` | step | P2 | EMA variance < θ | check | 2-level if code exists |
+| EAT + BEP | entropy bounds | step | P2 (bounded) | same rule; decide from bounds, fall back if inconclusive | — | agreement with EAT |
+| Linear probe [12] | probe on hidden state | step | P3 | p ≥ θ | check | 2-level if code exists |
+| LYNX [13] | probe on hidden state | cue | P3 | conformal threshold | check | 2-level if code exists |
+| ROM [14] | streaming head score | every token | P3 | score ≥ θ | yes | 2-level |
+| TERMINATOR [16], BLADE [15], DTSR [17] | per paper | per paper | per paper | per paper | check | optional; only if time |
+| NoWait [18] | — (steering) | — | — | — | yes | outcome only |
+| Logit penalty [4] | — (steering) | — | — | — | check | outcome only |
+
+Thresholds are tuned on a held-out dev split, never on the test set (`RESEARCH_PLAN.md` §8.5). Each method's module docstring cites the paper (title, authors, arXiv ID) and states whether it was reimplemented from code or from the paper.
+
+---
+
+## 8. Fidelity check
+
+Every method with public reference code passes both levels on R1-Distill-Qwen-1.5B at BF16 before it is used in the matrix:
+
+1. **Signal level.** The reference code and NanoInfer receive identical prefixes (identical token IDs, at least 30 prefixes from MATH-500), and the signal values must agree within a BF16 tolerance stated per signal.
+2. **Outcome level.** On 100 MATH-500 queries, token reduction must agree within 5 percentage points, and accuracy must fall within the bootstrap 95% CI of the reference.
+
+Methods without reference code are marked "reimplemented from paper", with every interpretation listed in the appendix. The reference code runs only in the Python tier (`edgeexit/fidelity/`). For Dynasor-CoT, the check also reports how often token-ID answer comparison and string comparison disagree (ADR-0006).
+
+---
+
+## 9. Mandatory tests
+
+| ID | Test | Gate |
+|---|---|---|
+| T1 | Each kernel matches golden files within its tolerance (golden files made by `edgeexit.oracle` from HF/PyTorch) | Merge |
+| T2 | Full-model logits for fixed prompts match HF golden files within tolerance, per model and precision | N1 / N3 |
+| T3 | Bitwise identity of logits at batch 1 vs batch 4 on the same device | N2 |
+| T4 | Bitwise identity between the RTX 4050 and a trace GPU (hash of logits for fixed sequences) | Before using any trace-GPU output |
+| T5 | Online exit decisions equal `edgeexit-replay` decisions on 100% of a ≥ 50-query × 2-config subset | B4 |
+| T6 | Run-spec IDs equal the IDs from HF tokenizer + chat template | Merge |
+| T7 | `exitrules` unit tests on synthetic signal sequences | Merge |
+| T8 | BEP soundness: whenever BEP decides without fallback, the decision equals the full-head decision (including FP16/FP32 accumulation error) | B8 |
+| T9 | Energy measurement repeatability: run-to-run variation < ~5% on a fixed workload (target) | B6 |
+
+---
+
+## 10. Milestones and gates
+
+| By | Milestone | Done when |
+|---|---|---|
+| 2026-12-27 | **N1**: safetensors loader, Qwen2 BF16 forward, greedy decode | T1, T2 on R1-Distill-Qwen-1.5B |
+| 2027-01-12 | **N2**: static KV cache, Philox sampler, CUDA graphs, static batch, CUDA events, NVML | T3 |
+| 2027-01-31 | **N3**: W4-AWQ/GPTQ, W3, FP8 kernels; Qwen3 graph; first BF16 and W4 traces (= B1–B2) | MATH-500 accuracy close to published numbers [3][4] |
+| 2027-02-28 | B3–B6: methods, signal pass, replay, T5, energy module, pilot, rental-gate evaluation | Table 1 v1 on one model |
+| 2027-03-31 | B7: full matrix | Tables 1 and 2; **Part G go/no-go** |
+| 2027-04-30 | B8–B10: BEP (PyTorch, then fused kernel), end-to-end online runs | Table 3 |
+| 2027-05-20 | Ablations, writing | Complete draft |
+| ~2027-05-28 | ARR submission | — |
+
+**Fallback (decided 2026-12-10):** if N3 is not done by 2027-01-31, Part G shrinks to an LM-head overhead analysis (no new method), the Nemotron-Nano-4B extension subset is cut, and the target stays EMNLP 2027 (Findings acceptable).
+
+**Rental gate (ADR-0008):** the evidence goes in `docs/gates/rental.md`. Rent only after the author approves, within the $30 cap.
+
+---
+
+## 11. Measurement protocol
+
+The full protocol is in `RESEARCH_PLAN.md` §6.5. The facts below were verified on the measurement GPU on 2026-12-10:
+- `nvmlDeviceGetTotalEnergyConsumption` works on the RTX 4050 Laptop GPU (driver 580.196.07). Energy is the counter difference per query, not integrated power samples.
+- RAPL exists but needs root. CPU energy is reported only if access is granted; otherwise the paper states it is excluded.
+- Clock locking (`nvidia-smi -lgc`) needs root and is applied by the author, not by agents.
+- Conditions: plugged in, fixed power mode, ≥ 3 interleaved repetitions per configuration, median with CI, temperature logged, idle baseline measured and reported alongside totals.
+
+---
+
+## 12. Open items
+
+- Label stride for §6.6, set from the pilot's measured cost.
+- The exact checkpoint definitions and default thresholds for each method, fixed when its fidelity check passes.
+- Whether the vendored Marlin and exllamav2 kernels can be made batch- and SM-invariant, or need our own replacements.
+- Which reasoning-mode prompt and sampling settings to use for each model (taken from each model card and recorded in `configs/`).
+- License review for publishing traces of each model.

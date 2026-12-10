@@ -6,7 +6,9 @@
 ## Re-evaluating early exit for reasoning models under quantization, probe overhead, and measured energy
 
 **Research report & paper plan. Target venue: EMNLP 2027 (Efficient NLP track)**
-Author: Lê Kiên Cường · Version: 2026-11-22 · Status: **proposal, no experiments run yet**
+Author: Lê Kiên Cường · Version: 2026-12-10 (rev. 2; first version 2026-11-22) · Status: **proposal, no experiments run yet**
+
+> **Precedence.** Architecture and scope decisions are recorded in [`docs/adr/`](adr/), and the system design is in [`docs/SPEC.md`](SPEC.md). Where this plan and an ADR disagree, the ADR wins. Revision 2 aligned this plan with ADR-0001 to ADR-0008: a from-scratch C++/CUDA engine (NanoInfer), bitwise-deterministic replay, a revised model matrix, a $30 compute cap, and a revised timeline.
 
 > **Important note on "experimental results".** This report was written *before* any experiments were run. Section 9 presents **hypotheses, acceptance criteria, and result table templates** (empty cells to be filled in), not real data. Every specific number in this report is either (a) a number already published in another paper, with a citation, or (b) a rough estimate by the author, explicitly labeled as an estimate. No fabricated numbers may enter the paper.
 
@@ -201,19 +203,19 @@ Energy has the same structure: $E_{\text{total}} = \int P(t)\,dt$ over the entir
   → With the same seed and sampling parameters, the method's output = **a prefix of the full trace** + the answer generated after stopping. Therefore we only need to **generate the full trace once** per (model, precision, query, seed), then *replay* the stopping rule over the checkpoints. At each checkpoint, run the probe on that prefix (with the prefix's KV cached) and generate the final answer.
 - **Steering methods:** alter the generation distribution (NoWait [18], logit penalty [4]). These run online, but only a few configurations are needed since they serve as comparison baselines.
 
-**Replay correctness check:** on a subset of about 50 queries × 2 configurations, run real online inference and compare against replay results. Requirement: ≥ 99% answer agreement, and exact stopping-position agreement under deterministic sampling.
+**Replay correctness check:** on a subset of about 50 queries × 2 configurations, run real online inference and compare against replay results. Requirement: 100% agreement of stopping decisions and positions (exact, because NanoInfer is bitwise deterministic; ADR-0003), and therefore identical answers.
 
-> Technical note: GPU kernels may be non-deterministic (floating-point summation order), so regenerated traces may diverge. Mitigation: replay always uses **stored traces** and never regenerates. Online runs are used only to measure latency and energy (Section 6.5) and to confirm that result distributions are equivalent.
+> Technical note: off-the-shelf GPU kernels may be non-deterministic (floating-point summation order), so regenerated traces could diverge. We therefore make our engine, NanoInfer, **bitwise deterministic across batch size and sm_89 devices** (ADR-0003): fixed reduction order, no atomics in reductions, and a counter-based sampler keyed by (seed, query, position). A trace generated at batch 4 is then identical to the same query run online at batch 1, so stopping positions can be checked *exactly*. Replay still always reads **stored traces**. Stopping rules are implemented once in C++ and shared by online runs and replay (ADR-0004), and traces store signals rather than raw tensors (ADR-0005).
 
 ### 6.3. Precision configurations
 
 | Code | Description | Role |
 |---|---|---|
-| BF16 | Reference | Runnable only for models ≤ ~2B on 6GB; 4B models run BF16 on a rented GPU (subset of data) |
-| W8A16 / FP8 (W8A8-FP8) | Nearly lossless per [3] | Practical reference for 4B; Ada (sm_89) has FP8 tensor cores |
+| BF16 | Reference | Fits at 32K context on 6GB for the 1.5B models; Qwen3-1.7B BF16 traces are produced on an sm_89 trace GPU (ADR-0007) |
+| W8A16 / FP8 (W8A8-FP8) | Nearly lossless per [3] | Practical measurement reference for Qwen3-1.7B; Ada (sm_89) has FP8 tensor cores |
 | W4A16-AWQ, W4A16-GPTQ | Most common edge configuration | Main axis |
 | W3A16 | Aggressive quantization, increased overthinking [3][4] | Tests H2b |
-| (optional) KV8 / KV4 | KV-cache quantization | If time permits |
+| KV8 (FP8 KV) | KV-cache quantization | Only for the Nemotron-Nano-4B extension subset (ADR-0007); the main matrix keeps BF16 KV so that precision varies only in the weights |
 
 **An easily overlooked detail (linking F and G):** in many quantization toolchains, **the LM head is often kept at high precision** and not quantized together with the body. This must be verified against the default configuration of AutoAWQ/GPTQ or whichever tool is used. If so, once the body drops to 4-bit, the LM head's *share* of bytes read per decode step increases sharply.
 
@@ -231,7 +233,7 @@ Energy has the same structure: $E_{\text{total}} = \int P(t)\,dt$ over the entir
    - Select a set of "hot" clusters $\mathcal{A}$ (top by upper bound) and **compute exact** logits for the tokens in $\mathcal{A}$.
    - For the remaining clusters, use the interval bounds to obtain **upper and lower bounds on the log-partition** $\log Z$, and from these derive **bounds on the tail probability mass** and **bounds $[H_{\min}, H_{\max}]$** on the entropy. The upper bound on tail entropy uses a "uniform over the remainder" argument, similar to [33], but applied here to *tokens that were never computed*.
    - **Decision:** if $H_{\max} < \theta$, exit; if $H_{\min} > \theta$, continue; if the bounds are inconclusive, **expand $\mathcal{A}$** or **fall back to the full head**.
-3. **Fused CUDA kernel:** a single kernel performs gather of the rows in $\mathcal{A}$ → GEMV → online log-sum-exp (the same idea as the online softmax already implemented in the author's NanoInfer engine) → entropy accumulation → bound computation, without writing logits to global memory.
+3. **Fused CUDA kernel:** a single kernel performs gather of the rows in $\mathcal{A}$ → GEMV → online log-sum-exp (the online-softmax technique, implemented in NanoInfer, the engine we write from scratch in this repository; ADR-0001) → entropy accumulation → bound computation, without writing logits to global memory.
 
 **Properties to prove or verify:**
 - *Soundness:* whenever BEP makes a decision (without fallback), that decision **matches the full-head decision** (true by construction if the bounds are correct; numerical error under FP16/FP32 accumulation must be accounted for).
@@ -246,10 +248,10 @@ Energy has the same structure: $E_{\text{total}} = \int P(t)\,dt$ over the entir
 
 ### 6.5. Energy and latency measurement protocol
 
-1. **Energy counter:** prefer reading NVML's cumulative energy counter (`nvmlDeviceGetTotalEnergyConsumption`) before and after each query, instead of integrating sampled power. Check whether the laptop GPU supports it. If not, sample power at the highest possible frequency, run sufficiently long workloads, and repeat many times to reduce the sampling error described by Yang et al. [39]. The Zeus/ML.ENERGY library can serve as a reference [37].
+1. **Energy counter:** read NVML's cumulative energy counter (`nvmlDeviceGetTotalEnergyConsumption`) before and after each query, instead of integrating sampled power. This avoids the sampling error described by Yang et al. [39]. *Verified on 2026-12-10: the counter works on the RTX 4050 Laptop GPU (driver 580.196.07).* The Zeus/ML.ENERGY library can serve as a reference [37]. The counter is read from C++ inside NanoInfer, so no Python runs on the measured path (ADR-0002).
 2. **Baseline correction:** measure idle power and either subtract it or report both (total and incremental).
 3. **Fixed laptop conditions:** plugged in, fixed power mode, GPU clocks locked if possible (`nvidia-smi -lgc`), temperature logged. Laptops throttle easily, so each configuration is run ≥ 3 times with interleaved ordering, reporting the median with confidence intervals.
-4. **CPU:** if probing or answer parsing runs on the CPU (e.g., regex extraction of `\boxed{}`), additionally measure CPU energy via RAPL if readable, or state explicitly that it is excluded.
+4. **CPU:** if probing or answer parsing runs on the CPU, additionally measure CPU energy via RAPL if readable, or state explicitly that it is excluded. *As of 2026-12-10, RAPL is present but needs root.* Answer grading happens offline and is not part of a measured query (ADR-0006).
 5. **Latency:** batch size 1 (edge scenario), using CUDA events for each phase (prefill, decode, probe, answer) to separate overhead exactly as in the cost model of Section 6.1.
 6. **Online measurement set:** 100 queries (stratified by difficulty) for each selected combination. The full combination matrix is not run online.
 
@@ -257,37 +259,43 @@ Energy has the same structure: $E_{\text{total}} = \int P(t)\,dt$ over the entir
 
 ## 7. System Build Plan
 
-### 7.1. Proposed repository structure
+### 7.1. Repository structure
+
+The system has two tiers (ADR-0002). The full layout and data contracts are in [`docs/SPEC.md`](SPEC.md) §3 and §6.
 ```
-edgeexit/
-├── engines/            # trace generation & measurement backends
-│   ├── hf_backend.py   # HF transformers: reference implementation, hidden-state hooks
-│   ├── vllm_backend.py # fast batched trace generation (if quant formats are supported)
-│   └── nanoinfer/      # custom kernels: INT8 GEMM, online softmax, BEP kernel
-├── quant/              # scripts to build AWQ/GPTQ/FP8/W3 checkpoints + perplexity checks
-├── traces/             # generated traces (jsonl + token ids + logprobs at checkpoints)
-├── methods/            # each exit method = one class with a shared interface
-│   ├── base.py         # interface: checkpoints(trace) -> decide(state) -> exit?
-│   ├── budget.py, nothinking.py, answer_consistency.py
-│   ├── deer.py, dynasor.py, eat.py, dtsr.py
-│   ├── probe_linear.py, lynx.py, rom.py
-│   └── steering/ nowait.py, logit_penalty.py   # run online
-├── bep/                # Bounded-Entropy Probe: clustering, bounds, fallback
-├── replay/             # offline replay engine + replay-vs-online checks
-├── measure/            # NVML energy, CUDA events, thermal logging
-├── eval/               # answer grading (math-verify / boxed matching), pass@1
-└── analysis/           # Pareto, AE-AUC, Kendall tau, calibration (AUROC, ECE)
+.
+├── nanoinfer/          # Tier 1, C++20/CUDA (sm_89 only), no Python at runtime
+│   ├── src/            # io, model (qwen2/qwen3/llama), kernels (incl. BEP), quant,
+│   │                   # runtime (static KV, CUDA graphs, Philox sampler), signals,
+│   │                   # steering, measure (CUDA events, NVML energy)
+│   ├── exitrules/      # stopping rules, single source for online runs and replay
+│   ├── tools/          # CLIs: nanoinfer {generate,signals,answers,run}, edgeexit-replay
+│   └── tests/          # GoogleTest, against golden files
+├── edgeexit/           # Tier 2, Python, offline only
+│   ├── runspec/        # chat templates + tokenization -> token-ID run specs
+│   ├── quant/          # build AWQ/GPTQ/FP8/W3 checkpoints + perplexity checks
+│   ├── oracle/         # HF transformers golden files (never on a measured path)
+│   ├── probes/         # train hidden-state probes, export weights
+│   ├── fidelity/       # run original method code for fidelity checks
+│   ├── eval/           # detokenize + grade (math-verify / boxed matching), pass@1
+│   └── analysis/       # Pareto, AE-AUC, Kendall tau, calibration (AUROC, ECE)
+├── third_party/        # vendored kernels (Marlin, exllamav2), pinned + licensed
+└── data/               # git-ignored: checkpoints, traces, signals, results
 ```
 
 ### 7.2. Build steps in order
 
+Engine milestones N1–N3 come first, because every later step runs on NanoInfer (ADR-0001). Dates are in Section 14.
+
 | Step | Task | Verifiable output |
 |---|---|---|
-| B1 | Set up one model (R1-Distill-Qwen-1.5B), generate BF16 traces on MATH-500 | Accuracy close to published numbers [3][4] (small deviations due to seed/config differences) |
-| B2 | Build W4-AWQ, W4-GPTQ, W3, FP8 checkpoints; measure perplexity and accuracy | Accuracy degradation trend consistent with [3][4] |
-| B3 | Implement `methods/base.py` + 3 simple baselines + EAT; offline replay | Accuracy-vs-token curves |
-| B4 | Replay-vs-online check on 50 queries | ≥ 99% answer agreement |
-| B5 | Implement DEER, Dynasor (prefer original code [2][10]), linear probe [12], LYNX/ROM (if code is public [14]) | Reproduce the trends of the original papers at BF16 |
+| N1 | NanoInfer: safetensors loader, Qwen2 BF16 forward, greedy decode | Logits match HF golden files on R1-Distill-Qwen-1.5B |
+| N2 | NanoInfer: static KV cache, Philox sampler, CUDA graphs, static batch, CUDA events, NVML | Bitwise-identical logits at batch 1 vs batch 4 |
+| B1 (= N3) | Quantized kernels + Qwen3 graph; generate BF16 traces for R1-Distill-Qwen-1.5B on MATH-500 | Accuracy close to published numbers [3][4] (small deviations due to seed/config differences) |
+| B2 (= N3) | Build W4-AWQ, W4-GPTQ, W3, FP8 checkpoints; measure perplexity and accuracy | Accuracy degradation trend consistent with [3][4] |
+| B3 | `exitrules` + `edgeexit-replay` + 3 simple baselines + EAT; signal pass | Accuracy-vs-token curves |
+| B4 | Replay-vs-online check on 50 queries × 2 configurations | **100%** stopping-decision agreement (exact, thanks to determinism) |
+| B5 | Reimplement DEER [2], Dynasor [9][10], linear probe [12], LYNX [13], ROM [14] in C++; fidelity check against original code where it exists | Signal-level agreement on identical prefixes; outcome-level agreement on 100 queries (SPEC §8) |
 | B6 | Energy measurement module + CUDA events; run one full configuration | Run-to-run variation < ~5% (target) |
 | B7 | Scale to 3 models × 5 precisions × 4 benchmarks (batched trace generation) | RQ1 and RQ2 tables |
 | B8 | BEP: clustering, bounds, fallback (Python/PyTorch first); measure decision rates | No-fallback rate, decision agreement rate |
@@ -295,27 +303,29 @@ edgeexit/
 | B10 | End-to-end online measurement for selected combinations | RQ3 table + final Pareto |
 
 ### 7.3. Compute budget estimate (rough, to be confirmed by a pilot)
-- RTX 4050 Laptop: 6GB, spec memory bandwidth about 192 GB/s (96-bit bus). The theoretical upper bound on batch-1 decode speed ≈ bandwidth / bytes read per token.
+- RTX 4050 Laptop: 6GB, spec memory bandwidth about 192 GB/s (96-bit bus). The theoretical upper bound on batch-1 decode speed ≈ bandwidth / bytes read per token. For a 1.5B model at W4, that is roughly 170 tokens/s (estimate).
 - Lotfi et al. report an average CoT of ~5.2K tokens for Qwen-1.5B BF16 on MATH-500 [4], so one MATH-500 pass ≈ 2.6M generated tokens.
-- With batched generation (a few concurrent sequences, limited by KV cache on 6GB), if aggregate throughput reaches a few hundred tokens/s, each (model, precision) pass on MATH-500 takes on the order of a few hours. The full matrix (3 models × 5 precisions × 4 benchmarks, plus AIME with multiple seeds) is estimated at **about 80–150 GPU-hours**, which is feasible within 2–3 months running overnight.
-- **A rented GPU is needed** for BF16 runs of the 4B model and for cross-checking on a second GPU (to show the conclusions are not specific to one machine). Estimated at about 20–40 GPU-hours on an L4/A10/A100-class GPU.
+- *Author's estimate:* about 8M generated tokens per (model, precision) across the four benchmarks. With the signal pass (trial answers for DEER/Dynasor), the full matrix is about **120–150M tokens**. That is **about 300–400 hours on the laptop** (batch 4 for the 1.5B models, batch 1 for Qwen3-1.7B), or about 25–40 hours on an RTX 4090.
+- **Paid compute is capped at $30** and needs the rental gate (ADR-0008). Any trace GPU must be sm_89 (RTX 4090, L4, …) to stay bitwise identical to the measurement GPU (ADR-0003); free cloud GPUs (T4, P100) do not qualify. If the gate is not met, the matrix is trimmed (W4-GPTQ on one model only, GSM8K subsampled to 500) and runs on the laptop overnight.
+- The rented GPU, if any, also serves the cross-check on a second GPU (Section 10).
 
 ---
 
 ## 8. Experimental Setup
 
-### 8.1. Models (proposed, finalized after the pilot)
-| Model | Rationale |
-|---|---|
-| **DeepSeek-R1-Distill-Qwen-1.5B** | Used in both [3] and [4], enabling direct comparison; distilled reasoning model |
-| **Qwen3-4B-Thinking-2507** (or Qwen3-1.7B thinking) | Used in SpecExit [8]; RL-trained, which [3] shows is more sensitive to quantization |
-| **LFM2.5-1.2B-Thinking** (Liquid AI, 01/2026) | Reasoning model targeting edge devices [41]; architecture differs from the Qwen family, testing generality |
+### 8.1. Models (decided in ADR-0007)
+| Model | Role | Rationale |
+|---|---|---|
+| **DeepSeek-R1-Distill-Qwen-1.5B** | Main | Used in both [3] and [4], enabling direct comparison; distilled reasoning model |
+| **Qwen3-1.7B** (thinking mode) | Main | Qwen3 family [49]. Replaces Qwen3-4B-Thinking-2507, whose BF16 KV cache at 32K (≈ 4.8 GB) cannot fit on 6GB |
+| **OpenReasoning-Nemotron-1.5B** (NVIDIA) | Main | Derived from Qwen2.5-1.5B, with different distillation data; no extra engine work |
+| **Llama-3.1-Nemotron-Nano-4B-v1.1** (NVIDIA) | Extension subset | Llama architecture and tokenizer, testing generality beyond the Qwen family; W4-AWQ + FP8 KV, MATH-500 and GPQA only, compared within the model only; cut first if the schedule slips |
 
-*(If newer and more popular small reasoning models are available by December 2026, e.g., small Qwen3.5 or Gemma 4 variants, the third model should be replaced. Check the license and the availability of a thinking variant.)*
+*Dropped from rev. 1:* LFM2.5-1.2B-Thinking [41], because its hybrid convolution/attention architecture needs a new layer type in our from-scratch engine. All main-matrix models use a BF16 KV cache, so precision varies only in the weights.
 
 ### 8.2. Compared methods
 - **Baselines:** Full CoT; budget forcing (multiple budget levels) [19]; NoThinking [20]; stop when the answer is stable (simple Dynasor-style).
-- **Early exit (pure stopping):** DEER [2], Dynasor-CoT [9][10], EAT [11], linear probe [12], LYNX [13], ROM [14]. Add TERMINATOR [16] and BLADE [15] if code is available.
+- **Early exit (pure stopping):** DEER [2], Dynasor-CoT [9][10], EAT [11], linear probe [12], LYNX [13], ROM [14]. Add TERMINATOR [16] and BLADE [15] if time permits. Every method is reimplemented in C++ inside NanoInfer (signal extractor + stopping rule). Methods with original code pass a two-level fidelity check (SPEC §8); the others are marked "reimplemented from paper".
 - **Steering (online, few configurations):** NoWait [18], logit penalty [4].
 - **Excluded from the main comparison:** SpecExit [8] (requires a separately trained draft model, a different axis). Discussed in the Discussion section.
 
@@ -398,7 +408,7 @@ edgeexit/
 - **Threshold transfer:** BF16-tuned thresholds → applied to W4/W3; per-precision tuned thresholds; tuning with 50 dev queries.
 - **Overthinking markers:** re-check the findings of [4] in our setup (frequency of "wait" by precision) as a sanity check.
 - **BEP:** vary the number of clusters C, the strategy for expanding $\mathcal{A}$, and FP16 vs. FP32 accumulation (which affects bound soundness).
-- **Hardware:** repeat a subset on a different (rented) GPU to show the ρ conclusions are not specific to one machine.
+- **Hardware:** repeat a subset on a different sm_89 GPU (the rented trace GPU, if the rental gate is met) to show the ρ conclusions are not specific to one machine.
 - **Batching:** add batch sizes 4–8 for a few configurations, since ML.ENERGY stresses that batch size strongly affects energy [37]. This is kept separate from the batch-1 edge scenario.
 
 ---
@@ -440,11 +450,14 @@ edgeexit/
 | Risk | Likelihood | Impact | Mitigation |
 |---|---|---|---|
 | A new paper (2027) covers exactly the D+F direction | Medium | High | Scan arXiv every 2 weeks; if overlapped, emphasize Part G and edge energy measurement as differentiators |
-| Methods' code is hard to reproduce | High | Medium | Prioritize methods with original code (DEER, Dynasor, ROM); reimplement from the paper otherwise and document in the appendix |
+| Methods' code is hard to reproduce | High | Medium | All methods are reimplemented in C++; methods with original code (DEER, Dynasor, ROM) pass a two-level fidelity check against it; others are reimplemented from the paper and documented in the appendix |
+| The from-scratch engine (NanoInfer) is late or slower than public engines | High | High | Milestones N1–N3 with a hard fallback on 2027-01-31 (Section 14); report NanoInfer's batch-1 decode speed against a public engine so ρ cannot be blamed on a slow engine |
+| Vendored quantized kernels cannot be made batch- and SM-invariant | Medium | Medium | Patch them or write our own GEMV (decode is memory-bound, so the cost is small); never relax the determinism contract (ADR-0003) |
 | BEP bounds too loose, frequent fallback | Medium | Medium | Try smaller clusters or per-token bounds for hot clusters; if still loose, report honestly and turn Part G into an LM-head overhead analysis plus an approximate top-k variant (without guarantees) |
-| Unstable energy measurement on a laptop | Medium | Medium | Lock clocks, repeat runs, report CIs; cross-check on a rented GPU |
+| Unstable energy measurement on a laptop | Medium | Medium | Lock clocks (needs root, done by the author), repeat runs, report CIs; cross-check on a second sm_89 GPU if the rental gate is met |
 | Running out of time | High | High | Priority order: RQ1 → RQ2 → RQ3. If late, reduce RQ3 to an overhead analysis (no new method); RQ1+RQ2 still suffice for Findings |
-| BF16 for the 4B model cannot run locally | Certain | Low | Use W8/FP8 as the practical reference (nearly lossless per [3]); run BF16 on a rented GPU for a subset |
+| Qwen3-1.7B BF16 cannot run at 32K on the laptop | Certain | Low | BF16 traces come from an sm_89 trace GPU (bitwise identical); FP8 is the practical measurement reference (nearly lossless per [3]) |
+| Paid compute exceeds the budget | Medium | Medium | $30 cap and rental gate (ADR-0008); otherwise trim the matrix and run on the laptop overnight |
 
 ---
 
@@ -455,7 +468,9 @@ edgeexit/
 - Benchmarks focus on math and science, like most related studies. Open-ended, agentic, and conversational tasks are not tested.
 - Offline replay is exact only for pure stopping rules. Steering methods are evaluated in fewer configurations.
 - Energy is measured for the GPU only (and the CPU if possible), not the whole system (display, RAM).
-- Reimplemented methods (without original code) may differ from the originals.
+- All methods run in our own engine. Reimplementations are checked against original code where it exists, but methods without original code may differ from the originals.
+- Our engine supports only sm_89 (Ada) GPUs, by design, to guarantee bitwise-deterministic replay.
+- The out-of-family model (Nemotron-Nano-4B) uses an FP8 KV cache to fit on 6GB, so its results are compared only within that model.
 
 **Ethics:**
 - Only public benchmarks are used; no personal data.
@@ -469,15 +484,22 @@ edgeexit/
 
 | Period | Milestone | Completion criterion |
 |---|---|---|
-| 2026-11-20 – 2026-12-15 | Read the 15 core papers in depth; B1–B2 | Reproduce R1-Distill-1.5B BF16 and W4 accuracy on MATH-500 |
-| 2026-12-16 – 2027-01-15 | B3–B6: framework, replay, energy measurement | Table 1 v1 on one model |
-| 2027-01-16 – 2027-02-28 | B7: scale to the full matrix | Tables 1 and 2 complete; **go/no-go decision for Part G** |
-| 2027-03-01 – 2027-04-10 | B8–B9: BEP + kernel | Table 3 |
-| 2027-04-11 – 2027-04-30 | B10 + ablations + cross-check on another GPU | All final figures and tables |
-| 2027-05-01 – 2027-05-20 | Write the paper, get external feedback | Complete draft ≥ 1 week before the deadline |
+*Revised on 2026-12-10, because the engine is now written from scratch (ADR-0001). Mirrors `docs/SPEC.md` §10.*
+
+| Period | Milestone | Completion criterion |
+|---|---|---|
+| 2026-12-10 – 2026-12-27 | Read the 15 core papers in depth; **N1**: loader, Qwen2 BF16 forward, greedy decode | Logits match HF golden files on R1-Distill-Qwen-1.5B |
+| 2026-12-28 – 2027-01-12 | **N2**: static KV, Philox sampler, CUDA graphs, static batch, CUDA events, NVML | Bitwise-identical logits at batch 1 vs batch 4 |
+| 2027-01-13 – 2027-01-31 | **N3 = B1–B2**: quantized kernels, Qwen3 graph, first BF16/W4 traces | Reproduce R1-Distill-1.5B BF16 and W4 accuracy on MATH-500 |
+| 2027-02-01 – 2027-02-28 | B3–B6: methods, signal pass, replay, replay-vs-online check, energy module, pilot, rental-gate evaluation | Table 1 v1 on one model |
+| 2027-03-01 – 2027-03-31 | B7: scale to the full matrix | Tables 1 and 2 complete; **go/no-go decision for Part G** |
+| 2027-04-01 – 2027-04-30 | B8–B10: BEP + fused kernel + end-to-end online runs | Table 3 |
+| 2027-05-01 – 2027-05-20 | Ablations, cross-check on another GPU, write the paper, external feedback | Complete draft ≥ 1 week before the deadline |
 | ~2027-05-28 | ARR submission | — |
 
-**Go/no-go milestone (2027-02-28):** if by then RQ1 and RQ2 have produced no significant findings (e.g., ρ ≈ 1 for all methods, and quantization does not affect calibration), shift the focus to RQ3 and an analysis of LM-head overhead at the edge. Conversely, if RQ1 and RQ2 are strong, RQ3 may be narrowed to protect quality.
+**Engine fallback (2027-01-31):** if N3 is not done, Part G shrinks to an LM-head overhead analysis (no new method), the Nemotron-Nano-4B extension subset is cut, and the target stays EMNLP 2027 (Findings acceptable).
+
+**Go/no-go milestone (2027-03-31):** if by then RQ1 and RQ2 have produced no significant findings (e.g., ρ ≈ 1 for all methods, and quantization does not affect calibration), shift the focus to RQ3 and an analysis of LM-head overhead at the edge. Conversely, if RQ1 and RQ2 are strong, RQ3 may be narrowed to protect quality.
 
 ---
 
@@ -544,6 +566,8 @@ edgeexit/
 - [46] N. Jain, K. Han, A. Gu, W.-D. Li, F. Yan et al. *LiveCodeBench: Holistic and Contamination Free Evaluation of Large Language Models for Code.* arXiv:2403.07974, 2024. https://arxiv.org/abs/2403.07974
 - [48] DeepSeek-AI. *DeepSeek-R1: Incentivizing Reasoning Capability in LLMs via Reinforcement Learning.* arXiv:2501.12948, 2025 (v2: 01/2026). https://arxiv.org/abs/2501.12948
 - [49] Qwen Team. *Qwen3 Technical Report.* arXiv:2505.09388, 2025. https://arxiv.org/abs/2505.09388
+- [50] NVIDIA. *OpenReasoning-Nemotron-1.5B* (model card; derivative of Qwen2.5-1.5B; CC-BY-4.0). https://huggingface.co/nvidia/OpenReasoning-Nemotron-1.5B (model card checked 2026-12-10; look for an accompanying paper before citing)
+- [51] NVIDIA. *Llama-3.1-Nemotron-Nano-4B-v1.1* (model card; derivative of Llama-3.1-Minitron-4B-Width-Base; NVIDIA Open Model License + Llama 3.1 Community License). https://huggingface.co/nvidia/Llama-3.1-Nemotron-Nano-4B-v1.1 (model card checked 2026-12-10; look for an accompanying paper before citing)
 
 **Research integrity**
 - [47] *HalluCitation in NLP venues* (analysis of fabricated citations at ACL/NAACL/EMNLP 2024–2025). ACL 2026. https://aclanthology.org/2026.acl-long.2189.pdf · arXiv:2601.18724

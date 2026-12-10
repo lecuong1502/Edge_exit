@@ -1,1 +1,4 @@
-docs/RESEARCH_PLAN.md
+.venv/
+data/
+build/
+.env
