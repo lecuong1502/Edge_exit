@@ -1,0 +1,36 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  python:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+      - run: uv sync --locked
+      - run: uv run ruff check .
+      - run: uv run ruff format --check .
+      - run: uv run pytest
+
+  cpp:
+    # No GPU on hosted runners: build and test only the CUDA-free targets (exitrules).
+    # NanoInfer and the "gpu"-labelled tests run locally on the sm_89 measurement GPU.
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+      - run: uv sync --locked
+      - name: clang-format
+        run: |
+          files=$(git ls-files '*.cpp' '*.h' '*.cu' '*.cuh')
+          if [ -n "$files" ]; then uv run clang-format --dry-run -Werror $files; fi
+      - run: uv run cmake -S . -B build -G Ninja -DEDGEEXIT_ENABLE_CUDA=OFF
+      - run: uv run cmake --build build
+      - run: ctest --test-dir build --output-on-failure

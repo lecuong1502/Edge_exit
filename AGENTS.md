@@ -38,16 +38,20 @@ Status: design accepted on 2026-12-10, no code yet. The current milestone is **N
 
 - GPU: NVIDIA RTX 4050 Laptop GPU, 6 GB, sm_89, driver 580. CUDA toolkit 12.9 (`nvcc`).
 - Python: use the project's own `.venv/` (Python 3.12), managed with `uv` (`pyproject.toml` + `uv.lock`). **Do not use a shared global `~/.venv`** for this project, even if a global instruction says so; the quantization stack needs pinned, isolated versions.
-- Build and test commands. These are planned; update this section when scaffolding lands:
+- Build and test commands. Ninja and clang-format come from the project's dev dependencies, so run them through `uv run`; only CMake ≥ 3.28 and the CUDA toolkit are system requirements.
   ```bash
-  cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release   # CMAKE_CUDA_ARCHITECTURES=89
-  cmake --build build
-  ctest --test-dir build --output-on-failure                  # GoogleTest: T1–T4, T7, T8
-  uv sync                                                     # Python tier
-  uv run pytest                                               # T6 and Python tests
+  uv sync                                                     # Python tier + ninja + clang-format
+  uv run cmake -S . -B build -G Ninja                         # sm_89 only; never set CMAKE_CUDA_ARCHITECTURES
+  uv run cmake --build build
+  ctest --test-dir build --output-on-failure                  # all C++ tests (needs the sm_89 GPU)
+  ctest --test-dir build -LE gpu                              # skip tests labelled "gpu"
+  uv run pytest                                               # Python tests
   uv run ruff check . && uv run ruff format --check .
-  clang-format --dry-run -Werror $(git ls-files '*.cu' '*.cuh' '*.cpp' '*.h')
+  uv run clang-format --dry-run -Werror $(git ls-files '*.cu' '*.cuh' '*.cpp' '*.h')
   ```
+- Configure with `-DEDGEEXIT_ENABLE_CUDA=OFF` to build only the CUDA-free targets (`exitrules`); this is what CI does, since hosted runners have no GPU.
+- `nanoinfer device` prints device 0 and fails unless it is sm_89.
+- Label any test that needs a GPU `gpu` (see `nanoinfer/CMakeLists.txt`), so `ctest -LE gpu` and CI keep working.
 - Mandatory tests T1–T9 are defined in `docs/SPEC.md` §9. A new kernel needs a T1 test against a golden file before it is used anywhere.
 
 ## What you may do without asking
