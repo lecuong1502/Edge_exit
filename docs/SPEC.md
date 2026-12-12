@@ -110,7 +110,10 @@ The LM head precision follows whatever the checkpoint builder produces. The buil
 
 - Batch-1 decode with CUDA graphs captured per context-length bucket, and a static batch mode (B ≤ 16) for trace generation.
 - A static, preallocated KV cache sized from the run spec's maximum length (32K tokens by default).
-- Sampling uses temperature and top-p from the run spec. Random draws come from Philox keyed by (seed, query_id, position).
+- Sampling uses temperature and top-p from the run spec, set per branch kind. Random draws come from Philox-4x32-10 keyed by (seed, query_id, branch_id, position) (ADR-0003, ADR-0009):
+  - Philox key = the 64-bit seed. Counter = (query_id: u32, position: u32, branch_id: u64), where `query_id` is the run spec's unsigned 32-bit query index and `position` is the absolute sequence position.
+  - `branch_id` = 0 for the main sequence. For a side branch it is `1<<63 | kind<<56 | variant<<48 | replica<<32 | fork_pos`. Here `kind` (7 bits) is the branch kind (trial answer, probe, exit answer, label answer). `variant` (8 bits) is the index of the inserted string in the run spec's `probe_prompts` or `exit_suffixes`. `replica` (16 bits) counts repeated samples on the same fork. `fork_pos` (32 bits) is the position of the last prefix token.
+  - The layout is part of the run-spec schema: changing it changes every side-branch draw.
 - KV fork for side branches (DEER trial answers, Dynasor probes, exit answers): the side branch reuses the prefix KV and never writes into the main sequence's cache.
 - Phase timing with CUDA events: prefill, decode, probe, answer.
 
@@ -159,7 +162,7 @@ All files are UTF-8 JSONL or raw little-endian binary with a JSON index. Each ou
 `schema_version`, `kind` (runspec | traces | signals | answers | decisions | measurements), `nanoinfer_commit`, `model_id` + `model_revision`, `precision`, `lm_head_dtype`, `checkpoint_sha256`, `benchmark` + `split`, `seeds`, `sampling` (temperature, top_p, max_new_tokens), `extractors` (name@version list), `device` (name, driver, CUDA, SM count), `created_at`, `inputs` (manifests of the input files, by hash).
 
 ### 6.2 Run spec
-One record per query: `query_id`, `prompt_ids`, `gold_answer` (for grading only; never read by the engine). Global fields: the `cue_ids` sets, `step_boundary_ids`, `think_end_ids`, the method-specific inserted strings as ID sequences (`probe_prompts`), `exit_suffixes`, `answer_delimiters`, and the sampling settings.
+One record per query: `query_id`, `prompt_ids`, `gold_answer` (for grading only; never read by the engine). Global fields: the `cue_ids` sets, `step_boundary_ids`, `think_end_ids`, the method-specific inserted strings as ID sequences (`probe_prompts`), `exit_suffixes`, `answer_delimiters`, and the sampling settings per branch kind (main sequence, trial answers, probes, exit answers; ADR-0009).
 
 ### 6.3 Trace
 One record per (query, seed): `query_id`, `seed`, `output_ids`, `sampled_logprobs`, `finish_reason` (eos | max_tokens), `think_end_pos`.
@@ -222,7 +225,7 @@ Methods without reference code are marked "reimplemented from paper", with every
 |---|---|---|
 | T1 | Each kernel matches golden files within its tolerance (golden files made by `edgeexit.oracle` from HF/PyTorch) | Merge |
 | T2 | Full-model logits for fixed prompts match HF golden files within tolerance, per model and precision | N1 / N3 |
-| T3 | Bitwise identity of logits at batch 1 vs batch 4 on the same device | N2 |
+| T3 | Bitwise identity of logits, and of sampled tokens on the main sequence and on side branches, at batch 1 vs batch 4 on the same device | N2 |
 | T4 | Bitwise identity between the RTX 4050 and a trace GPU (hash of logits for fixed sequences) | Before using any trace-GPU output |
 | T5 | Online exit decisions equal `edgeexit-replay` decisions on 100% of a ≥ 50-query × 2-config subset | B4 |
 | T6 | Run-spec IDs equal the IDs from HF tokenizer + chat template | Merge |
@@ -265,7 +268,6 @@ The full protocol is in `RESEARCH_PLAN.md` §6.5. The facts below were verified 
 
 - Label stride for §6.6, set from the pilot's measured cost.
 - The exact checkpoint definitions and default thresholds for each method, fixed when its fidelity check passes. Paper/code disagreements to settle there are listed in `docs/research/core-papers.md` (for example DEER's confidence mean, EAT's prefix string and de-biasing).
-- How side branches draw random numbers. Dynasor-CoT's official probes are sampled (temperature 0.6), but the Philox key (seed, query_id, position) has no branch component (ADR-0003). Either add a branch key, which amends ADR-0003 and needs the author, or make probes greedy and record the deviation.
 - `exitrules` must allow an exit position that differs from the trigger position: ROM triggers at a token and exits at the previous newline or sentence boundary.
 - The linear probe [12] needs an online chunk rule (paragraph boundary followed by a keyword) and an exit answer in place of the paper's LLM-extracted intermediate answer. Both are deviations to record.
 - Hidden states for LYNX are needed at several layers per cue, so `hidden/<layer>` must cover each probed layer (§6.4).

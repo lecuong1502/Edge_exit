@@ -70,7 +70,7 @@ Dynasor-CoT: ICLR 2025 Workshop FM-Wild (ML Anthology, OpenReview). Certaindex: 
 
 **Notes for us.**
 - Probe type P1, about 20 decoded tokens every 64 tokens. This is the most probe-heavy method in the matrix.
-- Probes are *sampled*. The Philox sampler is keyed by (seed, query_id, position) (ADR-0003), so a probe branch needs its own stream key, or probe decoding must be made greedy and recorded as a deviation. This is an open item; see SPEC §12.
+- Probes are *sampled*. Resolved by ADR-0009 (2026-12-12): the sampler key includes a branch ID derived from the fork position, so probes are sampled as in the reference code and stay replay-exact.
 - The hesitation-word check is a substring test on decoded text. Under ADR-0006 the engine sees only token IDs, so this needs a token-ID formulation. The fidelity check should report how often it disagrees with the string version (SPEC §8 already asks this for answer comparison).
 
 ## EAT: Entropy After `</think>` [11]
