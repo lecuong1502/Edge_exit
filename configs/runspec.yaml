@@ -1,0 +1,84 @@
+# Strings that methods insert or watch for, tokenized per model into each run spec
+# (docs/SPEC.md §6.2, ADR-0006). Sources are in docs/research/core-papers.md. All strings are
+# provisional until each method's fidelity check passes (SPEC §7).
+#
+# The order of probe_prompts and exit_suffixes is the "variant" index in side-branch IDs
+# (ADR-0009, SPEC §4.3). Append new entries; never reorder or remove one.
+
+think_end: "</think>"
+step_boundary: "\n\n"   # EAT: a step ends at a "\n\n" line end
+
+probe_prompts:
+  - name: deer.inducer
+    text: "\n**Final Answer**\n\\boxed"
+    source: DEER code, vLLM version
+  - name: deer.inducer_gpqa
+    text: "\n**Final Answer**\nI believe the final answer, rather than the option, is \\boxed"
+    source: DEER code, vLLM version, GPQA
+  - name: dynasor.probe
+    text: "... Oh, I suddenly got the answer to the whole problem, **Final Answer**\n\n\\[ \\boxed{"
+    source: Dynasor code
+  - name: eat.prefix
+    text: "\n</think>\nFinal answer: "
+    source: EAT code (compute_entropy_ngram.py)
+
+exit_suffixes:
+  - name: deer
+    text: "\n</think>\n\n"
+    source: DEER code
+  - name: dynasor
+    text: "\n\n...</think>\n Oh, I have got the answer to the whole problem\n**Final Answer:**\n\\[\n \\boxed{"
+    source: Dynasor code
+  - name: lynx
+    text: "</think> Final Answer: \\boxed{"
+    source: LYNX paper and code
+  - name: rom
+    text: "\n</think>\n\n---\n\n### Final Answer\n\n$$\n\\boxed{"
+    source: ROM paper appendix and configs/eval.yaml
+
+answer_delimiters:
+  - name: boxed_open
+    text: "\\boxed{"
+    source: answer format of every prompt above
+
+# Cue words. match: "word" = a token whose text, without surrounding spaces and trailing
+# punctuation, equals the word; "substring" = a token whose text contains it. Words that a
+# tokenizer splits into several tokens are also listed as ID sequences.
+cues:
+  - {name: Wait, text: Wait, match: substring, case_sensitive: true}  # DEER: vLLM stop string
+  - {name: wait, text: wait, match: word, case_sensitive: false}
+  - {name: hmm, text: hmm, match: word, case_sensitive: false}
+  - {name: alternatively, text: alternatively, match: word, case_sensitive: false}
+  - {name: double-check, text: double-check, match: word, case_sensitive: false}
+  - {name: make sure, text: make sure, match: word, case_sensitive: false}
+  - {name: another way, text: another way, match: word, case_sensitive: false}
+  - {name: verify, text: verify, match: word, case_sensitive: false}
+  - {name: to confirm, text: to confirm, match: word, case_sensitive: false}
+  - {name: hold, text: hold, match: word, case_sensitive: false}
+  - {name: but, text: but, match: word, case_sensitive: false}
+  - {name: okay, text: okay, match: word, case_sensitive: false}
+  - {name: "no", text: "no", match: word, case_sensitive: false}
+
+cue_sets:
+  deer: [Wait]                                    # DEER: pause before an emitted "Wait"
+  lynx: [hmm, wait, alternatively]                # LYNX cue tokens
+  linear_probe: [wait, double-check, alternatively, make sure, another way, verify, to confirm]
+  # Dynasor code tests decoded probe text for these words as lowercase substrings; a token-ID
+  # set is a known deviation, measured in the Dynasor fidelity check (core-papers.md).
+  dynasor_hesitation: [wait, hold, but, okay, "no", hmm]
+
+# Side-branch kinds (SPEC §4.3: the 7-bit "kind" field of a branch ID) and their sampling.
+# The main sequence uses each model's own sampling settings (configs/models/).
+branch_kinds:
+  trial_answer:   # DEER: greedy trial answer, at most 20 tokens
+    code: 1
+    sampling: {temperature: 0.0, top_p: 1.0, top_k: 0, max_new_tokens: 20}
+  probe:          # Dynasor-CoT: sampled probe, temperature 0.6, top-p 0.95, at most 20 tokens
+    code: 2
+    sampling: {temperature: 0.6, top_p: 0.95, top_k: 0, max_new_tokens: 20}
+  exit_answer:    # PROVISIONAL length; fixed by the fidelity checks
+    code: 3
+    sampling: {temperature: 0.0, top_p: 1.0, top_k: 0, max_new_tokens: 512}
+  label_answer:   # LYNX forced-exit labels: greedy, 64 tokens (code)
+    code: 4
+    sampling: {temperature: 0.0, top_p: 1.0, top_k: 0, max_new_tokens: 64}

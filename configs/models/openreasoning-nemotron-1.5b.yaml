@@ -1,0 +1,20 @@
+# OpenReasoning-Nemotron-1.5B (ADR-0007: main matrix).
+# Model card at the pinned revision: https://huggingface.co/nvidia/OpenReasoning-Nemotron-1.5B
+name: openreasoning-nemotron-1.5b
+model_id: nvidia/OpenReasoning-Nemotron-1.5B
+revision: f7e9c457f57387ce4eefa856795a5afa0622ec56
+role: main
+# The card's examples use a user message only; the chat template inserts an empty system turn.
+system_prompt: null
+template_kwargs: {}
+# "<think>" and "</think>" are plain text for this tokenizer, not special tokens, so the run
+# spec lists every tokenization of "</think>" it finds (think_end_ids).
+reasoning: always on; the model writes the think block as plain text
+sampling:
+  # ASSUMPTION: the card and generation_config.json state no sampling settings. We use the
+  # R1-distill family's settings, which the plan applies across the matrix
+  # (docs/RESEARCH_PLAN.md: "temperature 0.6, top-p 0.95 for the R1-distill family").
+  temperature: 0.6
+  top_p: 0.95
+  top_k: 0
+  max_new_tokens: 32768  # plan-wide 32K limit; the card evaluates up to 64K output tokens

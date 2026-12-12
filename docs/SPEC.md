@@ -74,7 +74,7 @@ This document specifies what we build to answer the research questions in [`RESE
 ├── edgeexit/                       # Tier 2: Python package
 │   ├── runspec/  quant/  oracle/  probes/  fidelity/  eval/  analysis/
 ├── tests/                          # pytest for the Python tier
-├── configs/                        # run, sweep, and model configs (YAML)
+├── configs/                        # YAML: models/ (one per model), benchmarks.yaml, runspec.yaml
 ├── third_party/                    # third-party inventory (README.md) and licenses; pinned versions
 ├── data/                           # git-ignored: checkpoints, traces, signals, results
 └── docs/  SPEC.md  RESEARCH_PLAN.md  adr/  gates/  research/   # research/: paper notes, citation audit
@@ -111,7 +111,7 @@ The LM head precision follows whatever the checkpoint builder produces. The buil
 
 - Batch-1 decode with CUDA graphs captured per context-length bucket, and a static batch mode (B ≤ 16) for trace generation.
 - A static, preallocated KV cache sized from the run spec's maximum length (32K tokens by default).
-- Sampling uses temperature and top-p from the run spec, set per branch kind. Random draws come from Philox-4x32-10 keyed by (seed, query_id, branch_id, position) (ADR-0003, ADR-0009):
+- Sampling uses temperature, top-p, and top-k (0 = off; Qwen3's card sets 20) from the run spec, set per branch kind. Temperature 0 means greedy. Random draws come from Philox-4x32-10 keyed by (seed, query_id, branch_id, position) (ADR-0003, ADR-0009):
   - Philox key = the 64-bit seed. Counter = (query_id: u32, position: u32, branch_id: u64), where `query_id` is the run spec's unsigned 32-bit query index and `position` is the absolute sequence position.
   - `branch_id` = 0 for the main sequence. For a side branch it is `1<<63 | kind<<56 | variant<<48 | replica<<32 | fork_pos`. Here `kind` (7 bits) is the branch kind (trial answer, probe, exit answer, label answer). `variant` (8 bits) is the index of the inserted string in the run spec's `probe_prompts` or `exit_suffixes`. `replica` (16 bits) counts repeated samples on the same fork. `fork_pos` (32 bits) is the position of the last prefix token.
   - The layout is part of the run-spec schema: changing it changes every side-branch draw.
@@ -160,10 +160,58 @@ All CLIs take a config file plus overrides, and write outputs together with a ma
 All files are UTF-8 JSONL or raw little-endian binary with a JSON index. Each output directory has a `manifest.json`, and readers refuse to read a schema or provenance mismatch (ADR-0005).
 
 ### 6.1 Manifest
-`schema_version`, `kind` (runspec | traces | signals | answers | decisions | measurements), `nanoinfer_commit`, `model_id` + `model_revision`, `precision`, `lm_head_dtype`, `checkpoint_sha256`, `benchmark` + `split`, `seeds`, `sampling` (temperature, top_p, max_new_tokens), `extractors` (name@version list), `device` (name, driver, CUDA, SM count), `created_at`, `inputs` (manifests of the input files, by hash).
+`manifest.json`, schema version 1, read and written by `edgeexit/manifest.py`.
+
+Every manifest carries:
+- `schema_version` (1)
+- `kind`: runspec, traces, signals, answers, decisions, or measurements
+- `nanoinfer_commit`: the repository commit, with `-dirty` if the tree had changes
+- `created_at` (UTC)
+- `files`: the SHA-256 of each data file in the directory
+- `inputs`: upstream directories, each pinned by the SHA-256 of its `manifest.json`
+
+Fields that each kind adds:
+
+| Kind | Extra required fields |
+|---|---|
+| runspec | `model_id`, `model_revision`, `benchmark`, `split`, `sources` (dataset and tokenizer repos with their pinned revisions), `libraries` (versions) |
+| traces, answers, measurements | `model_id`, `model_revision`, `precision`, `lm_head_dtype`, `checkpoint_sha256`, `benchmark`, `split`, `seeds`, `sampling` (temperature, top_p, top_k, max_new_tokens), `device` (name, driver, CUDA, SM count) |
+| signals | the traces fields, plus `extractors` (name@version list) |
+| decisions | `model_id`, `model_revision`, `precision`, `benchmark`, `split`, `seeds`, `extractors` |
+
+The writer refuses unknown fields and missing required fields. It also refuses to overwrite an existing manifest unless told to replace it.
+
+A reader refuses:
+- another schema version or kind;
+- a field that differs from what the caller expects, such as `model_revision`;
+- a listed file that is missing or whose hash changed;
+- if asked, an input whose manifest changed since this one was written.
 
 ### 6.2 Run spec
-One record per query: `query_id`, `prompt_ids`, `gold_answer` (for grading only; never read by the engine). Global fields: the `cue_ids` sets, `step_boundary_ids`, `think_end_ids`, the method-specific inserted strings as ID sequences (`probe_prompts`), `exit_suffixes`, `answer_delimiters`, and the sampling settings per branch kind (main sequence, trial answers, probes, exit answers; ADR-0009).
+Built by `python -m edgeexit.runspec build` into `data/runspecs/<model>/<benchmark>/`. Each directory holds `queries.jsonl`, `runspec.json`, and `manifest.json` (kind `runspec`). Inputs come from the configs, each pinned to a Hub revision:
+- `configs/models/<model>.yaml`: chat template settings, reasoning mode, and main-sequence sampling, all taken from the model card;
+- `configs/benchmarks.yaml`: dataset sources and user-prompt templates;
+- `configs/runspec.yaml`: the strings methods insert or watch for, and the side-branch kinds.
+
+**`queries.jsonl`**, one record per query, in source order:
+- `query_id`: the u32 index used in the Philox key (§4.3)
+- `source_id`: the query's ID in the dataset
+- `prompt_ids`: the chat template rendered to text, then tokenized without adding special tokens
+- `gold_answer` and `meta`: for grading and analysis only; the engine never reads them
+
+**`runspec.json`**, the global fields:
+- `model`: the model, its revision, its template settings, and the chat template's SHA-256.
+- `benchmark`: the dataset source and the prompt template.
+- `vocab_size` and `eos_ids` (from `generation_config.json`).
+- `think_end_ids` and each entry of `answer_delimiters`: every tokenization of the string found between a fixed set of neighbouring characters. Each tokenization is listed as an alternative ID sequence, and may include characters that BPE merged in from its neighbours. When `</think>` is a special token there is one alternative; when it is plain text, as for the Nemotron models, there are many.
+- `step_boundary_ids`: every ordinary token whose text contains `"
+
+"`.
+- `cue_ids`: for each cue, the matching single tokens plus its multi-token spellings. A `word` cue matches a token whose text, without surrounding spaces and trailing punctuation, equals the word; a `substring` cue matches a token whose text contains it.
+- `cue_sets`: which cues each method watches.
+- `probe_prompts` and `exit_suffixes`: inserted strings, each tokenized once on its own (ADR-0006). Each entry's `variant` is its index in its list, which goes into the side-branch ID (§4.3); entries are only ever appended.
+- `sampling`: settings for `main` and for each side-branch kind (`trial_answer`, `probe`, `exit_answer`, `label_answer`; ADR-0009).
+- `branch_kind_codes`: the 7-bit `kind` value of each side-branch kind.
 
 ### 6.3 Trace
 One record per (query, seed): `query_id`, `seed`, `output_ids`, `sampled_logprobs`, `finish_reason` (eos | max_tokens), `think_end_pos`.
@@ -290,7 +338,7 @@ Methods without reference code are marked "reimplemented from paper", with every
 | T3 | Bitwise identity of logits, and of sampled tokens on the main sequence and on side branches, at batch 1 vs batch 4 on the same device | N2 |
 | T4 | Bitwise identity between the RTX 4050 and a trace GPU (hash of logits for fixed sequences) | Before using any trace-GPU output |
 | T5 | Online exit decisions equal `edgeexit-replay` decisions on 100% of a ≥ 50-query × 2-config subset | B4 |
-| T6 | Run-spec IDs equal the IDs from HF tokenizer + chat template | Merge |
+| T6 | Run-spec IDs equal the IDs from HF tokenizer + chat template (`python -m edgeexit.runspec check`) | Merge |
 | T7 | `exitrules` unit tests on synthetic signal sequences | Merge |
 | T8 | BEP soundness: whenever BEP decides without fallback, the decision equals the full-head decision (including FP16/FP32 accumulation error) | B8 |
 | T9 | Energy measurement repeatability: run-to-run variation < ~5% on a fixed workload (target) | B6 |
