@@ -31,6 +31,7 @@ import torch
 from transformers.models.qwen2.modeling_qwen2 import apply_rotary_pos_emb, eager_attention_forward
 
 from edgeexit.oracle.golden import DTYPES, GoldenTensor, Role, write_tensor
+from edgeexit.paths import DATA_DIR
 
 if TYPE_CHECKING:
     from transformers import PreTrainedModel
@@ -73,12 +74,9 @@ class GoldenDirNotEmptyError(FileExistsError):
     """Raised instead of mixing new golden files with old ones."""
 
 
-REPO_ROOT = Path(__file__).resolve().parents[2]
-
-
 def default_output_dir(model_id: str) -> Path:
     """``<repo>/data/golden/<org>--<name>``: one golden set per model, wherever it runs from."""
-    return REPO_ROOT / "data" / "golden" / model_id.replace("/", "--")
+    return DATA_DIR / "golden" / model_id.replace("/", "--")
 
 
 # --- case description -------------------------------------------------------------------------

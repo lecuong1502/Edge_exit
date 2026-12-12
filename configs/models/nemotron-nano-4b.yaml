@@ -1,0 +1,20 @@
+# Llama-3.1-Nemotron-Nano-4B-v1.1 (ADR-0007: extension subset, W4-AWQ + FP8 KV only).
+# Settings follow the model card at the pinned revision:
+# https://huggingface.co/nvidia/Llama-3.1-Nemotron-Nano-4B-v1.1
+name: nemotron-nano-4b
+model_id: nvidia/Llama-3.1-Nemotron-Nano-4B-v1.1
+revision: d552708a9d575fa8d4a690b988fd870d65279f98
+role: extension
+# Card: "Reasoning mode (ON/OFF) is controlled via the system prompt"; all other instructions
+# go in the user prompt.
+system_prompt: detailed thinking on
+template_kwargs: {}
+# "<think>" and "</think>" are plain text for this tokenizer (see think_end_ids).
+reasoning: on via the system prompt "detailed thinking on"
+sampling:
+  temperature: 0.6   # card: temperature 0.6, top-p 0.95 for Reasoning ON
+  top_p: 0.95
+  top_k: 0
+  max_new_tokens: 32768  # card examples and evaluations use 32k
+# ADR-0007: the extension subset runs on MATH-500 and GPQA-Diamond only.
+benchmarks: [math500, gpqa_diamond]

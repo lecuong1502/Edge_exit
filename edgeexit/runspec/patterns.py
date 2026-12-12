@@ -1,0 +1,92 @@
+"""Turn strings into token-ID patterns for the engine, which sees token IDs only (ADR-0006).
+
+A string the model may *generate* (``</think>``, a cue word, ``\\boxed{``) can come out as
+different token sequences depending on its neighbours, so it is listed as every alternative
+tokenization we find. A string a method *inserts* is tokenized once, on its own, and those IDs
+are what the engine appends.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from typing import TYPE_CHECKING
+
+from edgeexit.runspec.config import Cue
+
+if TYPE_CHECKING:
+    from transformers import PreTrainedTokenizerBase
+
+# Neighbours a generated string is tokenized between, to find the merges BPE makes at its edges.
+_LEFT_CONTEXTS = ("", " ", "\n", "\n\n", ".", ".\n\n", ",", "x", "$", ")")
+_RIGHT_CONTEXTS = ("", " ", "\n", "\n\n", ".", ",", "x", "}", "\n\nThe")
+_TRAILING_PUNCTUATION = ",.;:!?"
+
+
+@dataclass(frozen=True)
+class TokenTable:
+    """The decoded text of every ordinary token; special and added tokens map to None."""
+
+    texts: list[str | None]
+
+    @classmethod
+    def of(cls, tok: PreTrainedTokenizerBase) -> TokenTable:
+        n = len(tok)
+        excluded = set(tok.all_special_ids) | set(tok.get_added_vocab().values())
+        decoded = tok.batch_decode([[i] for i in range(n)], clean_up_tokenization_spaces=False)
+        return cls([None if i in excluded else t for i, t in enumerate(decoded)])
+
+
+def encode(tok: PreTrainedTokenizerBase, text: str) -> list[int]:
+    return tok(text, add_special_tokens=False)["input_ids"]
+
+
+def string_alternatives(tok: PreTrainedTokenizerBase, text: str) -> list[list[int]]:
+    """Every tokenization of ``text`` found between the contexts above, standalone first.
+
+    Each alternative is the shortest run of tokens that covers ``text``; it may include
+    neighbouring characters that BPE merged into its first or last token.
+    """
+    found = [encode(tok, text)]
+    for left in _LEFT_CONTEXTS:
+        for right in _RIGHT_CONTEXTS:
+            enc = tok(left + text + right, add_special_tokens=False, return_offsets_mapping=True)
+            start, end = len(left), len(left) + len(text)
+            run = [
+                i
+                for i, (s, e) in zip(enc["input_ids"], enc["offset_mapping"], strict=True)
+                if s < end and e > start
+            ]
+            if run not in found:
+                found.append(run)
+    return found
+
+
+def tokens_containing(table: TokenTable, text: str) -> list[int]:
+    """IDs of ordinary tokens whose decoded text contains ``text``."""
+    return [i for i, t in enumerate(table.texts) if t is not None and text in t]
+
+
+def _normalize_word(token_text: str) -> str:
+    return token_text.strip().rstrip(_TRAILING_PUNCTUATION)
+
+
+def cue_patterns(tok: PreTrainedTokenizerBase, table: TokenTable, cue: Cue) -> list[list[int]]:
+    """Token-ID sequences that spell ``cue``: matching single tokens, then multi-token spellings."""
+    fold = (lambda s: s) if cue.case_sensitive else str.casefold
+    want = fold(cue.text)
+    if cue.match == "word":
+        singles = [
+            i
+            for i, t in enumerate(table.texts)
+            if t is not None and fold(_normalize_word(t)) == want
+        ]
+    else:
+        singles = [i for i, t in enumerate(table.texts) if t is not None and want in fold(t)]
+    patterns = [[i] for i in singles]
+    spellings = [cue.text] if cue.case_sensitive else [cue.text, cue.text.capitalize()]
+    for spelling in spellings:
+        for variant in (spelling, " " + spelling):
+            ids = encode(tok, variant)
+            if len(ids) > 1 and ids not in patterns:
+                patterns.append(ids)
+    return patterns

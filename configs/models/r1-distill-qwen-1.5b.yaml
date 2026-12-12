@@ -1,0 +1,21 @@
+# DeepSeek-R1-Distill-Qwen-1.5B (ADR-0007: main matrix).
+# Settings follow the model card's "Usage Recommendations" at the pinned revision:
+# https://huggingface.co/deepseek-ai/DeepSeek-R1-Distill-Qwen-1.5B
+name: r1-distill-qwen-1.5b
+model_id: deepseek-ai/DeepSeek-R1-Distill-Qwen-1.5B
+revision: ad9f0ae0864d7fbcd1cd905e3c6c5b069cc8b562
+role: main
+# Card: "Avoid adding a system prompt; all instructions should be contained within the user
+# prompt."
+system_prompt: null
+template_kwargs: {}
+# Card: start every response with "<think>\n". The chat template at this revision already ends
+# the generation prompt with "<think>\n", so the prompt IDs include it.
+reasoning: always on; the chat template opens the think block
+sampling:
+  temperature: 0.6   # card: 0.5-0.7, 0.6 recommended
+  top_p: 0.95        # card (evaluation setup)
+  top_k: 0           # 0 = off
+  max_new_tokens: 32768  # card: maximum generation length 32,768
+# ADR-0007: the main matrix runs every benchmark.
+benchmarks: [math500, gsm8k, aime2025, gpqa_diamond]

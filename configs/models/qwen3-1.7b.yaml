@@ -1,0 +1,20 @@
+# Qwen3-1.7B in thinking mode (ADR-0007: main matrix).
+# Settings follow the model card ("Switching Between Thinking and Non-Thinking Mode" and
+# "Best Practices") at the pinned revision: https://huggingface.co/Qwen/Qwen3-1.7B
+name: qwen3-1.7b
+model_id: Qwen/Qwen3-1.7B
+revision: 70d244cc86ccca08cf5af4e1e306ecf908b1ad5e
+role: main
+system_prompt: null
+# Card: thinking mode is enable_thinking=True (also the template default); set it explicitly.
+template_kwargs:
+  enable_thinking: true
+# The generation prompt ends at "<|im_start|>assistant\n"; the model writes "<think>" itself.
+reasoning: thinking mode via enable_thinking=True; the model opens the think block
+sampling:
+  temperature: 0.6   # card: thinking mode, do not use greedy decoding
+  top_p: 0.95
+  top_k: 20          # card: TopK=20 (MinP=0, i.e. off)
+  max_new_tokens: 32768  # card: 32,768 for most queries (38,912 for competition math)
+# ADR-0007: the main matrix runs every benchmark.
+benchmarks: [math500, gsm8k, aime2025, gpqa_diamond]
