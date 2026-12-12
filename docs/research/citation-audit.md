@@ -16,6 +16,8 @@ Issue #3. Every reference in plan §15, and in the "additional related work" lin
 - **In-text claims.** Every number the plan attributes to [2]–[8], [11]–[14], [16]–[18], [26], [27], [31], [37], and [39] was checked against the paper text or abstract. All match, except where the tables below say otherwise.
 - **Non-arXiv URLs** ([41], [50], [51], the CGRS AAAI page, the Dynasor blog, the HalluCitation PDF) were fetched and resolve to the cited item.
 
+**Applied.** With the author's approval, every FIX and ADD below, the in-text changes, and the new reference CSV-Decode (as [52]) were applied to `docs/RESEARCH_PLAN.md` on 2026-12-12. The optional new references were added to its "additional related work" line. Audenaert (2007) was not added, because the plan states the TV-to-entropy point without that argument.
+
 Status key: **OK** = verified as written. **FIX** = the plan is wrong and must change. **ADD** = correct but incomplete; add the missing field.
 
 ## Reference table

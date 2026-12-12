@@ -81,10 +81,10 @@ We categorize methods by **the source of the stopping signal**, because the sign
 |---|---|---|---|---|---|
 | **DEER** [2] (ICLR 2026) | At transition points (e.g., the "Wait" token), force the model to produce a trial answer and compute its confidence | No | Extra trial-answer generation (many tokens) + logits | Length, accuracy; proposes branch-parallel decoding and dynamic KV management | Widely used baseline |
 | **Dynasor-CoT / Certaindex** [9][10] | Probe-in-the-middle: periodically insert a prompt to extract an answer; stop when the answer is stable across probes | No | Periodic probes (prefill + a few tokens) | Tokens; Certaindex includes a serving system and reports compute and throughput savings | DEER notes Dynasor stops late due to its conservative condition [2] |
-| **EAT** [11] | Entropy of the next-token distribution after appending `</think>`; stop when the (EMA) variance of the entropy trajectory is small enough | No | 1 forward + **softmax over the full vocabulary** per probe | Tokens (12–22% reduction on MATH500, AIME2025); no latency reported | **Directly depends on the LM head**; the target of Part G |
+| **EAT** [11] | Entropy of the next-token distribution after appending `</think>` (plus a short answer prefix for R1-Distill models); stop when the (EMA) variance of the entropy trajectory is small enough | No | 1 forward + **softmax over the full vocabulary** per probe | Tokens (12–22% reduction on MATH500, AIME2025); no latency reported | **Directly depends on the LM head**; the target of Part G |
 | **Hidden-state probe** (Zhang et al.) [12] | Linear/MLP probe on hidden states predicting whether the intermediate answer is correct | Yes (small probe) | Near zero (reads existing hidden states) | Tokens (~24% reduction) | Shows that hidden states encode correctness information |
 | **LYNX** [13] | Hidden-state probe at cues ("hmm", "wait") + conformal calibration | Yes (probe) | Low | Tokens, accuracy; 1.5B–32B | Probe trained once, reused across tasks |
-| **ROM** [14] | Detection head on last-layer hidden states, running in streaming fashion per token | Yes (head) | Low | Tokens, accuracy, **reports reduced wall-clock latency** | Qwen3-8B, R1-Distill-32B |
+| **ROM** [14] | Streaming detector (attention projector + recurrent cell) on a late layer (83–90% of depth), scoring every token; exits at the previous newline or sentence boundary | Yes (head per backbone; none released) | Low, but grows with context | Tokens, accuracy, **reports reduced wall-clock latency** | Qwen3-8B/14B, Gemma-4-12B, R1-Distill-Qwen-32B, R1-Distill-Llama-8B |
 | **BLADE** [15] | Multi-level checkpoints (sentence, self-doubt, paragraph) + adaptive selection of layers to probe | Yes | Low–medium | Tokens, accuracy; 2 Qwen3 models | |
 | **TERMINATOR** [16] | Predicts the position where the final answer first appears | Yes | Low | 14–55% length reduction; reports **>2× latency reduction** | |
 | **DTSR** [17] | Detects reflection signals, then checks "is this sufficient to answer?" | No (self-assessment) | Sufficiency check (cost unclear) | 28.9–34.9% length reduction; no latency reported | Qwen3 |
@@ -101,15 +101,15 @@ We categorize methods by **the source of the stopping signal**, because the sign
 ### 2.2. Quantization for reasoning models
 - **Liu et al. (2025), "Quantization Hurts Reasoning?"** [3]: the first systematic study, on R1-Distill-Qwen/LLaMA 1.5B–70B and QwQ-32B, covering weight, KV, and activation quantization. W8A8 and W4A16 are considered nearly lossless. Harder tasks and RL-trained models are affected more. Output length increases only at very low bit-widths.
 - **Lotfi et al. (2026), "Quantized Reasoning Models Think They Need to Think Longer, but They Do Not"** [4]: five models (1.5B–32B), GPTQ/AWQ at 3–4 bits, FlatQuant W4A4KV4/W8A8KV8. A notable example: Qwen-1.5B with 3-bit AWQ on MATH-500 drops from 85.6% to 47.0% accuracy, while CoT length grows from 5.2K to 23.4K tokens. The KL divergence between the quantized and full-precision models concentrates at high-entropy positions, where "wait"-type markers are sampled more often. The proposed method is a logit penalty. **From the portion of the paper we read, it mentions early exit only in related work, does not evaluate any early-exit method, and does not report latency, energy, or hardware** [4].
-- **Alimaskina, Rudas et al. (2026), "Extreme Low-Bit Inference in Reasoning Models"** [5]: Qwen3-8B/32B, GPTQ W4A16 and W2A16. They separate two failure modes: failing to find a solution path, and failing to commit to an answer. They propose two interventions: *FP16 planning* and *loop rescue* (detect repeated n-grams, commit to an existing answer or rerun in FP16). End-to-end speed is *derived* from throughput times token count rather than measured directly, and no energy numbers are reported. In the portion we read, the paper does not compare directly against DEER or Dynasor (the appendix should be re-checked to confirm) [5].
+- **Alimaskina, Rudas et al. (2026), "Extreme Low-Bit Inference in Reasoning Models"** [5]: Qwen3-8B/32B, GPTQ W4A16 and W2A16. They separate two failure modes: failing to find a solution path, and failing to commit to an answer. They propose two interventions: *FP16 planning* and *loop rescue* (detect repeated n-grams, commit to an existing answer or rerun in FP16). End-to-end speed is *derived* from throughput times token count rather than measured directly, and no energy numbers are reported. Its appendix B swaps their repetition-based loop detector for a DEER-style uncertainty detector as the rescue trigger, on Qwen3-32B / MATH-500 at 2-bit only: accuracy 69 versus 73 for their detector, with no token, latency, or energy numbers. It does not compare against Dynasor, and it does not evaluate the savings of any early-exit method across precisions [5]. The paper appeared at a NeurIPS 2026 workshop (ODI), not the main track.
 - **Quantization foundations** (for choosing configurations): GPTQ [21], AWQ [22], SmoothQuant [23], FP8 formats [24], KV-cache quantization (e.g., KIVI [25]).
 
 ### 2.3. LM-head cost and large vocabularies
 - **FR-Spec** (ACL 2025) [26] shows that the LM head is an overlooked bottleneck in speculative sampling with large vocabularies. The authors restrict drafting to a high-frequency token subset, cutting LM-head computation by 75% and achieving an average 1.12× speedup over EAGLE-2.
 - **VocabTrim** (Qualcomm, ICML 2025 workshop) [27] highlights that the LM head accounts for a large share of size and latency, especially in small models with large vocabularies. For example, in a 314M drafter using the Llama 3 vocabulary (128K), the LM head accounts for more than 30% of parameters.
-- Follow-up work, DynaSpec [28] and MicroSpec [29], builds dynamic or context-dependent shortlists. Ben Shoham [30] analyzes the trade-off between coverage and draft latency.
+- Follow-up work, DynaSpec [28] and NanoSpec [29], builds dynamic or context-dependent shortlists. Ben Shoham [30] analyzes the trade-off between coverage and draft latency.
 - **FlashHead** (2026) [31] is the closest work to Part G and must be read carefully. The authors report that the LM head can account for up to 60% of parameters and 50% of inference compute in small models. FlashHead clusters embeddings (spherical k-means) and then performs two-stage IVF-style retrieval, achieving up to 1.75× model-level speedup (Llama-3.2-1B, INT4, batch 1, RTX 3500 Ada). **Key limitation:** FlashHead does not provide a closed-form distribution over the full vocabulary; the authors must estimate probabilities via Monte Carlo for tasks that need likelihoods [31]. Therefore FlashHead *cannot directly compute entropy*, which is exactly what EAT and confidence-based signals need.
-- **Top-k entropy approximation** has been used in several settings: decoding control [32], hallucination detection with tail bounds [33], accuracy monitoring [34], and uncertainty estimation [35]. However, these works **assume the full logits are already available** (the full LM head has been run) or only have top-k from an API. To the best of our search, *no prior work estimates entropy with certified bounds without computing the full LM head, for the purpose of early-exit decisions*. This is the gap for Part G (arXiv must be re-scanned before submission).
+- **Top-k entropy approximation** has been used in several settings: decoding control [32], hallucination detection with tail bounds [33], accuracy monitoring [34], and uncertainty estimation [35]. However, these works **assume the full logits are already available** (the full LM head has been run) or only have top-k from an API. The closest work is CSV-Decode [52]: it clusters vocabulary embeddings offline, bounds every logit with centroid-plus-radius (Cauchy–Schwarz) bounds, computes only the clusters it needs with a fallback to the full head, and certifies the exact top-k and a total-variation bound on the softmax. It does not bound entropy and does not target early-exit decisions. To the best of our search (arXiv re-scanned 2026-12-12), *no prior work certifies an entropy-based exit decision without computing the full LM head*. BEP builds on CSV-Decode's bounds; its contribution is two-sided entropy bounds and certified exit decisions. Because a total-variation bound already implies an entropy interval through a continuity bound, BEP must show its bounds are tighter for the decision. This is the gap for Part G (re-scan arXiv again before submission).
 
 ### 2.4. Measuring inference energy
 - **Samsi et al. (2023), From Words to Watts** [36]: one of the early studies of the energy cost of LLaMA inference on V100/A100.
@@ -127,7 +127,7 @@ We categorize methods by **the source of the stopping signal**, because the sign
 | # | Gap | Evidence | Addressed by |
 |---|---|---|---|
 | **G1** | No unified evaluation of early-exit methods *for reasoning models* with **real latency including probe overhead** and **energy** | EffiReason-Bench uses only instruct models and measures tokens [6]; OckBench measures tokens [7]; most original papers do not report latency (EAT [11], DTSR [17]) | D |
-| **G2** | No one has evaluated **early-exit methods on quantized models** | Lotfi et al. do not evaluate early exit [4]; Alimaskina, Rudas et al. only have their own loop rescue, with no comparison to DEER/Dynasor found [5]; all early-exit papers use BF16 | F |
+| **G2** | No one has evaluated **early-exit methods on quantized models** | Lotfi et al. do not evaluate early exit [4]; Alimaskina, Rudas et al. test a DEER-style detector only as a loop-rescue trigger, accuracy only, on one model at 2-bit [5]; all early-exit papers use BF16 | F |
 | **G3** | Unclear whether **stopping signals remain calibrated** under quantization: entropy, confidence, and hidden states are all affected by quantization noise | Lotfi et al. show divergence concentrates at high-entropy positions [4], exactly the region read by entropy-based signals (EAT) | F |
 | **G4** | Entropy-based signals need the **full LM head**, which becomes relatively expensive once the body is quantized; approximate LM heads (FlashHead) do not provide the full distribution | FlashHead [31]; FR-Spec/VocabTrim apply only to drafting [26][27] | G |
 | **G5** | "Lower energy" claims are based on token counts and are not measured directly on edge hardware | ML.ENERGY stresses per-query rather than per-token measurement [37]; `nvidia-smi` under-samples [39] | I (cross-cutting) |
@@ -240,6 +240,7 @@ Energy has the same structure: $E_{\text{total}} = \int P(t)\,dt$ over the entir
 - *Cost:* $O(Cd + |\mathcal{A}|\,d)$ versus $O(|V|\,d)$, plus the fallback cost at frequency $p_{fb}$. A break-even point in terms of $p_{fb}$ can be computed.
 
 **Differences from prior work:**
+- Versus CSV-Decode [52]: it uses the same centroid-plus-radius logit bounds, but certifies top-k and a softmax approximation for decoding. BEP certifies entropy bounds and the exit decision derived from them.
 - Versus FlashHead [31]: BEP does not replace the LM head for sampling; it serves only the *decision signal*, and has **certified bounds with fallback**, so it never changes the output.
 - Versus FR-Spec/VocabTrim [26][27]: those methods apply to drafting; BEP applies to early-exit probes.
 - Versus top-k entropy [32]–[35]: those methods need full logits to select the top-k; BEP does not.
@@ -248,7 +249,7 @@ Energy has the same structure: $E_{\text{total}} = \int P(t)\,dt$ over the entir
 
 ### 6.5. Energy and latency measurement protocol
 
-1. **Energy counter:** read NVML's cumulative energy counter (`nvmlDeviceGetTotalEnergyConsumption`) before and after each query, instead of integrating sampled power. This avoids the sampling error described by Yang et al. [39]. *Verified on 2026-12-10: the counter works on the RTX 4050 Laptop GPU (driver 580.196.07).* The Zeus/ML.ENERGY library can serve as a reference [37]. The counter is read from C++ inside NanoInfer, so no Python runs on the measured path (ADR-0002).
+1. **Energy counter:** read NVML's cumulative energy counter (`nvmlDeviceGetTotalEnergyConsumption`) before and after each query, instead of integrating sampled power. Yang et al. [39] show that `nvidia-smi` power readings sample only part of the runtime; they do not evaluate the energy counter. We *assume* the counter avoids that error and will validate it against integrated `power.draw.instant` samples on a fixed long workload. *Verified on 2026-12-10: the counter works on the RTX 4050 Laptop GPU (driver 580.196.07).* The Zeus/ML.ENERGY library can serve as a reference [37]. The counter is read from C++ inside NanoInfer, so no Python runs on the measured path (ADR-0002).
 2. **Baseline correction:** measure idle power and either subtract it or report both (total and incremental).
 3. **Fixed laptop conditions:** plugged in, fixed power mode, GPU clocks locked if possible (`nvidia-smi -lgc`), temperature logged. Laptops throttle easily, so each configuration is run ≥ 3 times with interleaved ordering, reporting the median with confidence intervals.
 4. **CPU:** if probing or answer parsing runs on the CPU, additionally measure CPU energy via RAPL if readable, or state explicitly that it is excluded. *As of 2026-12-10, RAPL is present but needs root.* Answer grading happens offline and is not part of a measured query (ADR-0006).
@@ -441,8 +442,9 @@ Engine milestones N1–N3 come first, because every later step runs on NanoInfer
 | Closest work | What they do | How we differ |
 |---|---|---|
 | Lotfi et al. 2026 [4] | Quantization → more overthinking; logit penalty; token-only measurement | We evaluate **existing early-exit methods** on quantized models, measure **real latency and energy**, and analyze **stopping-signal calibration**. Their logit penalty is a baseline in Table 2 |
-| Alimaskina, Rudas et al. 2026 [5] | 2-bit: loop rescue + FP16 planning; speed derived from throughput | We use a realistic precision range (FP8/W4/W3), compare against many exit methods, and measure directly |
+| Alimaskina, Rudas et al. 2026 [5] | 2-bit: loop rescue + FP16 planning; speed derived from throughput; a DEER-style detector tested only as a rescue trigger | We use a realistic precision range (FP8/W4/W3), compare against many exit methods, and measure directly |
 | EffiReason-Bench [6], OckBench [7] | Token-based efficient-reasoning benchmarks | We focus on reasoning models, with probe overhead, quantization, energy, and edge hardware |
+| CSV-Decode [52] | Certified sub-vocabulary decoding: centroid-plus-radius logit bounds, top-k and softmax (TV) certificates, fallback | BEP reuses this kind of bound but certifies **entropy** and the **exit decision**; it must show tighter bounds than a TV-to-entropy conversion |
 | FlashHead [31] | Replaces the LM head with cluster-based retrieval for decoding | BEP serves only the **decision signal**, with **certified bounds and fallback**, and never changes the output |
 | Top-k entropy [32]–[35] | Approximate entropy after logits are available | BEP does not need full logits |
 
@@ -505,57 +507,58 @@ Engine milestones N1–N3 come first, because every later step runs on NanoInfer
 
 ## 15. References
 
-> All references below have been checked for title, authors, and arXiv ID against their source pages (updated 2026-11-19). When moving them into the paper, take BibTeX directly from the ACL Anthology or arXiv.
+> All references below have been checked for title, authors, and arXiv ID against their source pages (re-checked 2026-12-12; see [`research/citation-audit.md`](research/citation-audit.md)). When moving them into the paper, take BibTeX directly from the ACL Anthology or arXiv.
 
 **Early exit / overthinking**
 - [1] Y. Sui et al. *Stop Overthinking: A Survey on Efficient Reasoning for Large Language Models.* TMLR 2025. arXiv:2503.16419. https://arxiv.org/abs/2503.16419
 - [2] C. Yang, Q. Si et al. *Dynamic Early Exit in Reasoning Models (DEER).* ICLR 2026. arXiv:2504.15895. https://arxiv.org/abs/2504.15895 · code: https://github.com/iie-ycx/DEER
 - [8] R. Yang et al. *SpecExit: Accelerating Large Reasoning Model via Speculative Exit.* arXiv:2509.24248. https://arxiv.org/abs/2509.24248
-- [9] Y. Fu et al. *Reasoning Without Self-Doubt: More Efficient Chain-of-Thought Through Certainty Probing (Dynasor-CoT).* ICLR 2025 Workshop FM-Wild. https://mlanthology.org/iclrw/2025/fu2025iclrw-reasoning/ · blog: https://hao-ai-lab.github.io/blogs/dynasor-cot
-- [10] Y. Fu et al. *Efficiently Scaling LLM Reasoning Programs with Certaindex.* NeurIPS 2025. arXiv:2412.20993. https://arxiv.org/abs/2412.20993 · code: https://github.com/hao-ai-lab/Dynasor
+- [9] Y. Fu, J. Chen, Y. Zhuang, Z. Fu, I. Stoica, H. Zhang. *Reasoning Without Self-Doubt: More Efficient Chain-of-Thought Through Certainty Probing (Dynasor-CoT).* ICLR 2025 Workshop FM-Wild. https://mlanthology.org/iclrw/2025/fu2025iclrw-reasoning/ · blog: https://hao-ai-lab.github.io/blogs/dynasor-cot
+- [10] Y. Fu et al. *Efficiently Scaling LLM Reasoning Programs with Certaindex.* NeurIPS 2025 (proceedings title; the arXiv v2 title is *Efficiently Scaling LLM Reasoning with Certaindex*). arXiv:2412.20993. https://arxiv.org/abs/2412.20993 · code: https://github.com/hao-ai-lab/Dynasor
 - [11] X. Wang, J. McInerney, L. Wang, N. Kallus. *Entropy After </Think> for Reasoning Model Early Exiting (EAT).* arXiv:2509.26522. https://arxiv.org/abs/2509.26522
-- [12] A. Zhang et al. *Reasoning Models Know When They're Right: Probing Hidden States for Self-Verification.* arXiv:2504.05419. https://arxiv.org/abs/2504.05419
-- [13] *LYNX: Learning Dynamic Exits for Confidence-Controlled Reasoning.* arXiv:2512.05325. https://arxiv.org/abs/2512.05325
+- [12] A. Zhang et al. *Reasoning Models Know When They're Right: Probing Hidden States for Self-Verification.* arXiv:2504.05419. https://arxiv.org/abs/2504.05419 · code: https://github.com/AngelaZZZ-611/reasoning_models_probing
+- [13] Ö. F. Akgül, Y. H. Kalaycı, R. Kannan, W. Neiswanger, V. Prasanna. *LYNX: Learning Dynamic Exits for Confidence-Controlled Reasoning.* arXiv:2512.05325. https://arxiv.org/abs/2512.05325 · code: https://github.com/farukakgul/LYNX
 - [14] X. Wang, X. Liu, M. Pei, C. Xiao. *ROM: Real-time Overthinking Mitigation via Streaming Detection and Intervention.* arXiv preprint, arXiv:2603.22016 (v1, 03/2026, has 3 authors without Ming Pei; v4, 10/2026, has 4 authors; neither version states a venue. Cite the latest version). https://arxiv.org/abs/2603.22016 · code: https://github.com/SaFo-Lab/ROM
 - [15] K. Fu et al. *BLADE: Boundary-Expanded and Layer-Adaptive Dynamic Exit for Efficient LLM Reasoning.* arXiv:2607.28966. https://arxiv.org/abs/2607.28966
-- [16] A. Nagle et al. *TERMINATOR: Learning Optimal Exit Points for Early Stopping in Chain-of-Thought Reasoning.* arXiv:2603.12529. https://arxiv.org/abs/2603.12529
-- [17] Y. Xiang et al. *When Is Thinking Enough? Early Exit via Sufficiency Assessment for Efficient Reasoning (DTSR).* arXiv:2604.06787. https://arxiv.org/abs/2604.06787
+- [16] A. Nagle et al. *TERMINATOR: Learning Optimal Exit Points for Early Stopping in Chain-of-Thought Reasoning.* NeurIPS 2026. arXiv:2603.12529. https://arxiv.org/abs/2603.12529
+- [17] Y. Xiang et al. *When Is Thinking Enough? Early Exit via Sufficiency Assessment for Efficient Reasoning (DTSR).* ACL 2026. arXiv:2604.06787. https://arxiv.org/abs/2604.06787
 - [18] C. Wang et al. *Wait, We Don't Need to "Wait"! Removing Thinking Tokens Improves Reasoning Efficiency (NoWait).* arXiv:2506.08343. https://arxiv.org/abs/2506.08343
 - [19] N. Muennighoff, Z. Yang, W. Shi, X. L. Li, L. Fei-Fei et al. *s1: Simple test-time scaling* (budget forcing). arXiv:2501.19393, 2025. https://arxiv.org/abs/2501.19393
 - [20] W. Ma et al. *Reasoning Models Can Be Effective Without Thinking (NoThinking).* arXiv:2504.09858. https://arxiv.org/abs/2504.09858
 
 **Efficient-reasoning benchmarks**
 - [6] J. Huang et al. *EffiReason-Bench: A Unified Benchmark for Evaluating and Advancing Efficient Reasoning in LLMs.* arXiv:2511.10201. https://arxiv.org/abs/2511.10201
-- [7] *OckBench: Measuring the Efficiency of LLM Reasoning.* arXiv:2511.05722. https://arxiv.org/abs/2511.05722
+- [7] Z. Du, H. Kang, S. Han, T. Krishna, L. Zhu. *OckBench: Measuring the Efficiency of LLM Reasoning.* arXiv:2511.05722. https://arxiv.org/abs/2511.05722
 
 **Quantization for reasoning models and foundations**
-- [3] R. Liu et al. *Quantization Hurts Reasoning? An Empirical Study on Quantized Reasoning Models.* arXiv:2504.04823. https://arxiv.org/abs/2504.04823 · code: https://github.com/ruikangliu/Quantized-Reasoning-Models
+- [3] R. Liu et al. *Quantization Hurts Reasoning? An Empirical Study on Quantized Reasoning Models.* COLM 2025. arXiv:2504.04823. https://arxiv.org/abs/2504.04823 · code: https://github.com/ruikangliu/Quantized-Reasoning-Models
 - [4] S. Lotfi, P. Kirichenko, S. Li, Z. Liu. *Quantized Reasoning Models Think They Need to Think Longer, but They Do Not.* NeurIPS 2026 (oral). arXiv:2606.00206. https://arxiv.org/abs/2606.00206
-- [5] E. Alimaskina, D. Rudas, D. Shveykin, G. Molodtsov, P. Vasiliev, A. Beznosikov. *Extreme Low-Bit Inference in Reasoning Models: Failure Modes and Targeted Recovery.* NeurIPS 2026. arXiv:2606.02011. https://arxiv.org/abs/2606.02011
+- [5] E. Alimaskina, D. Rudas, D. Shveykin, G. Molodtsov, P. Vasiliev, A. Beznosikov. *Extreme Low-Bit Inference in Reasoning Models: Failure Modes and Targeted Recovery.* NeurIPS 2026 Workshop on On-Device Intelligence (ODI). arXiv:2606.02011. https://arxiv.org/abs/2606.02011
 - [21] E. Frantar, S. Ashkboos, T. Hoefler, D. Alistarh. *GPTQ: Accurate Post-Training Quantization for Generative Pre-trained Transformers.* ICLR 2023. arXiv:2210.17323. https://arxiv.org/abs/2210.17323
 - [22] J. Lin, J. Tang, H. Tang, S. Yang, W.-M. Chen et al. *AWQ: Activation-aware Weight Quantization for On-Device LLM Compression and Acceleration.* MLSys 2024 (Best Paper). arXiv:2306.00978. https://arxiv.org/abs/2306.00978
 - [23] G. Xiao, J. Lin, M. Seznec, H. Wu, J. Demouth et al. *SmoothQuant: Accurate and Efficient Post-Training Quantization for Large Language Models.* ICML 2023 (PMLR 202). arXiv:2211.10438. https://arxiv.org/abs/2211.10438
-- [24] P. Micikevicius, D. Stosic, P. Judd, J. Kamalu, S. Oberman et al. *FP8 Formats for Deep Learning.* arXiv:2209.05433, 2022. https://arxiv.org/abs/2209.05433
+- [24] P. Micikevicius, D. Stosic, N. Burgess, M. Cornea, P. Dubey et al. *FP8 Formats for Deep Learning.* arXiv:2209.05433, 2022. https://arxiv.org/abs/2209.05433
 - [25] Z. Liu, J. Yuan, H. Jin, S. Zhong, Z. Xu et al. *KIVI: A Tuning-Free Asymmetric 2bit Quantization for KV Cache.* ICML 2024 (PMLR 235). arXiv:2402.02750. https://arxiv.org/abs/2402.02750
 
 **LM head / large vocabularies / entropy approximation**
 - [26] W. Zhao et al. *FR-Spec: Accelerating Large-Vocabulary Language Models via Frequency-Ranked Speculative Sampling.* ACL 2025. arXiv:2502.14856. https://aclanthology.org/2025.acl-long.198
 - [27] R. Goel et al. *VocabTrim: Vocabulary Pruning for Efficient Speculative Decoding in LLMs.* ICML 2025 Workshop ES-FoMo. arXiv:2506.22694. https://arxiv.org/abs/2506.22694
 - [28] J. Zhang et al. *DynaSpec: Context-aware Dynamic Speculative Sampling for Large-Vocabulary Language Models.* arXiv:2510.13847. https://arxiv.org/abs/2510.13847
-- [29] Z. Chen et al. *MicroSpec: Accelerating Speculative Decoding with Lightweight In-Context Vocabularies.* arXiv:2605.26444. https://arxiv.org/abs/2605.26444
+- [29] Z. Chen et al. *NanoSpec: Accelerating Speculative Decoding using Minimalist In-Context Vocabularies.* arXiv:2605.26444 (v1 was titled *MicroSpec*). https://arxiv.org/abs/2605.26444
 - [30] O. Ben Shoham. *Balancing Coverage and Draft Latency in Vocabulary Trimming for Faster Speculative Decoding.* arXiv:2603.05210. https://arxiv.org/abs/2603.05210
 - [31] W. Tranheden et al. *FlashHead: Efficient Drop-in Replacement for the Classification Head in Language Model Inference.* arXiv:2603.14591. https://arxiv.org/abs/2603.14591
-- [32] *Entropic-Time Inference: Self-Organizing Large Language Model Decoding Beyond Attention* (section on top-k entropy approximation). arXiv:2603.03310. https://arxiv.org/abs/2603.03310
-- [33] *Learned Hallucination Detection in Black-Box LLMs using Token-level Entropy Production Rate* (tail bound for top-K entropy). arXiv:2509.04492. https://arxiv.org/abs/2509.04492
-- [34] P. Memoli Buffa, L. Del Corro. *Entropy Sentinel: Continuous LLM Accuracy Monitoring from Decoding Entropy Traces in STEM.* arXiv:2601.09001. https://arxiv.org/abs/2601.09001
+- [32] A. Kiruluta. *Entropic-Time Inference: Self-Organizing Large Language Model Decoding Beyond Attention* (section on top-k entropy approximation). arXiv:2603.03310. https://arxiv.org/abs/2603.03310
+- [33] C. Moslonka, H. Randrianarivo, A. Garnier, E. Malherbe. *Learned Hallucination Detection in Black-Box LLMs using Token-level Entropy Production Rate* (tail bound for top-K entropy). arXiv:2509.04492. https://arxiv.org/abs/2509.04492
+- [34] P. Memoli Buffa, L. Del Corro. *Entropy Sentinel: Probing Entropy Traces for LLM Monitoring.* arXiv:2601.09001 (v1 title: *Entropy Sentinel: Continuous LLM Accuracy Monitoring from Decoding Entropy Traces in STEM*). https://arxiv.org/abs/2601.09001
 - [35] M. Nguyen, S. Gupta, H. Le. *Probabilities Are All You Need: A Probability-Only Approach to Uncertainty Estimation in LLMs.* arXiv:2511.07694. https://arxiv.org/abs/2511.07694
+- [52] D. Liu, S. Wang, Y. Yu, H. Wang, B. Lengerich. *CSV-Decode: Certifiable Sub-Vocabulary Decoding for Efficient Large Language Model Inference.* arXiv:2511.21702. https://arxiv.org/abs/2511.21702
 
 **Energy and efficiency measurement**
 - [36] S. Samsi et al. *From Words to Watts: Benchmarking the Energy Costs of Large Language Model Inference.* IEEE HPEC 2023. arXiv:2310.03003. https://arxiv.org/abs/2310.03003
-- [37] J.-W. Chung et al. *The ML.ENERGY Benchmark: Toward Automated Inference Energy Measurement and Optimization.* NeurIPS 2025. arXiv:2505.06371. https://arxiv.org/abs/2505.06371 · Zeus: https://github.com/ml-energy/zeus
+- [37] J.-W. Chung et al. *The ML.ENERGY Benchmark: Toward Automated Inference Energy Measurement and Optimization.* NeurIPS 2025 Datasets and Benchmarks Track. arXiv:2505.06371. https://arxiv.org/abs/2505.06371 · Zeus: https://github.com/ml-energy/zeus
 - [38] Y. Jin, G.-Y. Wei, D. Brooks. *The Energy Cost of Reasoning: Analyzing Energy Usage in LLMs with Test-time Compute.* arXiv:2505.14733. https://arxiv.org/abs/2505.14733
 - [39] Z. Yang, K. Adámek, W. Armour. *Part-time Power Measurements: nvidia-smi's Lack of Attention.* arXiv:2312.02741. https://arxiv.org/abs/2312.02741
-- [40] M. Dehghani, A. Arnab, L. Beyer, A. Vaswani, Y. Tay. *The Efficiency Misnomer.* ICLR 2022. arXiv:2110.12894. https://arxiv.org/abs/2110.12894
+- [40] M. Dehghani, Y. Tay, A. Arnab, L. Beyer, A. Vaswani. *The Efficiency Misnomer.* ICLR 2022 (proceedings author order; arXiv lists Tay last). arXiv:2110.12894. https://arxiv.org/abs/2110.12894
 
 **Models and benchmarks**
 - [41] Liquid AI. *LFM2.5-1.2B-Thinking: On-Device Reasoning Under 1GB* (01/2026). https://www.liquid.ai/blog/lfm2-5-1-2b-thinking-on-device-reasoning-under-1gb
@@ -564,15 +567,15 @@ Engine milestones N1–N3 come first, because every later step runs on NanoInfer
 - [44] H. Lightman, V. Kosaraju, Y. Burda, H. Edwards, B. Baker et al. *Let's Verify Step by Step.* arXiv:2305.20050, 2023. https://arxiv.org/abs/2305.20050 (origin of MATH-500: 500 problems sampled uniformly at random from the MATH test split and held out for evaluation; see Appendix C. The paper does not use the name "MATH-500".)
 - [45] D. Rein, B. L. Hou, A. C. Stickland, J. Petty, R. Y. Pang et al. *GPQA: A Graduate-Level Google-Proof Q&A Benchmark.* arXiv:2311.12022, 2023. https://arxiv.org/abs/2311.12022
 - [46] N. Jain, K. Han, A. Gu, W.-D. Li, F. Yan et al. *LiveCodeBench: Holistic and Contamination Free Evaluation of Large Language Models for Code.* arXiv:2403.07974, 2024. https://arxiv.org/abs/2403.07974
-- [48] DeepSeek-AI. *DeepSeek-R1: Incentivizing Reasoning Capability in LLMs via Reinforcement Learning.* arXiv:2501.12948, 2025 (v2: 01/2026). https://arxiv.org/abs/2501.12948
+- [48] DeepSeek-AI. *DeepSeek-R1: Incentivizing Reasoning Capability in LLMs via Reinforcement Learning.* Nature 645, 633–638 (2025). arXiv:2501.12948 (v2: 01/2026). https://arxiv.org/abs/2501.12948
 - [49] Qwen Team. *Qwen3 Technical Report.* arXiv:2505.09388, 2025. https://arxiv.org/abs/2505.09388
-- [50] NVIDIA. *OpenReasoning-Nemotron-1.5B* (model card; derivative of Qwen2.5-1.5B; CC-BY-4.0). https://huggingface.co/nvidia/OpenReasoning-Nemotron-1.5B (model card checked 2026-12-10; look for an accompanying paper before citing)
-- [51] NVIDIA. *Llama-3.1-Nemotron-Nano-4B-v1.1* (model card; derivative of Llama-3.1-Minitron-4B-Width-Base; NVIDIA Open Model License + Llama 3.1 Community License). https://huggingface.co/nvidia/Llama-3.1-Nemotron-Nano-4B-v1.1 (model card checked 2026-12-10; look for an accompanying paper before citing)
+- [50] NVIDIA. *OpenReasoning-Nemotron-1.5B* (model card; derivative of Qwen2.5-1.5B; CC-BY-4.0). https://huggingface.co/nvidia/OpenReasoning-Nemotron-1.5B (model card checked 2026-12-10). The card links I. Moshkov et al., *AIMO-2 Winning Solution: Building State-of-the-Art Mathematical Reasoning Models with OpenMathReasoning dataset*, arXiv:2504.16891; cite it with the card.
+- [51] NVIDIA. *Llama-3.1-Nemotron-Nano-4B-v1.1* (model card; derivative of Llama-3.1-Minitron-4B-Width-Base; NVIDIA Open Model License + Llama 3.1 Community License). https://huggingface.co/nvidia/Llama-3.1-Nemotron-Nano-4B-v1.1 (model card checked 2026-12-10). The card links A. Bercovich et al., *Llama-Nemotron: Efficient Reasoning Models*, arXiv:2505.00949; cite it with the card.
 
 **Research integrity**
-- [47] *HalluCitation in NLP venues* (analysis of fabricated citations at ACL/NAACL/EMNLP 2024–2025). ACL 2026. https://aclanthology.org/2026.acl-long.2189.pdf · arXiv:2601.18724
+- [47] Y. Sakai, H. Kamigaito, T. Watanabe. *HalluCitation Matters: Revealing the Impact of Hallucinated References with 300 Hallucinated Papers in ACL Conferences.* ACL 2026. https://aclanthology.org/2026.acl-long.2189.pdf · arXiv:2601.18724
 
-**Additional related work to read:** DiffAdapt (ICLR 2026, arXiv:2510.19669); *Think Faster Than Words* (ACL 2026, https://aclanthology.org/2026.acl-long.1330.pdf); *Don't Overthink It: A Survey of Efficient R1-style LRMs* (arXiv:2508.02120); *The Zero-Step Thinking* (arXiv:2510.19176); CGRS (AAAI, https://ojs.aaai.org/index.php/AAAI/article/view/40379); Kara (arXiv:2607.01237); *When Reasoning Meets Compression* (2025).
+**Additional related work to read:** DiffAdapt (ICLR 2026, arXiv:2510.19669); *Think Faster Than Words: Efficient LLM Chain-of-Thought Reasoning via Dynamic Shortcut Decoding* (F. Liu et al., ACL 2026, https://aclanthology.org/2026.acl-long.1330.pdf); *Don't Overthink It: A Survey of Efficient R1-style LRMs* (arXiv:2508.02120); *The Zero-Step Thinking* (NeurIPS 2025 Efficient Reasoning Workshop, arXiv:2510.19176); CGRS, *Efficient Reasoning for Large Reasoning Language Models via Certainty-Guided Reflection Suppression* (J. Huang et al., AAAI 2026, arXiv:2508.05337, https://ojs.aaai.org/index.php/AAAI/article/view/40379); *KARA: Efficient Reasoning LLM Serving via Sliding-Window KV Cache Compression* (S. Han et al., arXiv:2607.01237); *When Reasoning Meets Compression: Understanding the Effects of LLMs Compression on Large Reasoning Models* (N. Zhang et al., arXiv:2504.02010); *Sequential Stopping Rules for LLM Reasoning* (T. D. Agbeyegbe, T. G. Agbeyegbe, arXiv:2612.04034); *What Does Chain-of-Thought Entropy Measure?* (M. Papamichalis, R. Ruane, arXiv:2609.25039).
 
 ---
 
