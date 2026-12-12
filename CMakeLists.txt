@@ -31,6 +31,7 @@ if(BUILD_TESTING)
 endif()
 
 add_subdirectory(nanoinfer/exitrules)
+add_subdirectory(nanoinfer/testing)  # golden-file reader for tests; CUDA-free
 
 if(EDGEEXIT_ENABLE_CUDA)
   # sm_89 only, SASS only: no PTX that could be JIT-compiled differently on another

@@ -68,6 +68,7 @@ This document specifies what we build to answer the research questions in [`RESE
 │   │   ├── steering/               # logits processors (NoWait, logit penalty)
 │   │   └── measure/                # CUDA events, NVML energy counter, thermal/clock log
 │   ├── exitrules/                  # stopping rules (pure C++, no CUDA): include/, src/, tests/
+│   ├── testing/                    # test support (pure C++, no CUDA): golden-file reader
 │   ├── tools/                      # CLI entry points: nanoinfer, edgeexit-replay
 │   └── tests/                      # GoogleTest
 ├── edgeexit/                       # Tier 2: Python package
@@ -178,6 +179,66 @@ These are used for calibration analysis (AUROC, ECE) and for exit regret. An exi
 
 ### 6.7 Measurements
 One record per online query: per-phase times (prefill, decode, probe, answer) from CUDA events, total energy (mJ) from the NVML counter difference, idle baseline, GPU clocks, temperature trace summary, peak VRAM, and token counts.
+
+### 6.8 Golden files
+Reference tensors for T1 and T2, written by `edgeexit.oracle` and read by `nanoinfer/testing` (ADR-0002). One golden set per model lives at `data/golden/<org>--<name>/` (git-ignored). Regenerate it with one command:
+
+```bash
+uv run --group ml python -m edgeexit.oracle --model deepseek-ai/DeepSeek-R1-Distill-Qwen-1.5B
+```
+
+The generator refuses a non-empty output directory.
+
+**Reference.** The reference is HF Transformers' own module code, run on the CPU in FP32. It uses the BF16 checkpoint weights upcast exactly, eager attention, a fixed `torch` thread count, and `torch.use_deterministic_algorithms(True)`. Rerunning it with the same machine, thread count, and library versions gives byte-identical files.
+
+**Inputs and cases.**
+- Op-case inputs are seeded draws rounded to BF16, so a kernel sees exactly what the reference saw. The logits fed to `softmax_entropy` are FP32.
+- Op cases use the layer-0 weights of the real checkpoint.
+- The op cases are `embedding`, `rmsnorm`, `rope` (positions from 0), `rope_long` (positions up to 32767), `attention_prefill`, `attention_decode` (causal GQA), `mlp` (SwiGLU), `lm_head` (full vocabulary), and `softmax_entropy` (log-sum-exp, and entropy in nats).
+- Activations use the layout `[tokens, heads, head_dim]` or `[tokens, hidden]`, with batch 1.
+- There is one model case per fixed prompt, `model/<prompt>`. It stores the prompt `ids`, all-position `logits`, and `hidden`, the last layer after the final norm.
+
+**Tolerance.** Each expected output is also computed by the same HF code in BF16. Then:
+- `atol` = `tolerance_safety` (4) × the largest gap between the FP32 and BF16 paths.
+- `mean_atol` = 4 × the mean gap.
+- `rtol` = 0.
+- For `softmax_entropy`, whose input is FP32, the comparison path is FP32 with another summation order instead (`tolerance_basis: fp32-reorder`). Its bounds are never below 4 FP32 ulps of the largest value.
+- An output matches if two things hold: `|actual − expected| ≤ atol + rtol·|expected|` for every element, and the mean of `|actual − expected|` is at most `mean_atol`. A NaN never matches.
+- The two bounds catch different bugs. For model cases, BF16 drift across all layers makes the largest gap far bigger than the mean gap; compare `lowp_max_abs_err` with `lowp_mean_abs_err` in the index. So the per-element bound is loose, and the mean bound catches a small systematic error that the per-element bound would let through.
+- The embedding gather is exact, so its tolerances are 0.
+
+**Tensor file** (`*.bin`, one tensor per file, little-endian, no padding):
+
+| Offset | Size | Field |
+|---|---|---|
+| 0 | 4 | magic `EEGT` |
+| 4 | 4 | u32 format version (1) |
+| 8 | 4 | u32 dtype: 1 = f32, 2 = bf16 (raw bits), 3 = i32, 4 = i64 |
+| 12 | 4 | u32 ndim (0–8) |
+| 16 | 4 | u32 role: 0 = input, 1 = parameter, 2 = expected output |
+| 20 | 4 | u32 reserved (0) |
+| 24 | 8 | f64 atol (0 unless expected output) |
+| 32 | 8 | f64 rtol (0 unless expected output) |
+| 40 | 8 | f64 mean_atol (0 unless expected output) |
+| 48 | 8·ndim | u64 dims, outermost first |
+| 48 + 8·ndim | … | row-major payload |
+
+A reader rejects a bad magic, version, dtype, role, or ndim, and a file whose size disagrees with its header. C++ tests read these files without JSON.
+
+**Index** (`index.json`, for people and Python):
+- `schema_version` (1), `kind` (`golden`), `model_id`, `model_revision` (commit hash), `checkpoint_sha256` (per safetensors file).
+- `config`: the shapes used.
+- `reference`: device, dtypes, attention implementation, thread count, CPU capability, tolerance rule and safety factor, input seed.
+- `libraries`: versions of Python, torch, transformers, numpy, safetensors, and huggingface-hub.
+- `prompts`: text, chat template flag, token count.
+- `command`.
+- `cases[]`: `name`, `op`, `tolerance_basis`, `attrs` (for example `eps`, `theta`, `scale`), and `tensors[]`.
+- Each `tensors[]` entry has `name`, `file`, `role`, `dtype`, `shape`, `atol`, `rtol`, `mean_atol`, `sha256`. Parameters also have `checkpoint_name`. Expected outputs also have `lowp_max_abs_err` and `lowp_mean_abs_err`, and `atol_floor` when the basis is `fp32-reorder`.
+- The index has no timestamp, so that regenerating it is byte-identical.
+
+Parameters are stored once under `params/<checkpoint_name>.bin` and shared between cases. Scalar attributes such as `eps` and `theta` live only in the index, so a C++ test that needs them reads them with the JSON library that #6 vendors. For golden sets, `index.json` plays the role of the manifest.
+
+Changing the tensor file layout means bumping its format version and regenerating the fixture under `nanoinfer/testing/tests/data/`. `tests/oracle/test_cpp_fixture.py` fails until both sides agree.
 
 ---
 

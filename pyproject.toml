@@ -5,7 +5,9 @@ description = "Offline tooling for EdgeExit: evaluating early exit for reasoning
 readme = "README.md"
 license = "Apache-2.0"
 requires-python = ">=3.12,<3.13"
-dependencies = []
+dependencies = [
+    "numpy>=2.5.5",
+]
 
 [dependency-groups]
 dev = [
@@ -15,6 +17,12 @@ dev = [
     # need no system packages beyond CMake and the CUDA toolkit.
     "ninja>=1.11",
     "clang-format>=19,<20",
+]
+ml = [
+    "huggingface-hub>=2.7.0",
+    "safetensors>=0.8.0",
+    "torch>=2.15.0",
+    "transformers>=5.27.1",
 ]
 
 [build-system]
