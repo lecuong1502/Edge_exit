@@ -88,7 +88,7 @@ This document specifies what we build to answer the research questions in [`RESE
 
 | Model | Architecture | Role | Notes |
 |---|---|---|---|
-| DeepSeek-R1-Distill-Qwen-1.5B | Qwen2 (QKV bias, tied embeddings, 28L, 2 KV heads) | Main | First model through N1 |
+| DeepSeek-R1-Distill-Qwen-1.5B | Qwen2 (QKV bias, untied embeddings, 28L, 2 KV heads) | Main | First model through N1 |
 | Qwen3-1.7B (thinking mode) | Qwen3 (QK-norm, tied embeddings, 28L, 8 KV heads) | Main | BF16 does not fit at 32K on 6 GB; BF16 traces come from a trace GPU |
 | OpenReasoning-Nemotron-1.5B | Qwen2 (same shape as R1-Distill-1.5B) | Main | No extra engine work |
 | Llama-3.1-Nemotron-Nano-4B-v1.1 | Llama (llama3 RoPE, untied embeddings, 32L, 8 KV heads, 128K vocab) | Extension subset | W4-AWQ + FP8 KV only; reasoning toggled by system prompt `detailed thinking on` |

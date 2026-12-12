@@ -20,7 +20,7 @@ using nanoinfer::testing::read_golden;
 
 fs::path golden_dir() {
   const char* env = std::getenv("EDGEEXIT_GOLDEN_DIR");
-  return env != nullptr ? fs::path(env) : fs::path(EDGEEXIT_DEFAULT_GOLDEN_DIR);
+  return env != nullptr && *env != '\0' ? fs::path(env) : fs::path(EDGEEXIT_DEFAULT_GOLDEN_DIR);
 }
 
 class GoldenModel : public ::testing::Test {
