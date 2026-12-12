@@ -28,7 +28,7 @@ Status: design accepted on 2026-12-10; build scaffold in place (#2). The current
 
 ## Hard invariants (do not break, do not "fix")
 
-1. **Bitwise determinism (ADR-0003).** Every kernel on the decode path must give bitwise-identical results regardless of batch size or SM count: fixed reduction order, no atomics in reductions, no runtime split-K or tile choice based on batch size or hardware. The sampler is Philox keyed by (seed, query_id, position). Do not add cuBLAS/cuBLASLt or any vendored kernel to the decode path without a passing T3/T4 test. A "faster" non-deterministic kernel is a bug, not an optimization.
+1. **Bitwise determinism (ADR-0003).** Every kernel on the decode path must give bitwise-identical results regardless of batch size or SM count: fixed reduction order, no atomics in reductions, no runtime split-K or tile choice based on batch size or hardware. The sampler is Philox keyed by (seed, query_id, branch_id, position); the main sequence has branch_id 0 (ADR-0009). Do not add cuBLAS/cuBLASLt or any vendored kernel to the decode path without a passing T3/T4 test. A "faster" non-deterministic kernel is a bug, not an optimization.
 2. **sm_89 only.** Do not add other architectures to the build.
 3. **No Python on any measured path.**
 4. **One source of truth for stopping rules**: `exitrules`.

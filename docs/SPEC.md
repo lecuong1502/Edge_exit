@@ -76,7 +76,7 @@ This document specifies what we build to answer the research questions in [`RESE
 ├── configs/                        # run, sweep, and model configs (YAML)
 ├── third_party/                    # third-party inventory (README.md) and licenses; pinned versions
 ├── data/                           # git-ignored: checkpoints, traces, signals, results
-└── docs/  SPEC.md  RESEARCH_PLAN.md  adr/  gates/
+└── docs/  SPEC.md  RESEARCH_PLAN.md  adr/  gates/  research/   # research/: paper notes, citation audit
 ```
 
 ---
@@ -110,7 +110,10 @@ The LM head precision follows whatever the checkpoint builder produces. The buil
 
 - Batch-1 decode with CUDA graphs captured per context-length bucket, and a static batch mode (B ≤ 16) for trace generation.
 - A static, preallocated KV cache sized from the run spec's maximum length (32K tokens by default).
-- Sampling uses temperature and top-p from the run spec. Random draws come from Philox keyed by (seed, query_id, position).
+- Sampling uses temperature and top-p from the run spec, set per branch kind. Random draws come from Philox-4x32-10 keyed by (seed, query_id, branch_id, position) (ADR-0003, ADR-0009):
+  - Philox key = the 64-bit seed. Counter = (query_id: u32, position: u32, branch_id: u64), where `query_id` is the run spec's unsigned 32-bit query index and `position` is the absolute sequence position.
+  - `branch_id` = 0 for the main sequence. For a side branch it is `1<<63 | kind<<56 | variant<<48 | replica<<32 | fork_pos`. Here `kind` (7 bits) is the branch kind (trial answer, probe, exit answer, label answer). `variant` (8 bits) is the index of the inserted string in the run spec's `probe_prompts` or `exit_suffixes`. `replica` (16 bits) counts repeated samples on the same fork. `fork_pos` (32 bits) is the position of the last prefix token.
+  - The layout is part of the run-spec schema: changing it changes every side-branch draw.
 - KV fork for side branches (DEER trial answers, Dynasor probes, exit answers): the side branch reuses the prefix KV and never writes into the main sequence's cache.
 - Phase timing with CUDA events: prefill, decode, probe, answer.
 
@@ -159,7 +162,7 @@ All files are UTF-8 JSONL or raw little-endian binary with a JSON index. Each ou
 `schema_version`, `kind` (runspec | traces | signals | answers | decisions | measurements), `nanoinfer_commit`, `model_id` + `model_revision`, `precision`, `lm_head_dtype`, `checkpoint_sha256`, `benchmark` + `split`, `seeds`, `sampling` (temperature, top_p, max_new_tokens), `extractors` (name@version list), `device` (name, driver, CUDA, SM count), `created_at`, `inputs` (manifests of the input files, by hash).
 
 ### 6.2 Run spec
-One record per query: `query_id`, `prompt_ids`, `gold_answer` (for grading only; never read by the engine). Global fields: the `cue_ids` sets, `step_boundary_ids`, `think_end_ids`, the method-specific inserted strings as ID sequences (`probe_prompts`), `exit_suffixes`, `answer_delimiters`, and the sampling settings.
+One record per query: `query_id`, `prompt_ids`, `gold_answer` (for grading only; never read by the engine). Global fields: the `cue_ids` sets, `step_boundary_ids`, `think_end_ids`, the method-specific inserted strings as ID sequences (`probe_prompts`), `exit_suffixes`, `answer_delimiters`, and the sampling settings per branch kind (main sequence, trial answers, probes, exit answers; ADR-0009).
 
 ### 6.3 Trace
 One record per (query, seed): `query_id`, `seed`, `output_ids`, `sampled_logprobs`, `finish_reason` (eos | max_tokens), `think_end_pos`.
@@ -180,24 +183,26 @@ One record per online query: per-phase times (prefill, decode, probe, answer) fr
 
 ## 7. Methods
 
-Every method is a signal extractor (in NanoInfer) plus a stopping rule (in `exitrules`), except steering methods, which are logits processors that run online and change generation. Checkpoint kinds and thresholds come from each method's paper and reference code and are confirmed in the fidelity check.
+Every method is a signal extractor (in NanoInfer) plus a stopping rule (in `exitrules`), except steering methods, which are logits processors that run online and change generation. Checkpoint kinds, signal formulas, default thresholds, and reference-code status below were confirmed against each paper and its official code on 2026-12-12 (issue #3). Details, including every place where paper and code disagree, are in [`research/core-papers.md`](research/core-papers.md). Exact strings and thresholds are fixed when each method's fidelity check passes.
 
-| Method | Signal extractor | Checkpoint kind | Probe type | Stopping rule | Reference code | Fidelity |
+| Method | Signal extractor | Checkpoint kind | Probe type | Stopping rule (paper default) | Reference code | Fidelity |
 |---|---|---|---|---|---|---|
 | Full CoT | none | — | — | never exit | — | — |
 | Budget forcing [19] | none | every token | — | exit at budget B | — | — |
 | NoThinking [20] | prompt variant (empty think) | — | — | — | — | — |
 | Answer stability (simple) | probe answer IDs | every N | P1 | k identical in a row | — | — |
-| DEER [2] | trial-answer confidence | cue | P1 | confidence ≥ θ | yes | 2-level |
-| Dynasor-CoT [9][10] | probe answer IDs | every N | P1 | k identical (Certaindex) | yes | 2-level |
-| EAT [11] | entropy after `</think>` | step | P2 | EMA variance < θ | check | 2-level if code exists |
+| DEER [2] | confidence of a greedy trial answer (≤ 20 tokens): mean of max-token probabilities (geometric in the paper; the code defaults to arithmetic for R1-Distill and geometric for Qwen3) | cue: before an emitted "Wait" | P1 | C > λ, λ = 0.95 | yes, MIT | 2-level |
+| Dynasor-CoT [9][10] | probe answer IDs (sampled probe, ≤ 20 tokens) | every N tokens, N = 64 | P1 | last k answers equal, non-empty, no hesitation word; k ∈ {2, 3, 5, 8} | yes, MIT | 2-level |
+| EAT [11] | entropy of the next token after `</think>` + answer prefix, over the full vocabulary | step ("\n\n" line end) | P2 | de-biased EMA variance < δ, α ≈ 0.2, δ swept | yes, no license file | 2-level |
 | EAT + BEP | entropy bounds | step | P2 (bounded) | same rule; decide from bounds, fall back if inconclusive | — | agreement with EAT |
-| Linear probe [12] | probe on hidden state | step | P3 | p ≥ θ | check | 2-level if code exists |
-| LYNX [13] | probe on hidden state | cue | P3 | conformal threshold | check | 2-level if code exists |
-| ROM [14] | streaming head score | every token | P3 | score ≥ θ | yes | 2-level |
-| TERMINATOR [16], BLADE [15], DTSR [17] | per paper | per paper | per paper | per paper | check | optional; only if time |
-| NoWait [18] | — (steering) | — | — | — | yes | outcome only |
-| Logit penalty [4] | — (steering) | — | — | — | check | outcome only |
+| Linear probe [12] | 2-layer MLP (or linear) on the last-layer hidden state | step: end of a reasoning chunk (paper: keyword split + offline LLM answer extraction; online we need a token rule, a deviation) | P3 | p > Thr, Thr = 0.85–0.9 | yes, no license file | 2-level |
+| LYNX [13] | 2-layer MLP on hidden states of 2–3 middle layers + last, concatenated | cue: "hmm", "wait", "alternatively" | P3 | 1 − p ≤ conformal quantile q(δ), c = 1 − δ swept over {0.70 … 0.97} | yes, no license file | 2-level |
+| ROM [14] | stateful streaming detector on one late layer (83–90% depth) | every token; exit backtraces to the previous newline or sentence boundary | P3 | first p > 0.5 | yes, MIT (code and training data; no released heads) | 2-level, with heads we train |
+| TERMINATOR [16], BLADE [15], DTSR [17] | per paper | per paper | per paper | per paper | none found | optional; only if time |
+| NoWait [18] | — (steering) | every token | — | — | none found | outcome only |
+| Logit penalty [4] | — (steering): subtract λ from the logits of 50 overthinking-marker tokens | every token | — | — | none found (token list in paper) | outcome only |
+
+"No license file" means the authors granted no license. Copying or vendoring such code needs the author's decision (AGENTS.md, "Ask the author first"). Running it from its own checkout in `edgeexit/fidelity/` copies nothing into this repository.
 
 Thresholds are tuned on a held-out dev split, never on the test set (`RESEARCH_PLAN.md` §8.5). Each method's module docstring cites the paper (title, authors, arXiv ID) and states whether it was reimplemented from code or from the paper.
 
@@ -220,7 +225,7 @@ Methods without reference code are marked "reimplemented from paper", with every
 |---|---|---|
 | T1 | Each kernel matches golden files within its tolerance (golden files made by `edgeexit.oracle` from HF/PyTorch) | Merge |
 | T2 | Full-model logits for fixed prompts match HF golden files within tolerance, per model and precision | N1 / N3 |
-| T3 | Bitwise identity of logits at batch 1 vs batch 4 on the same device | N2 |
+| T3 | Bitwise identity of logits, and of sampled tokens on the main sequence and on side branches, at batch 1 vs batch 4 on the same device | N2 |
 | T4 | Bitwise identity between the RTX 4050 and a trace GPU (hash of logits for fixed sequences) | Before using any trace-GPU output |
 | T5 | Online exit decisions equal `edgeexit-replay` decisions on 100% of a ≥ 50-query × 2-config subset | B4 |
 | T6 | Run-spec IDs equal the IDs from HF tokenizer + chat template | Merge |
@@ -262,7 +267,10 @@ The full protocol is in `RESEARCH_PLAN.md` §6.5. The facts below were verified 
 ## 12. Open items
 
 - Label stride for §6.6, set from the pilot's measured cost.
-- The exact checkpoint definitions and default thresholds for each method, fixed when its fidelity check passes.
+- The exact checkpoint definitions and default thresholds for each method, fixed when its fidelity check passes. Paper/code disagreements to settle there are listed in `docs/research/core-papers.md` (for example DEER's confidence mean, EAT's prefix string and de-biasing).
+- `exitrules` must allow an exit position that differs from the trigger position: ROM triggers at a token and exits at the previous newline or sentence boundary.
+- The linear probe [12] needs an online chunk rule (paragraph boundary followed by a keyword) and an exit answer in place of the paper's LLM-extracted intermediate answer. Both are deviations to record.
+- Hidden states for LYNX are needed at several layers per cue, so `hidden/<layer>` must cover each probed layer (§6.4).
 - Whether the vendored Marlin and exllamav2 kernels can be made batch- and SM-invariant, or need our own replacements.
 - Which reasoning-mode prompt and sampling settings to use for each model (taken from each model card and recorded in `configs/`).
 - License review for publishing traces of each model.

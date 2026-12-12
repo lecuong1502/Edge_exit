@@ -1,11 +1,12 @@
 ---
 status: accepted
 date: 2026-12-10
+amended-by: 0009
 ---
 
 # NanoInfer is bitwise deterministic across batch size and GPU, on sm_89 only
 
-Every kernel on NanoInfer's decode path must produce bitwise-identical results for a given sequence, whatever the batch size and the GPU's SM count. In practice this means a fixed reduction order, no atomics in reductions, and no split-K or tiling choice that depends on batch size or hardware. The sampler is a counter-based RNG (Philox) keyed by (seed, query, position), so a sequence's random draws do not depend on what else is in the batch. We build and support only sm_89 (Ada).
+Every kernel on NanoInfer's decode path must produce bitwise-identical results for a given sequence, whatever the batch size and the GPU's SM count. In practice this means a fixed reduction order, no atomics in reductions, and no split-K or tiling choice that depends on batch size or hardware. The sampler is a counter-based RNG (Philox) keyed by (seed, query, position), so a sequence's random draws do not depend on what else is in the batch. (ADR-0009, 2026-12-12, extends the key to (seed, query, branch, position) so side branches can sample.) We build and support only sm_89 (Ada).
 
 This is what makes exact replay possible: a trace generated at batch 4 on a rented RTX 4090 is bitwise identical to the same query run online at batch 1 on the RTX 4050, so a pure stopping rule exits at exactly the same position in replay and online.
 
