@@ -187,9 +187,10 @@ Reference tensors for T1 and T2, written by `edgeexit.oracle` and read by `nanoi
 uv run --group ml python -m edgeexit.oracle --model deepseek-ai/DeepSeek-R1-Distill-Qwen-1.5B
 ```
 
-The generator refuses a non-empty output directory.
+- The default model's revision is pinned in `edgeexit/oracle/__main__.py`.
+- The generator refuses a non-empty output directory. `--replace` writes the new set beside the old one and swaps it in only when it is complete, so a failed run keeps the old set.
 
-**Reference.** The reference is HF Transformers' own module code, run on the CPU in FP32. It uses the BF16 checkpoint weights upcast exactly, eager attention, a fixed `torch` thread count, and `torch.use_deterministic_algorithms(True)`. Rerunning it with the same machine, thread count, and library versions gives byte-identical files.
+**Reference.** The reference is HF Transformers' own module code, run on the CPU in FP32. It uses the BF16 checkpoint weights upcast exactly, eager attention, a fixed `torch` thread count, and `torch.use_deterministic_algorithms(True)`. Rerunning the same command with the same machine, thread count, and library versions gives byte-identical files. The index records the command, so a different `--out` changes only that line.
 
 **Inputs and cases.**
 - Op-case inputs are seeded draws rounded to BF16, so a kernel sees exactly what the reference saw. The logits fed to `softmax_entropy` are FP32.
@@ -233,10 +234,10 @@ A reader rejects a bad magic, version, dtype, role, or ndim, and a file whose si
 - `prompts`: text, chat template flag, token count.
 - `command`.
 - `cases[]`: `name`, `op`, `tolerance_basis`, `attrs` (for example `eps`, `theta`, `scale`), and `tensors[]`.
-- Each `tensors[]` entry has `name`, `file`, `role`, `dtype`, `shape`, `atol`, `rtol`, `mean_atol`, `sha256`. Parameters also have `checkpoint_name`. Expected outputs also have `lowp_max_abs_err` and `lowp_mean_abs_err`, and `atol_floor` when the basis is `fp32-reorder`.
+- Each `tensors[]` entry has `name`, `file`, `role`, `dtype`, `shape`, `atol`, `rtol`, `mean_atol`, `sha256`. Parameters also have `param_name`, the HF parameter name, which is also the safetensors tensor name for Qwen2. Expected outputs also have `lowp_max_abs_err` and `lowp_mean_abs_err`, and `atol_floor` when the basis is `fp32-reorder`.
 - The index has no timestamp, so that regenerating it is byte-identical.
 
-Parameters are stored once under `params/<checkpoint_name>.bin` and shared between cases. Scalar attributes such as `eps` and `theta` live only in the index, so a C++ test that needs them reads them with the JSON library that #6 vendors. For golden sets, `index.json` plays the role of the manifest.
+Parameters are stored once under `params/<param_name>.bin` and shared between cases. Scalar attributes such as `eps` and `theta` live only in the index, so a C++ test that needs them must wait until the C++ side can read JSON (#6). For golden sets, `index.json` plays the role of the manifest.
 
 Changing the tensor file layout means bumping its format version and regenerating the fixture under `nanoinfer/testing/tests/data/`. `tests/oracle/test_cpp_fixture.py` fails until both sides agree.
 

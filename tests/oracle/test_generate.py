@@ -17,6 +17,7 @@ from edgeexit.oracle.generate import (  # noqa: E402
     OP_CASES,
     GoldenDirNotEmptyError,
     generate_golden,
+    replace_golden,
 )
 from edgeexit.oracle.golden import Role, bf16_bits_to_f32, read_tensor  # noqa: E402
 
@@ -114,7 +115,7 @@ def test_generation_is_bitwise_deterministic(golden, tmp_path):
         assert (out / rel).read_bytes() == (again / rel).read_bytes(), rel
 
 
-def test_params_are_exact_bf16_copies_of_the_checkpoint(golden):
+def test_params_are_exact_bf16_copies_of_the_model_weights(golden):
     out, index = golden
     model = tiny_model()
     state = model.state_dict()
@@ -277,9 +278,31 @@ def test_refuses_a_non_empty_output_directory(tmp_path):
     assert (tmp_path / "old.bin").read_bytes() == b"x"
 
 
-def test_default_output_dir_is_one_directory_per_model():
+def test_default_output_dir_is_one_directory_per_model_under_the_repo():
     from edgeexit.oracle.generate import default_output_dir
 
-    assert default_output_dir("deepseek-ai/DeepSeek-R1-Distill-Qwen-1.5B") == Path(
-        "data/golden/deepseek-ai--DeepSeek-R1-Distill-Qwen-1.5B"
+    repo = Path(__file__).resolve().parents[2]
+    assert default_output_dir("deepseek-ai/DeepSeek-R1-Distill-Qwen-1.5B") == (
+        repo / "data" / "golden" / "deepseek-ai--DeepSeek-R1-Distill-Qwen-1.5B"
     )
+
+
+def test_replace_swaps_in_a_fresh_set_and_leaves_nothing_behind(golden, tmp_path):
+    src, _ = golden
+    out = tmp_path / "set"
+    out.mkdir()
+    (out / "stale.bin").write_bytes(b"old")
+    replace_golden(tiny_model(), PROMPTS, out, provenance=PROVENANCE, threads=2)
+    assert not (out / "stale.bin").exists()
+    assert (out / "index.json").read_bytes() == (src / "index.json").read_bytes()
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["set"]
+
+
+def test_replace_keeps_the_old_set_when_generation_fails(tmp_path):
+    out = tmp_path / "set"
+    out.mkdir()
+    (out / "stale.bin").write_bytes(b"old")
+    with pytest.raises(ValueError, match="provenance"):
+        replace_golden(tiny_model(), PROMPTS, out, provenance={}, threads=2)
+    assert (out / "stale.bin").read_bytes() == b"old"
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["set"]

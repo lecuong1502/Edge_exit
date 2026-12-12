@@ -11,8 +11,14 @@ from __future__ import annotations
 import argparse
 import sys
 from pathlib import Path
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from transformers import PreTrainedTokenizerBase
 
 DEFAULT_MODEL = "deepseek-ai/DeepSeek-R1-Distill-Qwen-1.5B"
+# Pinned so the default command always loads the same weights; pass --revision main to move.
+DEFAULT_REVISION = "ad9f0ae0864d7fbcd1cd905e3c6c5b069cc8b562"
 DEFAULT_THREADS = 8
 
 # Fixed prompts for the model cases: name -> (text, apply the chat template?).
@@ -31,7 +37,7 @@ PROMPTS: dict[str, tuple[str, bool]] = {
 }
 
 
-def tokenize_prompts(tokenizer) -> dict[str, list[int]]:
+def tokenize_prompts(tokenizer: PreTrainedTokenizerBase) -> dict[str, list[int]]:
     ids = {}
     for name, (text, chat) in PROMPTS.items():
         if chat:
@@ -47,22 +53,37 @@ def tokenize_prompts(tokenizer) -> dict[str, list[int]]:
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="python -m edgeexit.oracle", description=__doc__)
     parser.add_argument("--model", default=DEFAULT_MODEL, help="Hugging Face model ID")
-    parser.add_argument("--revision", default="main", help="branch, tag, or commit to load")
+    parser.add_argument(
+        "--revision",
+        help=f"branch, tag, or commit to load (default: {DEFAULT_REVISION} for {DEFAULT_MODEL}, "
+        "main for other models)",
+    )
     parser.add_argument("--out", type=Path, help="output directory (default: data/golden/...)")
     parser.add_argument("--threads", type=int, default=DEFAULT_THREADS, help="torch CPU threads")
+    parser.add_argument(
+        "--replace",
+        action="store_true",
+        help="replace an existing golden set: write a new one beside it, then swap it in",
+    )
     args = parser.parse_args(argv)
+    revision = args.revision or (DEFAULT_REVISION if args.model == DEFAULT_MODEL else "main")
 
     import torch
     from huggingface_hub import snapshot_download
     from transformers import AutoModelForCausalLM, AutoTokenizer
 
-    from edgeexit.oracle.generate import default_output_dir, file_sha256, generate_golden
+    from edgeexit.oracle.generate import (
+        default_output_dir,
+        file_sha256,
+        generate_golden,
+        replace_golden,
+    )
 
     out = args.out or default_output_dir(args.model)
     local = Path(
         snapshot_download(
             args.model,
-            revision=args.revision,
+            revision=revision,
             allow_patterns=["*.json", "*.safetensors", "*.txt", "*.model", "*.jinja"],
         )
     )
@@ -79,7 +100,10 @@ def main(argv: list[str] | None = None) -> int:
         },
         "command": "python -m edgeexit.oracle " + " ".join(argv or sys.argv[1:]),
     }
-    index = generate_golden(model, prompts, out, provenance=provenance, threads=args.threads)
+    if args.replace:
+        index = replace_golden(model, prompts, out, provenance=provenance, threads=args.threads)
+    else:
+        index = generate_golden(model, prompts, out, provenance=provenance, threads=args.threads)
     files = sorted(p for p in out.rglob("*") if p.is_file())
     size = sum(p.stat().st_size for p in files)
     print(f"wrote {len(files)} files ({size / 2**20:.1f} MiB) for {len(index['cases'])} cases")

@@ -19,17 +19,21 @@ import hashlib
 import importlib.metadata
 import json
 import platform
+import shutil
 import zlib
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import numpy as np
 import torch
 from transformers.models.qwen2.modeling_qwen2 import apply_rotary_pos_emb, eager_attention_forward
 
-from edgeexit.oracle.golden import GoldenTensor, Role, write_tensor
+from edgeexit.oracle.golden import DTYPES, GoldenTensor, Role, write_tensor
+
+if TYPE_CHECKING:
+    from transformers import PreTrainedModel
 
 SCHEMA_VERSION = 1
 TOLERANCE_SAFETY = 4.0
@@ -69,9 +73,12 @@ class GoldenDirNotEmptyError(FileExistsError):
     """Raised instead of mixing new golden files with old ones."""
 
 
+REPO_ROOT = Path(__file__).resolve().parents[2]
+
+
 def default_output_dir(model_id: str) -> Path:
-    """``data/golden/<org>--<name>``: one golden set per model."""
-    return Path("data/golden") / model_id.replace("/", "--")
+    """``<repo>/data/golden/<org>--<name>``: one golden set per model, wherever it runs from."""
+    return REPO_ROOT / "data" / "golden" / model_id.replace("/", "--")
 
 
 # --- case description -------------------------------------------------------------------------
@@ -89,7 +96,7 @@ class _Case:
     op: str
     tolerance_basis: str  # "bf16" or "fp32-reorder"
     attrs: dict[str, Any] = field(default_factory=dict)
-    # name -> GoldenTensor (input), str (checkpoint parameter name), or _Expected
+    # name -> GoldenTensor (input), str (HF parameter name), or _Expected
     tensors: dict[str, GoldenTensor | str | _Expected] = field(default_factory=dict)
 
 
@@ -111,16 +118,15 @@ def _bf16_tensor(t: torch.Tensor, role: Role = Role.INPUT):
     return GoldenTensor(dtype="bf16", role=role, data=bits), t
 
 
-def _int_input(values: Sequence[int], dtype: str = "i32") -> GoldenTensor:
-    np_dtype = np.int32 if dtype == "i32" else np.int64
-    return GoldenTensor(dtype=dtype, role=Role.INPUT, data=np.asarray(values, dtype=np_dtype))
+def _int_input(values: Sequence[int]) -> GoldenTensor:
+    return GoldenTensor(dtype="i32", role=Role.INPUT, data=np.asarray(values, DTYPES["i32"][1]))
 
 
 def _f32(t: torch.Tensor) -> np.ndarray:
     return t.detach().to(torch.float32).contiguous().numpy().copy()
 
 
-def _pair(f: Callable[[torch.nn.Module, torch.dtype], torch.Tensor], m16, m32) -> _Expected:
+def _ref_and_lowp(f: Callable[[torch.nn.Module, torch.dtype], torch.Tensor], m16, m32) -> _Expected:
     """Run ``f`` on the FP32 reference model and on the BF16 model."""
     return _Expected(ref=_f32(f(m32, torch.float32)), lowp=_f32(f(m16, torch.bfloat16)))
 
@@ -154,7 +160,7 @@ def _op_cases(m16, m32, param_name: Callable[[torch.nn.Parameter], str]) -> list
             tensors={
                 "ids": _int_input(ids),
                 "weight": param_name(m16.model.embed_tokens.weight),
-                "y": _pair(lambda m, dt: m.model.embed_tokens(tid), m16, m32),
+                "y": _ref_and_lowp(lambda m, dt: m.model.embed_tokens(tid), m16, m32),
             },
         )
     )
@@ -174,7 +180,7 @@ def _op_cases(m16, m32, param_name: Callable[[torch.nn.Parameter], str]) -> list
             tensors={
                 "x": x_t,
                 "weight": param_name(norm.weight),
-                "y": _pair(lambda m, dt: layer0(m).input_layernorm(x.to(dt)), m16, m32),
+                "y": _ref_and_lowp(lambda m, dt: layer0(m).input_layernorm(x.to(dt)), m16, m32),
             },
         )
     )
@@ -205,8 +211,8 @@ def _op_cases(m16, m32, param_name: Callable[[torch.nn.Parameter], str]) -> list
                     "q": q_t,
                     "k": k_t,
                     "positions": _int_input(positions),
-                    "q_out": _pair(lambda m, dt, f=rope: f(m, dt, "q"), m16, m32),
-                    "k_out": _pair(lambda m, dt, f=rope: f(m, dt, "k"), m16, m32),
+                    "q_out": _ref_and_lowp(lambda m, dt, f=rope: f(m, dt, "q"), m16, m32),
+                    "k_out": _ref_and_lowp(lambda m, dt, f=rope: f(m, dt, "k"), m16, m32),
                 },
             )
         )
@@ -245,7 +251,7 @@ def _op_cases(m16, m32, param_name: Callable[[torch.nn.Parameter], str]) -> list
                     "k": k_t,
                     "v": v_t,
                     "q_positions": _int_input(q_positions),
-                    "o": _pair(attention, m16, m32),
+                    "o": _ref_and_lowp(attention, m16, m32),
                 },
             )
         )
@@ -265,7 +271,7 @@ def _op_cases(m16, m32, param_name: Callable[[torch.nn.Parameter], str]) -> list
                 "gate_proj": param_name(mlp.gate_proj.weight),
                 "up_proj": param_name(mlp.up_proj.weight),
                 "down_proj": param_name(mlp.down_proj.weight),
-                "y": _pair(lambda m, dt: layer0(m).mlp(x.to(dt)), m16, m32),
+                "y": _ref_and_lowp(lambda m, dt: layer0(m).mlp(x.to(dt)), m16, m32),
             },
         )
     )
@@ -281,7 +287,7 @@ def _op_cases(m16, m32, param_name: Callable[[torch.nn.Parameter], str]) -> list
             tensors={
                 "h": h_t,
                 "weight": param_name(m16.lm_head.weight),
-                "logits": _pair(lambda m, dt: m.lm_head(h.to(dt)), m16, m32),
+                "logits": _ref_and_lowp(lambda m, dt: m.lm_head(h.to(dt)), m16, m32),
             },
         )
     )
@@ -345,8 +351,8 @@ def _model_cases(m16, m32, prompts: Mapping[str, Sequence[int]]) -> list[_Case]:
                 attrs={"num_tokens": len(ids), "hidden": "last layer, after the final norm"},
                 tensors={
                     "ids": _int_input(ids),
-                    "logits": _pair(logits, m16, m32),
-                    "hidden": _pair(hidden, m16, m32),
+                    "logits": _ref_and_lowp(logits, m16, m32),
+                    "hidden": _ref_and_lowp(hidden, m16, m32),
                 },
             )
         )
@@ -408,13 +414,13 @@ def _write_cases(cases: list[_Case], out: Path, params: dict[str, torch.Tensor])
         entries = []
         for tname, item in case.tensors.items():
             extra: dict[str, Any] = {}
-            if isinstance(item, str):  # checkpoint parameter, shared between cases
+            if isinstance(item, str):  # HF parameter, shared between cases
                 rel = f"params/{item}.bin"
                 t, _ = _bf16_tensor(params[item], Role.PARAM)
                 if item not in written_params:
                     written_params[item] = write_tensor(out / rel, t)
                 sha = written_params[item]
-                extra["checkpoint_name"] = item
+                extra["param_name"] = item
             else:
                 rel = f"{case.name}/{tname}.bin"
                 if isinstance(item, _Expected):
@@ -449,13 +455,13 @@ def _write_cases(cases: list[_Case], out: Path, params: dict[str, torch.Tensor])
 
 
 def generate_golden(
-    model,
+    model: PreTrainedModel,
     prompts: Mapping[str, Sequence[int]],
     out: str | Path,
     *,
     provenance: Mapping[str, Any],
     threads: int,
-) -> dict:
+) -> dict[str, Any]:
     """Write every op case and one model case per prompt to ``out``; return the index.
 
     ``model`` is a BF16 HF causal LM as ``from_pretrained`` loads it; it is switched to eager
@@ -516,6 +522,37 @@ def generate_golden(
         "cases": index_cases,
     }
     (out / "index.json").write_text(json.dumps(index, indent=2) + "\n")
+    return index
+
+
+def replace_golden(
+    model: PreTrainedModel,
+    prompts: Mapping[str, Sequence[int]],
+    out: str | Path,
+    *,
+    provenance: Mapping[str, Any],
+    threads: int,
+) -> dict[str, Any]:
+    """Like ``generate_golden``, but replace an existing set at ``out``.
+
+    The new set is written beside ``out`` first; the old set is removed only after the new one
+    is complete, so a failed run leaves the old set untouched.
+    """
+    out = Path(out)
+    staging = out.with_name(out.name + ".partial")
+    retired = out.with_name(out.name + ".old")
+    for leftover in (staging, retired):
+        if leftover.exists():
+            raise GoldenDirNotEmptyError(f"{leftover} is left from an earlier run; remove it")
+    try:
+        index = generate_golden(model, prompts, staging, provenance=provenance, threads=threads)
+    except BaseException:
+        shutil.rmtree(staging, ignore_errors=True)
+        raise
+    if out.exists():
+        out.rename(retired)
+    staging.rename(out)
+    shutil.rmtree(retired, ignore_errors=True)
     return index
 
 

@@ -96,11 +96,16 @@ GoldenTensor read_golden(const std::filesystem::path& path) {
     throw GoldenFormatError("unsupported format version" + where);
   }
   const auto dtype_code = load<std::uint32_t>(raw, 8);
-  if (dtype_code < 1 || dtype_code > 4) throw GoldenFormatError("unknown dtype code" + where);
+  if (dtype_code < static_cast<std::uint32_t>(GoldenDtype::kF32) ||
+      dtype_code > static_cast<std::uint32_t>(GoldenDtype::kI64)) {
+    throw GoldenFormatError("unknown dtype code" + where);
+  }
   const auto ndim = load<std::uint32_t>(raw, 12);
-  if (ndim > kMaxNdim) throw GoldenFormatError("ndim exceeds 8" + where);
+  if (ndim > kMaxNdim) throw GoldenFormatError("ndim exceeds " + std::to_string(kMaxNdim) + where);
   const auto role_code = load<std::uint32_t>(raw, 16);
-  if (role_code > 2) throw GoldenFormatError("unknown role" + where);
+  if (role_code > static_cast<std::uint32_t>(GoldenRole::kExpected)) {
+    throw GoldenFormatError("unknown role" + where);
+  }
 
   GoldenTensor t;
   t.dtype = static_cast<GoldenDtype>(dtype_code);
