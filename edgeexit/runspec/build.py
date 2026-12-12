@@ -15,9 +15,15 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from edgeexit.manifest import new_manifest, read_manifest, write_manifest
+from edgeexit.manifest import (
+    MANIFEST_NAME,
+    ManifestError,
+    new_manifest,
+    read_manifest,
+    write_manifest,
+)
 from edgeexit.runspec.benchmarks import Query
-from edgeexit.runspec.config import BenchmarkConfig, ModelConfig, RunSpecConfig
+from edgeexit.runspec.config import BenchmarkConfig, InsertedString, ModelConfig, RunSpecConfig
 from edgeexit.runspec.patterns import (
     TokenTable,
     cue_patterns,
@@ -34,50 +40,94 @@ QUERIES_FILE = "queries.jsonl"
 MAX_QUERY_ID = 2**32 - 1  # query_id is the u32 counter word of the Philox key (SPEC §4.3)
 
 
+@dataclass(frozen=True)
+class RunSpecInputs:
+    """Everything a run spec is built from, and checked against."""
+
+    tok: PreTrainedTokenizerBase
+    model: ModelConfig
+    bench: BenchmarkConfig
+    cfg: RunSpecConfig
+    queries: Sequence[Query]
+    eos_ids: Sequence[int]
+
+    def sources(self) -> list[dict[str, Any]]:
+        """The pinned Hub sources, for the manifest."""
+        return [
+            {"name": "tokenizer", "repo": self.model.model_id, "revision": self.model.revision},
+            {
+                "name": self.bench.name,
+                "repo": self.bench.repo,
+                "revision": self.bench.revision,
+                "files": self.bench.files,
+            },
+        ]
+
+    def rendered_prompt(self, query: Query) -> str:
+        return self.tok.apply_chat_template(
+            self.model.messages(query.prompt),
+            tokenize=False,
+            add_generation_prompt=True,
+            **self.model.template_kwargs,
+        )
+
+    def prompt_ids(self, query: Query) -> list[int]:
+        """HF's own path: render the chat template and tokenize it in one call."""
+        return list(
+            self.tok.apply_chat_template(
+                self.model.messages(query.prompt),
+                tokenize=True,
+                add_generation_prompt=True,
+                return_dict=False,
+                **self.model.template_kwargs,
+            )
+        )
+
+
 @dataclass
 class RunSpec:
     header: dict[str, Any]
     queries: list[dict[str, Any]]
 
+    @property
+    def model(self) -> dict[str, Any]:
+        return self.header["model"]
 
-def prompt_ids(tok: PreTrainedTokenizerBase, model: ModelConfig, prompt: str) -> list[int]:
-    """Render the chat template to text, then tokenize it without adding special tokens again."""
-    text = tok.apply_chat_template(
-        model.messages(prompt), tokenize=False, add_generation_prompt=True, **model.template_kwargs
-    )
-    return encode(tok, text)
+    @property
+    def benchmark(self) -> dict[str, Any]:
+        return self.header["benchmark"]
 
 
-def _inserted(tok: PreTrainedTokenizerBase, strings) -> list[dict[str, Any]]:
+def _tokenized(
+    tok: PreTrainedTokenizerBase, strings: Sequence[InsertedString]
+) -> list[dict[str, Any]]:
+    """Inserted strings with their IDs; ``variant`` is the index used in side-branch IDs."""
     return [
-        {"variant": k, "name": s.name, "text": s.text, "ids": encode(tok, s.text)}
+        {
+            "variant": k,
+            "name": s.name,
+            "text": s.text,
+            "source": s.source,
+            "ids": encode(tok, s.text),
+        }
         for k, s in enumerate(strings)
     ]
 
 
-def build_runspec(
-    tok: PreTrainedTokenizerBase,
-    model: ModelConfig,
-    bench: BenchmarkConfig,
-    cfg: RunSpecConfig,
-    queries: Sequence[Query],
-    *,
-    eos_ids: Sequence[int],
-) -> RunSpec:
-    if len(queries) > MAX_QUERY_ID + 1:
-        raise ValueError(f"{len(queries)} queries do not fit a u32 query_id")
+def build_runspec(inputs: RunSpecInputs) -> RunSpec:
+    tok, model, bench, cfg = inputs.tok, inputs.model, inputs.bench, inputs.cfg
+    if len(inputs.queries) > MAX_QUERY_ID + 1:
+        raise ValueError(f"{len(inputs.queries)} queries do not fit a u32 query_id")
     table = TokenTable.of(tok)
-    sampling = {"main": model.sampling.as_dict()} | {
-        name: kind.sampling.as_dict() for name, kind in cfg.branch_kinds.items()
-    }
     header = {
-        "query_count": len(queries),
+        "query_count": len(inputs.queries),
         "model": {
             "name": model.name,
             "model_id": model.model_id,
             "revision": model.revision,
             "system_prompt": model.system_prompt,
             "template_kwargs": model.template_kwargs,
+            "reasoning": model.reasoning,
             "chat_template_sha256": hashlib.sha256(tok.chat_template.encode()).hexdigest(),
         },
         "benchmark": {
@@ -89,29 +139,30 @@ def build_runspec(
             "prompt_template": bench.prompt_template,
         },
         "vocab_size": len(tok),
-        "eos_ids": list(eos_ids),
+        "eos_ids": list(inputs.eos_ids),
         "think_end_ids": string_alternatives(tok, cfg.think_end),
         "step_boundary_ids": tokens_containing(table, cfg.step_boundary),
         "cue_ids": {c.name: cue_patterns(tok, table, c) for c in cfg.cues},
         "cue_sets": cfg.cue_sets,
-        "probe_prompts": _inserted(tok, cfg.probe_prompts),
-        "exit_suffixes": _inserted(tok, cfg.exit_suffixes),
+        "probe_prompts": _tokenized(tok, cfg.probe_prompts),
+        "exit_suffixes": _tokenized(tok, cfg.exit_suffixes),
         "answer_delimiters": [
             {"name": s.name, "text": s.text, "alternatives": string_alternatives(tok, s.text)}
             for s in cfg.answer_delimiters
         ],
-        "sampling": sampling,
+        "sampling": {"main": model.sampling.as_dict()}
+        | {name: kind.sampling.as_dict() for name, kind in cfg.branch_kinds.items()},
         "branch_kind_codes": {name: kind.code for name, kind in cfg.branch_kinds.items()},
     }
     records = [
         {
             "query_id": i,
             "source_id": q.source_id,
-            "prompt_ids": prompt_ids(tok, model, q.prompt),
+            "prompt_ids": inputs.prompt_ids(q),
             "gold_answer": q.gold_answer,
             "meta": q.meta,
         }
-        for i, q in enumerate(queries)
+        for i, q in enumerate(inputs.queries)
     ]
     return RunSpec(header, records)
 
@@ -135,19 +186,17 @@ def write_runspec(
 ) -> dict[str, Any]:
     """Write the run spec and its manifest; refuse an existing one unless ``replace``."""
     out = Path(out)
-    model, bench = spec.header["model"], spec.header["benchmark"]
+    if (out / MANIFEST_NAME).exists() and not replace:
+        raise ManifestError(f"{out / MANIFEST_NAME} exists; pass replace=True to overwrite it")
     manifest = new_manifest(
         "runspec",
-        model_id=model["model_id"],
-        model_revision=model["revision"],
-        benchmark=bench["name"],
-        split=bench["split"],
+        model_id=spec.model["model_id"],
+        model_revision=spec.model["revision"],
+        benchmark=spec.benchmark["name"],
+        split=spec.benchmark["split"],
         sources=list(sources),
         libraries=_versions("transformers", "tokenizers"),
     )
-    if (out / "manifest.json").exists() and not replace:
-        # Let write_manifest raise its usual error before any data file is touched.
-        write_manifest(out, manifest, files=[], replace=False)
     out.mkdir(parents=True, exist_ok=True)
     (out / HEADER_FILE).write_text(json.dumps(spec.header, indent=1, ensure_ascii=False) + "\n")
     with open(out / QUERIES_FILE, "w", encoding="utf-8") as f:
@@ -169,44 +218,44 @@ def read_runspec(
     return RunSpec(header, [json.loads(line) for line in lines if line])
 
 
-def check_runspec(
-    spec: RunSpec,
-    tok: PreTrainedTokenizerBase,
-    model: ModelConfig,
-    queries: Sequence[Query],
-    cfg: RunSpecConfig,
-) -> list[str]:
-    """T6 (SPEC §9): compare the run spec with fresh Hugging Face tokenizer output.
+def _as_json(value: Any) -> Any:
+    return json.loads(json.dumps(value))
 
-    Prompt IDs are recomputed with ``apply_chat_template(tokenize=True)`` in one call, a
-    different path from the builder's render-then-tokenize, so a doubled BOS or a lost special
-    token shows up. Returns one line per problem; an empty list means T6 passes.
+
+def check_runspec(spec: RunSpec, inputs: RunSpecInputs) -> list[str]:
+    """T6 (SPEC §9): check a run spec against fresh Hugging Face tokenizer output.
+
+    Two checks:
+    - Every field of the run spec equals a fresh build from ``inputs``: prompt IDs from HF's
+      ``apply_chat_template(tokenize=True)``, and every global ID set (``think_end_ids``, cues,
+      step boundaries, delimiters, inserted strings, EOS). This catches a run spec that drifted
+      from the pinned tokenizer or the configs, or was corrupted on the way to disk.
+    - Each record's ``prompt_ids`` decode back to exactly the rendered chat-template text, so
+      tokenization lost or added nothing (for example a doubled BOS).
+
+    Both use HF's own tokenizer and template, so T6 cannot catch a bug inside HF itself.
+    Returns one line per problem; an empty list means T6 passes.
     """
     problems = []
-    if spec.header["model"]["revision"] != model.revision:
-        problems.append(f"model revision {spec.header['model']['revision']} != {model.revision}")
-    if len(spec.queries) != len(queries):
-        problems.append(f"{len(spec.queries)} records for {len(queries)} queries")
-    for i, (record, q) in enumerate(zip(spec.queries, queries, strict=False)):
-        expected = tok.apply_chat_template(
-            model.messages(q.prompt),
-            tokenize=True,
-            add_generation_prompt=True,
-            return_dict=False,
-            **model.template_kwargs,
-        )
-        if record["query_id"] != i or record["source_id"] != q.source_id:
-            problems.append(f"query {i}: id {record['query_id']}/{record['source_id']}")
-        elif record["prompt_ids"] != list(expected):
-            problems.append(f"query {i} ({q.source_id}): prompt_ids differ from HF")
-    for key, strings in (
-        ("probe_prompts", cfg.probe_prompts),
-        ("exit_suffixes", cfg.exit_suffixes),
+    fresh = build_runspec(inputs)
+    for key in sorted(set(spec.header) | set(fresh.header)):
+        if _as_json(spec.header.get(key)) != _as_json(fresh.header.get(key)):
+            problems.append(f"runspec.json {key} differs from a fresh build")
+    if len(spec.queries) != len(fresh.queries):
+        problems.append(f"{len(spec.queries)} records, expected {len(fresh.queries)}")
+    for i, (record, want, query) in enumerate(
+        zip(spec.queries, fresh.queries, inputs.queries, strict=False)
     ):
-        stored = spec.header[key]
-        if [(e["name"], e["text"]) for e in stored] != [(s.name, s.text) for s in strings]:
-            problems.append(f"{key}: names or texts differ from configs/runspec.yaml")
-        for entry in stored:
-            if entry["ids"] != encode(tok, entry["text"]):
-                problems.append(f"{key} {entry['name']}: ids differ from HF")
+        for field in ("query_id", "source_id", "gold_answer", "meta"):
+            if _as_json(record.get(field)) != _as_json(want[field]):
+                problems.append(f"query {i}: {field} differs from a fresh build")
+        if record["prompt_ids"] != want["prompt_ids"]:
+            problems.append(f"query {i} ({query.source_id}): prompt_ids differ from HF")
+        decoded = inputs.tok.decode(
+            record["prompt_ids"], skip_special_tokens=False, clean_up_tokenization_spaces=False
+        )
+        if decoded != inputs.rendered_prompt(query):
+            problems.append(
+                f"query {i} ({query.source_id}): prompt_ids do not decode to the prompt"
+            )
     return problems

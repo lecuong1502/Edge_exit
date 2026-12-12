@@ -33,7 +33,7 @@ benchmarks:
     format: aime
     prompt: math
   gpqa_diamond:
-    # Gated: accept the terms on the dataset page first. The authors ask that examples are not
+    # Gated: accept the terms on the dataset page first. The authors ask that its questions are not
     # posted online, so the data stays in the HF cache and data/.
     repo: Idavidrein/gpqa
     revision: 83022cefff930aea54f654c0b282e74b9eeda5c6

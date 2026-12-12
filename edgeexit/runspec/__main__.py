@@ -4,7 +4,7 @@
     uv run --group ml python -m edgeexit.runspec build --all
     uv run --group ml python -m edgeexit.runspec check data/runspecs/r1-distill-qwen-1.5b/math500
 
-Run specs go to ``data/runspecs/<model>/<benchmark>/`` by default.
+Inputs are the configs under ``configs/``; run specs go to ``data/runspecs/<model>/<benchmark>/``.
 """
 
 from __future__ import annotations
@@ -13,57 +13,61 @@ import argparse
 from pathlib import Path
 
 
+def _report(label: str, problems: list[str]) -> bool:
+    """Print a T6 result; return True if it failed."""
+    print(f"T6 {'FAIL' if problems else 'pass'}: {label}")
+    for p in problems[:20]:
+        print(f"  {p}")
+    return bool(problems)
+
+
 def main(argv: list[str] | None = None) -> int:
-    from edgeexit.runspec.config import load_benchmarks, model_names
+    from edgeexit.runspec.config import load_benchmarks, model_names, run_matrix
 
     parser = argparse.ArgumentParser(prog="python -m edgeexit.runspec", description=__doc__)
     sub = parser.add_subparsers(dest="command", required=True)
-    b = sub.add_parser("build", help="build run specs")
-    b.add_argument("--model", choices=model_names())
-    b.add_argument("--benchmark", choices=list(load_benchmarks()))
-    b.add_argument("--all", action="store_true", help="every model and benchmark in configs/")
-    b.add_argument("--out", type=Path, help="output directory (one model and benchmark only)")
-    b.add_argument("--replace", action="store_true", help="overwrite an existing run spec")
-    b.add_argument("--no-check", action="store_true", help="skip T6 after building")
-    c = sub.add_parser("check", help="T6: compare a run spec with HF tokenizer output")
-    c.add_argument("directories", nargs="+", type=Path)
+    build_cmd = sub.add_parser("build", help="build run specs, then run T6 on them")
+    build_cmd.add_argument("--model", choices=model_names())
+    build_cmd.add_argument("--benchmark", choices=list(load_benchmarks()))
+    build_cmd.add_argument("--all", action="store_true", help="every pair in the model matrix")
+    build_cmd.add_argument("--out", type=Path, help="output directory (one pair only)")
+    build_cmd.add_argument("--replace", action="store_true", help="overwrite an existing run spec")
+    check_cmd = sub.add_parser("check", help="T6: compare run specs with HF tokenizer output")
+    check_cmd.add_argument("directories", nargs="+", type=Path)
     args = parser.parse_args(argv)
 
+    if args.command == "build":
+        matrix = run_matrix()
+        if args.all:
+            if args.model or args.benchmark or args.out:
+                parser.error("--all builds the whole matrix; drop --model/--benchmark/--out")
+            pairs = matrix
+        elif args.model and args.benchmark:
+            pairs = [(args.model, args.benchmark)]
+            if pairs[0] not in matrix:
+                parser.error(
+                    f"{args.model} does not run {args.benchmark} (ADR-0007; "
+                    f"configs/models/{args.model}.yaml lists its benchmarks)"
+                )
+        else:
+            parser.error("give --all, or both --model and --benchmark")
+
     from edgeexit.runspec import pipeline
-    from edgeexit.runspec.build import write_runspec
+    from edgeexit.runspec.build import build_runspec, write_runspec
 
+    failed = False
     if args.command == "check":
-        failed = 0
         for d in args.directories:
-            problems = pipeline.check(d)
-            failed += bool(problems)
-            print(f"T6 {'FAIL' if problems else 'pass'}: {d}")
-            for p in problems[:20]:
-                print(f"  {p}")
-        return 1 if failed else 0
+            failed |= _report(str(d), pipeline.check(d))
+        return int(failed)
 
-    if args.all:
-        if args.model or args.benchmark or args.out:
-            parser.error("--all builds every model and benchmark; drop --model/--benchmark/--out")
-        pairs = [(m, bench) for m in model_names() for bench in load_benchmarks()]
-    elif args.model and args.benchmark:
-        pairs = [(args.model, args.benchmark)]
-    else:
-        parser.error("give --all, or both --model and --benchmark")
-    failed = 0
     for model_name, bench_name in pairs:
         inputs = pipeline.load_inputs(model_name, bench_name)
         out = args.out or pipeline.default_output_dir(model_name, bench_name)
-        write_runspec(out, pipeline.build(inputs), sources=inputs.sources(), replace=args.replace)
-        status = "built"
-        if not args.no_check:
-            problems = pipeline.check(out)
-            failed += bool(problems)
-            status += f", T6 {'FAIL' if problems else 'pass'}"
-            for p in problems[:20]:
-                print(f"  {p}")
-        print(f"{model_name}/{bench_name}: {len(inputs.queries)} queries, {status} -> {out}")
-    return 1 if failed else 0
+        write_runspec(out, build_runspec(inputs), sources=inputs.sources(), replace=args.replace)
+        label = f"{model_name}/{bench_name} ({len(inputs.queries)} queries) -> {out}"
+        failed |= _report(label, pipeline.check(out))
+    return int(failed)
 
 
 if __name__ == "__main__":

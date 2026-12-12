@@ -15,6 +15,8 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+from edgeexit.paths import REPO_ROOT
+
 SCHEMA_VERSION = 1
 MANIFEST_NAME = "manifest.json"
 KINDS = ("runspec", "traces", "signals", "answers", "decisions", "measurements")
@@ -51,8 +53,6 @@ REQUIRED_FIELDS: dict[str, tuple[str, ...]] = {
 }
 ALLOWED_FIELDS = frozenset(_COMMON).union(*REQUIRED_FIELDS.values())
 
-_REPO_ROOT = Path(__file__).resolve().parents[1]
-
 
 class ManifestError(ValueError):
     """A manifest is malformed, or does not match what its reader expects."""
@@ -61,7 +61,7 @@ class ManifestError(ValueError):
 def repo_commit() -> str:
     """The repository's HEAD commit, with ``-dirty`` if the working tree has changes."""
     try:
-        run = {"cwd": _REPO_ROOT, "capture_output": True, "text": True, "check": True}
+        run = {"cwd": REPO_ROOT, "capture_output": True, "text": True, "check": True}
         commit = subprocess.run(["git", "rev-parse", "HEAD"], **run).stdout.strip()
         dirty = subprocess.run(["git", "status", "--porcelain"], **run).stdout.strip()
     except (OSError, subprocess.CalledProcessError):

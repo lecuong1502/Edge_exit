@@ -119,3 +119,10 @@ def test_gpqa_shuffle_depends_on_the_seed(tmp_path):
     a = [q.gold_answer for q in read_queries(BENCH["gpqa_diamond"], [f])]
     b = [q.gold_answer for q in read_queries(replace(BENCH["gpqa_diamond"], choice_seed=1), [f])]
     assert a != b
+
+
+def test_every_config_format_has_a_reader():
+    from edgeexit.runspec.benchmarks import _READERS
+    from edgeexit.runspec.config import BENCHMARK_FORMATS
+
+    assert set(BENCHMARK_FORMATS) == set(_READERS)

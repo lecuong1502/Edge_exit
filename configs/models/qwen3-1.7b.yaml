@@ -16,3 +16,5 @@ sampling:
   top_p: 0.95
   top_k: 20          # card: TopK=20 (MinP=0, i.e. off)
   max_new_tokens: 32768  # card: 32,768 for most queries (38,912 for competition math)
+# ADR-0007: the main matrix runs every benchmark.
+benchmarks: [math500, gsm8k, aime2025, gpqa_diamond]

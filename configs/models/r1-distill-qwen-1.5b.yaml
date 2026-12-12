@@ -17,3 +17,5 @@ sampling:
   top_p: 0.95        # card (evaluation setup)
   top_k: 0           # 0 = off
   max_new_tokens: 32768  # card: maximum generation length 32,768
+# ADR-0007: the main matrix runs every benchmark.
+benchmarks: [math500, gsm8k, aime2025, gpqa_diamond]

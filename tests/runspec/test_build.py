@@ -11,6 +11,7 @@ from tiny_tokenizer import tiny_tokenizer  # noqa: E402
 from edgeexit.manifest import ManifestError, read_manifest  # noqa: E402
 from edgeexit.runspec.benchmarks import Query  # noqa: E402
 from edgeexit.runspec.build import (  # noqa: E402
+    RunSpecInputs,
     build_runspec,
     check_runspec,
     read_runspec,
@@ -32,6 +33,7 @@ MODEL = ModelConfig(
     template_kwargs={"think": True},
     reasoning="test",
     sampling=Sampling(0.6, 0.95, 20, 32768),
+    benchmarks=["toy"],
 )
 BENCH = BenchmarkConfig(
     name="toy",
@@ -49,13 +51,19 @@ QUERIES = [
 
 
 @pytest.fixture(scope="module")
-def tok():
-    return tiny_tokenizer(think_special=True)
+def inputs():
+    tok = tiny_tokenizer(think_special=True)
+    return RunSpecInputs(tok, MODEL, BENCH, load_runspec_config(), QUERIES, eos_ids=[0])
 
 
 @pytest.fixture(scope="module")
-def spec(tok):
-    return build_runspec(tok, MODEL, BENCH, load_runspec_config(), QUERIES, eos_ids=[0])
+def tok(inputs):
+    return inputs.tok
+
+
+@pytest.fixture(scope="module")
+def spec(inputs):
+    return build_runspec(inputs)
 
 
 def test_records_carry_index_ids_prompt_ids_and_gold(spec, tok):
@@ -125,39 +133,56 @@ def test_writer_refuses_an_existing_run_spec_unless_replacing(spec, tmp_path):
     write_runspec(tmp_path, spec, sources=[], replace=True)
 
 
-def test_t6_passes_on_a_faithful_run_spec(spec, tok, tmp_path):
-    write_runspec(tmp_path, spec, sources=[])
-    assert check_runspec(read_runspec(tmp_path), tok, MODEL, QUERIES, load_runspec_config()) == []
+def test_t6_passes_on_a_faithful_run_spec(spec, inputs, tmp_path):
+    write_runspec(tmp_path, spec, sources=inputs.sources())
+    assert check_runspec(read_runspec(tmp_path), inputs) == []
 
 
-def test_t6_reports_a_changed_prompt_id(spec, tok, tmp_path):
+def edit_query(directory, index, change):
+    lines = (directory / "queries.jsonl").read_text().splitlines()
+    record = json.loads(lines[index])
+    change(record)
+    lines[index] = json.dumps(record)
+    (directory / "queries.jsonl").write_text("\n".join(lines) + "\n")
+
+
+def test_t6_reports_a_changed_prompt_id(spec, inputs, tmp_path):
     write_runspec(tmp_path, spec, sources=[])
-    lines = (tmp_path / "queries.jsonl").read_text().splitlines()
-    rec = json.loads(lines[1])
-    rec["prompt_ids"][-2] += 1
-    lines[1] = json.dumps(rec)
-    (tmp_path / "queries.jsonl").write_text("\n".join(lines) + "\n")
+    edit_query(tmp_path, 1, lambda r: r["prompt_ids"].__setitem__(-2, r["prompt_ids"][-2] + 1))
     # The manifest catches the edit first ...
     with pytest.raises(ManifestError, match="sha256"):
         read_runspec(tmp_path)
-    # ... and T6 catches it in the content itself.
-    bad = read_runspec(tmp_path, verify_files=False)
-    problems = check_runspec(bad, tok, MODEL, QUERIES, load_runspec_config())
-    assert len(problems) == 1 and "query 1" in problems[0]
+    # ... and T6 catches it in the content itself, from both directions.
+    problems = check_runspec(read_runspec(tmp_path, verify_files=False), inputs)
+    assert any("query 1" in p and "HF" in p for p in problems)
+    assert any("query 1" in p and "decode" in p for p in problems)
 
 
-def test_t6_reports_a_double_bos_style_mismatch(spec, tok):
+def test_t6_reports_a_prompt_rendered_with_other_settings(spec, inputs):
     from dataclasses import replace
 
-    wrong_model = replace(MODEL, system_prompt=None)  # renders a different prompt
-    problems = check_runspec(spec, tok, wrong_model, QUERIES, load_runspec_config())
-    assert len(problems) == 2
+    other = replace(inputs, model=replace(MODEL, system_prompt=None))
+    problems = check_runspec(spec, other)
+    assert sum("prompt_ids differ from HF" in p for p in problems) == 2
+    assert "runspec.json model differs from a fresh build" in problems
 
 
-def test_t6_reports_a_changed_inserted_string(spec, tok):
+@pytest.mark.parametrize(
+    "field",
+    ["think_end_ids", "step_boundary_ids", "cue_ids", "exit_suffixes", "eos_ids", "vocab_size"],
+)
+def test_t6_reports_any_changed_global_id_field(spec, inputs, field):
     import copy
 
     edited = copy.deepcopy(spec)
-    edited.header["exit_suffixes"][0]["ids"] = [1, 2, 3]
-    problems = check_runspec(edited, tok, MODEL, QUERIES, load_runspec_config())
-    assert any("exit_suffixes" in p for p in problems)
+    value = edited.header[field]
+    if field == "cue_ids":
+        value["wait"] = [[1, 2, 3]]
+    elif field == "exit_suffixes":
+        value[0]["ids"] = [1, 2, 3]
+    elif field == "vocab_size":
+        edited.header[field] = value + 1
+    else:
+        value.append([9, 9] if field == "think_end_ids" else 9)
+    problems = check_runspec(edited, inputs)
+    assert any(field in p for p in problems), problems

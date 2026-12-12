@@ -1,6 +1,6 @@
 # Strings that methods insert or watch for, tokenized per model into each run spec
 # (docs/SPEC.md §6.2, ADR-0006). Sources are in docs/research/core-papers.md. All strings are
-# provisional until each method's fidelity check passes (SPEC §7).
+# provisional until each method's fidelity check passes (SPEC §8).
 #
 # The order of probe_prompts and exit_suffixes is the "variant" index in side-branch IDs
 # (ADR-0009, SPEC §4.3). Append new entries; never reorder or remove one.

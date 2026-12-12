@@ -2,14 +2,13 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING
 
-from edgeexit.runspec.benchmarks import Query, fetch, read_queries
-from edgeexit.runspec.build import RunSpec, build_runspec, check_runspec, read_runspec
+from edgeexit.paths import DATA_DIR
+from edgeexit.runspec.benchmarks import fetch, read_queries
+from edgeexit.runspec.build import RunSpecInputs, check_runspec, read_runspec
 from edgeexit.runspec.config import (
-    BenchmarkConfig,
     ModelConfig,
     load_benchmarks,
     load_model,
@@ -19,7 +18,7 @@ from edgeexit.runspec.config import (
 if TYPE_CHECKING:
     from transformers import PreTrainedTokenizerBase
 
-RUNSPEC_ROOT = Path(__file__).resolve().parents[2] / "data" / "runspecs"
+RUNSPEC_ROOT = DATA_DIR / "runspecs"
 
 
 def default_output_dir(model_name: str, benchmark: str) -> Path:
@@ -40,44 +39,21 @@ def eos_ids(model: ModelConfig) -> list[int]:
     return [eos] if isinstance(eos, int) else list(eos)
 
 
-@dataclass
-class Inputs:
-    model: ModelConfig
-    bench: BenchmarkConfig
-    tok: PreTrainedTokenizerBase
-    queries: list[Query]
-
-    def sources(self) -> list[dict[str, Any]]:
-        return [
-            {"name": "tokenizer", "repo": self.model.model_id, "revision": self.model.revision},
-            {
-                "name": self.bench.name,
-                "repo": self.bench.repo,
-                "revision": self.bench.revision,
-                "files": self.bench.files,
-            },
-        ]
-
-
-def load_inputs(model_name: str, benchmark: str) -> Inputs:
+def load_inputs(model_name: str, benchmark: str) -> RunSpecInputs:
+    """Fetch the tokenizer, EOS IDs, and benchmark queries at their pinned revisions."""
     model = load_model(model_name)
     bench = load_benchmarks()[benchmark]
-    return Inputs(model, bench, load_tokenizer(model), read_queries(bench, fetch(bench)))
-
-
-def build(inputs: Inputs) -> RunSpec:
-    return build_runspec(
-        inputs.tok,
-        inputs.model,
-        inputs.bench,
-        load_runspec_config(),
-        inputs.queries,
-        eos_ids=eos_ids(inputs.model),
+    return RunSpecInputs(
+        tok=load_tokenizer(model),
+        model=model,
+        bench=bench,
+        cfg=load_runspec_config(),
+        queries=read_queries(bench, fetch(bench)),
+        eos_ids=eos_ids(model),
     )
 
 
 def check(directory: str | Path) -> list[str]:
-    """T6 on a written run spec: rebuild its inputs from the Hub and compare."""
+    """T6 on a written run spec: fetch its inputs again and compare."""
     spec = read_runspec(directory)
-    inputs = load_inputs(spec.header["model"]["name"], spec.header["benchmark"]["name"])
-    return check_runspec(spec, inputs.tok, inputs.model, inputs.queries, load_runspec_config())
+    return check_runspec(spec, load_inputs(spec.model["name"], spec.benchmark["name"]))

@@ -103,3 +103,38 @@ def test_sampling_is_validated():
         Sampling(temperature=0.6, top_p=1.5, top_k=0, max_new_tokens=10)
     with pytest.raises(ConfigError, match="max_new_tokens"):
         Sampling(temperature=0.6, top_p=0.9, top_k=0, max_new_tokens=0)
+
+
+def test_benchmarks_per_model_follow_adr_0007():
+    from edgeexit.runspec.config import run_matrix
+
+    every = ["math500", "gsm8k", "aime2025", "gpqa_diamond"]
+    for name in ["r1-distill-qwen-1.5b", "qwen3-1.7b", "openreasoning-nemotron-1.5b"]:
+        assert load_model(name).benchmarks == every
+    # ADR-0007: the extension subset runs on MATH-500 and GPQA-Diamond only.
+    assert load_model("nemotron-nano-4b").benchmarks == ["math500", "gpqa_diamond"]
+    pairs = run_matrix()
+    assert ("nemotron-nano-4b", "gsm8k") not in pairs
+    assert ("r1-distill-qwen-1.5b", "math500") in pairs
+    assert len(pairs) == 3 * 4 + 2
+
+
+def test_model_benchmarks_must_exist(tmp_path):
+    from edgeexit.runspec.config import run_matrix
+
+    models = tmp_path / "models"
+    models.mkdir()
+    text = (CONFIG_DIR / "models" / "qwen3-1.7b.yaml").read_text()
+    (models / "qwen3-1.7b.yaml").write_text(text.replace("aime2025", "aime2024"))
+    (tmp_path / "benchmarks.yaml").write_text((CONFIG_DIR / "benchmarks.yaml").read_text())
+    with pytest.raises(ConfigError, match="aime2024"):
+        run_matrix(tmp_path)
+
+
+def test_inserted_strings_fit_the_8_bit_variant_field(tmp_path):
+    text = (CONFIG_DIR / "runspec.yaml").read_text()
+    extra = "".join(f"  - {{name: x{k}, text: x{k}}}\n" for k in range(257))
+    bad = tmp_path / "runspec.yaml"
+    bad.write_text(text.replace("exit_suffixes:\n", "exit_suffixes:\n" + extra, 1))
+    with pytest.raises(ConfigError, match="256"):
+        load_runspec_config(bad)

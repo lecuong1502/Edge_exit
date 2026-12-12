@@ -20,3 +20,10 @@ def test_bad_build_arguments_exit_with_usage(argv, capsys):
         main(argv)
     assert e.value.code == 2
     assert "usage" in capsys.readouterr().err
+
+
+def test_build_refuses_a_pair_outside_the_model_matrix(capsys):
+    with pytest.raises(SystemExit) as e:
+        main(["build", "--model", "nemotron-nano-4b", "--benchmark", "gsm8k"])
+    assert e.value.code == 2
+    assert "ADR-0007" in capsys.readouterr().err

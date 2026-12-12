@@ -10,8 +10,12 @@ import pytest
 pytest.importorskip("transformers")
 
 from edgeexit.runspec import pipeline  # noqa: E402
-from edgeexit.runspec.build import check_runspec  # noqa: E402
-from edgeexit.runspec.config import load_runspec_config  # noqa: E402
+from edgeexit.runspec.build import (  # noqa: E402
+    build_runspec,
+    check_runspec,
+    read_runspec,
+    write_runspec,
+)
 
 
 def inputs_or_skip(model, benchmark):
@@ -25,9 +29,9 @@ def inputs_or_skip(model, benchmark):
     "model",
     ["r1-distill-qwen-1.5b", "qwen3-1.7b", "openreasoning-nemotron-1.5b", "nemotron-nano-4b"],
 )
-def test_t6_math500(model):
+def test_t6_math500_from_disk(model, tmp_path):
     inputs = inputs_or_skip(model, "math500")
-    spec = pipeline.build(inputs)
+    write_runspec(tmp_path, build_runspec(inputs), sources=inputs.sources())
+    spec = read_runspec(tmp_path, expect={"model_revision": inputs.model.revision})
     assert len(spec.queries) == 500
-    cfg = load_runspec_config()
-    assert check_runspec(spec, inputs.tok, inputs.model, inputs.queries, cfg) == []
+    assert check_runspec(spec, inputs) == []

@@ -18,3 +18,5 @@ sampling:
   top_p: 0.95
   top_k: 0
   max_new_tokens: 32768  # plan-wide 32K limit; the card evaluates up to 64K output tokens
+# ADR-0007: the main matrix runs every benchmark.
+benchmarks: [math500, gsm8k, aime2025, gpqa_diamond]

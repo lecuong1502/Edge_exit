@@ -151,7 +151,9 @@ All CLIs take a config file plus overrides, and write outputs together with a ma
 | `nanoinfer answers --traces <dir> --requests <file> --out <dir>` | traces, (query, position, suffix) requests | `answers.jsonl` (cached by key) |
 | `nanoinfer run --spec <runspec> --method <name> --config <cfg> --out <dir>` | run spec, method config | per-query outputs + `measurements.jsonl` |
 | `edgeexit-replay --signals <dir> --rules <sweep.yaml> --out <file>` | signals | exit decisions JSONL |
-| `python -m edgeexit.runspec`, `.quant`, `.oracle`, `.probes`, `.fidelity`, `.eval`, `.analysis` | — | offline-tier entry points |
+| `python -m edgeexit.runspec build --model <name> --benchmark <name> \| --all [--replace]`; `python -m edgeexit.runspec check <dir>...` | `configs/` (named model and benchmark, not a single file) | `data/runspecs/<model>/<benchmark>/` + manifest; T6 result |
+| `python -m edgeexit.oracle [--model <id>] [--revision <rev>] [--out <dir>] [--replace]` | HF checkpoint | `data/golden/<org>--<name>/` (§6.8) |
+| `python -m edgeexit.quant`, `.probes`, `.fidelity`, `.eval`, `.analysis` | — | offline-tier entry points |
 
 ---
 
@@ -189,7 +191,7 @@ A reader refuses:
 
 ### 6.2 Run spec
 Built by `python -m edgeexit.runspec build` into `data/runspecs/<model>/<benchmark>/`. Each directory holds `queries.jsonl`, `runspec.json`, and `manifest.json` (kind `runspec`). Inputs come from the configs, each pinned to a Hub revision:
-- `configs/models/<model>.yaml`: chat template settings, reasoning mode, and main-sequence sampling, all taken from the model card;
+- `configs/models/<model>.yaml`: chat template settings, reasoning mode, and main-sequence sampling, all taken from the model card, plus the benchmarks the model runs (ADR-0007: Nemotron-Nano-4B runs MATH-500 and GPQA-Diamond only);
 - `configs/benchmarks.yaml`: dataset sources and user-prompt templates;
 - `configs/runspec.yaml`: the strings methods insert or watch for, and the side-branch kinds.
 
@@ -200,16 +202,15 @@ Built by `python -m edgeexit.runspec build` into `data/runspecs/<model>/<benchma
 - `gold_answer` and `meta`: for grading and analysis only; the engine never reads them
 
 **`runspec.json`**, the global fields:
-- `model`: the model, its revision, its template settings, and the chat template's SHA-256.
+- `query_count`.
+- `model`: the model, its revision, its template settings and reasoning mode, and the chat template's SHA-256.
 - `benchmark`: the dataset source and the prompt template.
 - `vocab_size` and `eos_ids` (from `generation_config.json`).
 - `think_end_ids` and each entry of `answer_delimiters`: every tokenization of the string found between a fixed set of neighbouring characters. Each tokenization is listed as an alternative ID sequence, and may include characters that BPE merged in from its neighbours. When `</think>` is a special token there is one alternative; when it is plain text, as for the Nemotron models, there are many.
-- `step_boundary_ids`: every ordinary token whose text contains `"
-
-"`.
+- `step_boundary_ids`: every ordinary token whose text contains `"\n\n"`. Two consecutive tokens that together spell `"\n\n"`, such as two `"\n"` tokens, are not listed; the step extractor must handle that case itself.
 - `cue_ids`: for each cue, the matching single tokens plus its multi-token spellings. A `word` cue matches a token whose text, without surrounding spaces and trailing punctuation, equals the word; a `substring` cue matches a token whose text contains it.
 - `cue_sets`: which cues each method watches.
-- `probe_prompts` and `exit_suffixes`: inserted strings, each tokenized once on its own (ADR-0006). Each entry's `variant` is its index in its list, which goes into the side-branch ID (§4.3); entries are only ever appended.
+- `probe_prompts` and `exit_suffixes`: inserted strings with their source, each tokenized once on its own (ADR-0006). At most 256 entries each. Each entry's `variant` is its index in its list, which goes into the side-branch ID (§4.3); entries are only ever appended.
 - `sampling`: settings for `main` and for each side-branch kind (`trial_answer`, `probe`, `exit_answer`, `label_answer`; ADR-0009).
 - `branch_kind_codes`: the 7-bit `kind` value of each side-branch kind.
 

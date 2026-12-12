@@ -10,7 +10,7 @@ from typing import Any
 
 import yaml
 
-CONFIG_DIR = Path(__file__).resolve().parents[2] / "configs"
+from edgeexit.paths import CONFIG_DIR
 
 
 class ConfigError(ValueError):
@@ -81,6 +81,7 @@ class ModelConfig:
     template_kwargs: dict[str, Any]
     reasoning: str
     sampling: Sampling
+    benchmarks: list[str]  # ADR-0007: which benchmarks this model runs
 
     def messages(self, user_prompt: str) -> list[dict[str, str]]:
         system = [{"role": "system", "content": self.system_prompt}] if self.system_prompt else []
@@ -111,6 +112,7 @@ def load_model(name: str, config_dir: Path = CONFIG_DIR) -> ModelConfig:
         template_kwargs=dict(raw.get("template_kwargs") or {}),
         reasoning=raw.get("reasoning", ""),
         sampling=Sampling.parse(raw["sampling"]),
+        benchmarks=[str(b) for b in raw.get("benchmarks", [])],
     )
 
 
@@ -156,6 +158,21 @@ def load_benchmarks(path: Path = CONFIG_DIR / "benchmarks.yaml") -> dict[str, Be
     return out
 
 
+def run_matrix(config_dir: Path = CONFIG_DIR) -> list[tuple[str, str]]:
+    """Every (model, benchmark) pair to build, from each model's ``benchmarks`` (ADR-0007)."""
+    known = load_benchmarks(config_dir / "benchmarks.yaml")
+    pairs = []
+    for name in model_names(config_dir):
+        model = load_model(name, config_dir)
+        unknown = [b for b in model.benchmarks if b not in known]
+        if unknown or not model.benchmarks:
+            raise ConfigError(
+                f"model {name}: benchmarks {model.benchmarks} must name {list(known)}"
+            )
+        pairs += [(name, b) for b in model.benchmarks]
+    return pairs
+
+
 @dataclass(frozen=True)
 class InsertedString:
     """A string a method inserts into or watches for in the token stream."""
@@ -191,11 +208,16 @@ class RunSpecConfig:
     branch_kinds: dict[str, BranchKind] = field(default_factory=dict)
 
 
+MAX_VARIANTS = 256  # the 8-bit variant field of a side-branch ID (SPEC §4.3)
+
+
 def _strings(path: Path, raw: dict[str, Any], key: str) -> list[InsertedString]:
     items = [InsertedString(s["name"], s["text"], s.get("source", "")) for s in raw.get(key, [])]
     names = [s.name for s in items]
     if len(set(names)) != len(names):
         raise ConfigError(f"{path}: {key} names must be unique")
+    if len(items) > MAX_VARIANTS:
+        raise ConfigError(f"{path}: {key} has {len(items)} entries; at most {MAX_VARIANTS} fit")
     return items
 
 

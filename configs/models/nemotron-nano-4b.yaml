@@ -16,3 +16,5 @@ sampling:
   top_p: 0.95
   top_k: 0
   max_new_tokens: 32768  # card examples and evaluations use 32k
+# ADR-0007: the extension subset runs on MATH-500 and GPQA-Diamond only.
+benchmarks: [math500, gpqa_diamond]
