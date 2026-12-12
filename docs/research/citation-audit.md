@@ -4,7 +4,7 @@ Issue #3. Every reference in plan §15, and in the "additional related work" lin
 
 ## Method
 
-- **arXiv metadata**: title, full author list, first and latest version dates, and comment and journal-ref fields, fetched from the arXiv export API for all 51 arXiv IDs in the plan. Earlier versions were fetched where a title had changed.
+- **arXiv metadata**: title, full author list, first and latest version dates, and comment and journal-ref fields, fetched from the arXiv export API for all 51 unique arXiv IDs in the plan (every reference that has one; [9], [41], [50], [51] have none and were checked at their own sources). Earlier versions were fetched where a title had changed.
 - **Venues** were checked on the venue's own record:
   - ACL Anthology pages for ACL papers.
   - OpenReview search for ICLR, NeurIPS, and workshop papers.
@@ -89,6 +89,8 @@ Status key: **OK** = verified as written. **FIX** = the plan is wrong and must c
 **New references to add:**
 - CSV-Decode, arXiv:2511.21702 (D. Liu, S. Wang, Y. Yu, H. Wang, B. Lengerich). Prior art for BEP's bounds; required.
 - *Sequential Stopping Rules for LLM Reasoning*, arXiv:2612.04034 (T. D. Agbeyegbe, T. G. Agbeyegbe). Optional, related work.
+- *What Does Chain-of-Thought Entropy Measure? A Channel Audit of Scaffolding, Routing, and Content*, arXiv:2609.25039 (M. Papamichalis, R. Ruane). Optional, for interpreting EAT.
+- K. M. R. Audenaert. *A Sharp Fannes-type Inequality for the von Neumann Entropy.* J. Phys. A 40, 8127–8136 (2007). arXiv:quant-ph/0610146. Only if the paper uses the TV-to-entropy argument.
 
 ## In-text claims that need changing
 

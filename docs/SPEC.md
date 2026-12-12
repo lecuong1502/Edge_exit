@@ -188,18 +188,18 @@ Every method is a signal extractor (in NanoInfer) plus a stopping rule (in `exit
 | Budget forcing [19] | none | every token | — | exit at budget B | — | — |
 | NoThinking [20] | prompt variant (empty think) | — | — | — | — | — |
 | Answer stability (simple) | probe answer IDs | every N | P1 | k identical in a row | — | — |
-| DEER [2] | confidence of a greedy trial answer (≤ 20 tokens): mean of max-token probabilities (geometric in the paper; the code's R1-Distill default is arithmetic) | cue: before an emitted "Wait" | P1 | C > λ, λ = 0.95 | yes, MIT | 2-level |
+| DEER [2] | confidence of a greedy trial answer (≤ 20 tokens): mean of max-token probabilities (geometric in the paper; the code defaults to arithmetic for R1-Distill and geometric for Qwen3) | cue: before an emitted "Wait" | P1 | C > λ, λ = 0.95 | yes, MIT | 2-level |
 | Dynasor-CoT [9][10] | probe answer IDs (sampled probe, ≤ 20 tokens) | every N tokens, N = 64 | P1 | last k answers equal, non-empty, no hesitation word; k ∈ {2, 3, 5, 8} | yes, MIT | 2-level |
 | EAT [11] | entropy of the next token after `</think>` + answer prefix, over the full vocabulary | step ("\n\n" line end) | P2 | de-biased EMA variance < δ, α ≈ 0.2, δ swept | yes, no license file | 2-level |
 | EAT + BEP | entropy bounds | step | P2 (bounded) | same rule; decide from bounds, fall back if inconclusive | — | agreement with EAT |
-| Linear probe [12] | 2-layer MLP (or linear) on the last-layer hidden state | step: end of a keyword-delimited reasoning chunk | P3 | p > Thr, Thr = 0.85–0.9 | yes, no license file | 2-level |
-| LYNX [13] | 2-layer MLP on hidden states of 2–3 middle layers + last, concatenated | cue: "hmm", "wait", "alternatively" | P3 | 1 − p ≤ conformal quantile q(δ), c = 1 − δ ∈ [0.70, 0.97] | yes, no license file | 2-level |
+| Linear probe [12] | 2-layer MLP (or linear) on the last-layer hidden state | step: end of a reasoning chunk (paper: keyword split + offline LLM answer extraction; online we need a token rule, a deviation) | P3 | p > Thr, Thr = 0.85–0.9 | yes, no license file | 2-level |
+| LYNX [13] | 2-layer MLP on hidden states of 2–3 middle layers + last, concatenated | cue: "hmm", "wait", "alternatively" | P3 | 1 − p ≤ conformal quantile q(δ), c = 1 − δ swept over {0.70 … 0.97} | yes, no license file | 2-level |
 | ROM [14] | stateful streaming detector on one late layer (83–90% depth) | every token; exit backtraces to the previous newline or sentence boundary | P3 | first p > 0.5 | yes, MIT (code and training data; no released heads) | 2-level, with heads we train |
 | TERMINATOR [16], BLADE [15], DTSR [17] | per paper | per paper | per paper | per paper | none found | optional; only if time |
-| NoWait [18] | — (steering) | — | — | — | none found | outcome only |
-| Logit penalty [4] | — (steering): subtract λ from 50 marker-token logits | — | — | — | none found (token list in paper) | outcome only |
+| NoWait [18] | — (steering) | every token | — | — | none found | outcome only |
+| Logit penalty [4] | — (steering): subtract λ from the logits of 50 overthinking-marker tokens | every token | — | — | none found (token list in paper) | outcome only |
 
-"No license file" means the code may be run in the Python tier for fidelity checks but must not be copied or vendored into this repository.
+"No license file" means the authors granted no license. Copying or vendoring such code needs the author's decision (AGENTS.md, "Ask the author first"). Running it from its own checkout in `edgeexit/fidelity/` copies nothing into this repository.
 
 Thresholds are tuned on a held-out dev split, never on the test set (`RESEARCH_PLAN.md` §8.5). Each method's module docstring cites the paper (title, authors, arXiv ID) and states whether it was reimplemented from code or from the paper.
 
@@ -265,8 +265,9 @@ The full protocol is in `RESEARCH_PLAN.md` §6.5. The facts below were verified 
 
 - Label stride for §6.6, set from the pilot's measured cost.
 - The exact checkpoint definitions and default thresholds for each method, fixed when its fidelity check passes. Paper/code disagreements to settle there are listed in `docs/research/core-papers.md` (for example DEER's confidence mean, EAT's prefix string and de-biasing).
-- How side branches draw random numbers. Dynasor-CoT's official probes are sampled (temperature 0.6), but the Philox key (seed, query_id, position) has no branch component (ADR-0003). Either add a branch key or make probes greedy and record the deviation.
+- How side branches draw random numbers. Dynasor-CoT's official probes are sampled (temperature 0.6), but the Philox key (seed, query_id, position) has no branch component (ADR-0003). Either add a branch key, which amends ADR-0003 and needs the author, or make probes greedy and record the deviation.
 - `exitrules` must allow an exit position that differs from the trigger position: ROM triggers at a token and exits at the previous newline or sentence boundary.
+- The linear probe [12] needs an online chunk rule (paragraph boundary followed by a keyword) and an exit answer in place of the paper's LLM-extracted intermediate answer. Both are deviations to record.
 - Hidden states for LYNX are needed at several layers per cue, so `hidden/<layer>` must cover each probed layer (§6.4).
 - Whether the vendored Marlin and exllamav2 kernels can be made batch- and SM-invariant, or need our own replacements.
 - Which reasoning-mode prompt and sampling settings to use for each model (taken from each model card and recorded in `configs/`).
