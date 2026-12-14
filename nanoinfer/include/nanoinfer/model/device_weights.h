@@ -69,6 +69,8 @@ struct Qwen2LayerWeights {
   DeviceTensor gate_proj, up_proj, down_proj;
 };
 
+// The DeviceTensor fields point into `storage`: keep the whole struct together (moving the
+// struct is fine; moving `storage` out of it leaves the fields dangling).
 struct Qwen2Weights {
   ModelConfig config;
   DeviceWeights storage;

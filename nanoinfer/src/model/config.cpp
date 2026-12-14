@@ -69,7 +69,6 @@ ModelConfig parse_qwen2(const JsonValue& root) {
   c.rms_norm_eps = positive_double(root, "rms_norm_eps", 1e-6);
   c.rope_theta = positive_double(root, "rope_theta", 10000.0);
   if (const auto v = root.find("tie_word_embeddings")) c.tie_word_embeddings = v->as_bool();
-  if (const auto v = root.find("torch_dtype")) c.torch_dtype = std::string(v->as_string());
 
   if (const auto v = root.find("hidden_act"); v && v->as_string() != "silu") {
     throw ConfigError("config.json field 'hidden_act' is '" + std::string(v->as_string()) +
@@ -102,8 +101,13 @@ ModelConfig load_model_config(const std::filesystem::path& model_dir) {
   try {
     const io::JsonDocument doc = io::JsonDocument::read_file(path);
     return parse_model_config(doc.root());
-  } catch (const std::runtime_error& e) {
-    throw ConfigError(path.string() + ": " + e.what());
+  } catch (const ConfigError& e) {
+    // parse_model_config says "config.json"; name the full path instead.
+    std::string msg = e.what();
+    if (msg.rfind("config.json", 0) == 0) msg.erase(0, std::string_view("config.json").size());
+    throw ConfigError(path.string() + msg);
+  } catch (const std::runtime_error& e) {  // JsonError from reading the file names it already.
+    throw ConfigError(e.what());
   }
 }
 

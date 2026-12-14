@@ -92,7 +92,6 @@ TEST(ModelConfig, ParsesR1DistillQwen) {
   EXPECT_DOUBLE_EQ(c.rope_theta, 10000.0);  // Written as an integer in this config.
   EXPECT_FALSE(c.tie_word_embeddings);
   EXPECT_TRUE(c.attention_bias);
-  EXPECT_EQ(c.torch_dtype, "bfloat16");
 }
 
 TEST(ModelConfig, ReadsTiedEmbeddingsAndRopeTheta) {
@@ -107,7 +106,6 @@ TEST(ModelConfig, UsesQwen2DefaultsForOptionalFields) {
   EXPECT_DOUBLE_EQ(parse(with("rms_norm_eps", "")).rms_norm_eps, 1e-6);
   EXPECT_FALSE(parse(with("tie_word_embeddings", "")).tie_word_embeddings);
   EXPECT_NO_THROW(parse(with("hidden_act", "")));
-  EXPECT_EQ(parse(with("torch_dtype", "")).torch_dtype, "");
 }
 
 TEST(ModelConfig, HonoursAnExplicitHeadDim) {

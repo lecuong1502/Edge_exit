@@ -23,11 +23,11 @@ std::vector<TensorSpec> qwen2_tensor_specs(const ModelConfig& c) {
     const std::string p = "model.layers." + std::to_string(i) + ".";
     specs.push_back({p + "input_layernorm.weight", {h}});
     specs.push_back({p + "self_attn.q_proj.weight", {c.q_dim(), h}});
-    specs.push_back({p + "self_attn.q_proj.bias", {c.q_dim()}});
+    if (c.attention_bias) specs.push_back({p + "self_attn.q_proj.bias", {c.q_dim()}});
     specs.push_back({p + "self_attn.k_proj.weight", {c.kv_dim(), h}});
-    specs.push_back({p + "self_attn.k_proj.bias", {c.kv_dim()}});
+    if (c.attention_bias) specs.push_back({p + "self_attn.k_proj.bias", {c.kv_dim()}});
     specs.push_back({p + "self_attn.v_proj.weight", {c.kv_dim(), h}});
-    specs.push_back({p + "self_attn.v_proj.bias", {c.kv_dim()}});
+    if (c.attention_bias) specs.push_back({p + "self_attn.v_proj.bias", {c.kv_dim()}});
     specs.push_back({p + "self_attn.o_proj.weight", {h, c.q_dim()}});
     specs.push_back({p + "post_attention_layernorm.weight", {h}});
     specs.push_back({p + "mlp.gate_proj.weight", {c.intermediate_size, h}});

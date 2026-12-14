@@ -212,6 +212,7 @@ JsonWriter::JsonWriter(JsonWriter&& other) noexcept
     : doc_(std::exchange(other.doc_, nullptr)),
       root_(std::exchange(other.root_, nullptr)),
       stack_(std::move(other.stack_)),
+      keys_(std::move(other.keys_)),
       pending_key_(std::move(other.pending_key_)) {}
 
 JsonWriter& JsonWriter::operator=(JsonWriter&& other) noexcept {
@@ -220,6 +221,7 @@ JsonWriter& JsonWriter::operator=(JsonWriter&& other) noexcept {
     doc_ = std::exchange(other.doc_, nullptr);
     root_ = std::exchange(other.root_, nullptr);
     stack_ = std::move(other.stack_);
+    keys_ = std::move(other.keys_);
     pending_key_ = std::move(other.pending_key_);
   }
   return *this;
@@ -248,6 +250,7 @@ JsonWriter& JsonWriter::begin_object() {
   yyjson_mut_val* v = yyjson_mut_obj(doc_);
   add(v);
   stack_.push_back(v);
+  keys_.emplace_back();
   return *this;
 }
 
@@ -255,6 +258,7 @@ JsonWriter& JsonWriter::begin_array() {
   yyjson_mut_val* v = yyjson_mut_arr(doc_);
   add(v);
   stack_.push_back(v);
+  keys_.emplace_back();
   return *this;
 }
 
@@ -264,6 +268,7 @@ JsonWriter& JsonWriter::end_object() {
   }
   if (pending_key_) throw JsonError("JsonWriter: key '" + *pending_key_ + "' has no value");
   stack_.pop_back();
+  keys_.pop_back();
   return *this;
 }
 
@@ -272,6 +277,7 @@ JsonWriter& JsonWriter::end_array() {
     throw JsonError("JsonWriter: end_array without an open array");
   }
   stack_.pop_back();
+  keys_.pop_back();
   return *this;
 }
 
@@ -282,6 +288,9 @@ JsonWriter& JsonWriter::key(std::string_view key) {
   if (pending_key_) {
     throw JsonError("JsonWriter: key '" + std::string(key) + "' follows key '" + *pending_key_ +
                     "', which has no value");
+  }
+  if (!keys_.back().emplace(key).second) {
+    throw JsonError("JsonWriter: duplicate key '" + std::string(key) + "'");
   }
   pending_key_ = std::string(key);
   return *this;

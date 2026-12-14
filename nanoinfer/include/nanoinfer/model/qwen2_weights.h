@@ -32,9 +32,10 @@ struct TensorSpec {
 // biases, o_proj, post_attention_layernorm, gate/up/down projections.
 std::vector<TensorSpec> qwen2_tensor_specs(const ModelConfig& config);
 
-// Throws WeightsError listing every missing tensor, unexpected tensor, wrong shape, and wrong
-// dtype. A tied model must not carry lm_head.weight: it would be ignored, so its presence
-// suggests the config and the weights disagree.
+// Throws WeightsError reporting every missing tensor, unexpected tensor, wrong shape, and wrong
+// dtype: the count of all of them, and the first 20 in full. A tied model must not carry
+// lm_head.weight: it would be ignored, so its presence suggests the config and the weights
+// disagree.
 void check_qwen2_weights(const ModelConfig& config, const io::WeightSet& weights,
                          io::DType dtype = io::DType::kBF16);
 

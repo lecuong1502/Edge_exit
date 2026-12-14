@@ -68,8 +68,22 @@ TEST_F(RealWeights, NamesShapesAndDtypesMatchTheQwen2Layout) {
   const WeightSet w = WeightSet::open(model_dir_);
   nanoinfer::model::check_qwen2_weights(c, w, DType::kBF16);  // Throws on any mismatch.
   EXPECT_EQ(w.names().size(), nanoinfer::model::qwen2_tensor_specs(c).size());
-  EXPECT_EQ(w.at("model.layers.27.self_attn.k_proj.bias").shape,
-            (std::vector<std::int64_t>{c.kv_dim()}));
+
+  // Spot checks written out by hand, independent of qwen2_tensor_specs: the shapes of
+  // R1-Distill-Qwen-1.5B (docs/SPEC.md §4.1) in the transformers layout.
+  using Shape = std::vector<std::int64_t>;
+  EXPECT_EQ(w.names().size(), 1u + 28u * 12u + 2u);  // Untied: embeddings, layers, norm, head.
+  EXPECT_EQ(w.at("model.embed_tokens.weight").shape, (Shape{151936, 1536}));
+  EXPECT_EQ(w.at("model.layers.0.self_attn.q_proj.weight").shape, (Shape{1536, 1536}));
+  EXPECT_EQ(w.at("model.layers.0.self_attn.q_proj.bias").shape, (Shape{1536}));
+  EXPECT_EQ(w.at("model.layers.27.self_attn.k_proj.weight").shape, (Shape{256, 1536}));
+  EXPECT_EQ(w.at("model.layers.27.self_attn.v_proj.bias").shape, (Shape{256}));
+  EXPECT_EQ(w.at("model.layers.13.self_attn.o_proj.weight").shape, (Shape{1536, 1536}));
+  EXPECT_EQ(w.at("model.layers.13.mlp.gate_proj.weight").shape, (Shape{8960, 1536}));
+  EXPECT_EQ(w.at("model.layers.13.mlp.down_proj.weight").shape, (Shape{1536, 8960}));
+  EXPECT_EQ(w.at("model.norm.weight").shape, (Shape{1536}));
+  EXPECT_EQ(w.at("lm_head.weight").shape, (Shape{151936, 1536}));
+  for (std::string_view name : w.names()) EXPECT_EQ(w.at(name).dtype, DType::kBF16) << name;
 }
 
 TEST_F(RealWeights, FileChecksumsMatchTheGoldenIndex) {

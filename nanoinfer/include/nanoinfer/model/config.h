@@ -38,7 +38,6 @@ struct ModelConfig {
   double rope_theta = 0.0;
   bool tie_word_embeddings = false;
   bool attention_bias = false;  // Q, K, and V projections have a bias (always true for Qwen2).
-  std::string torch_dtype;      // As written, such as "bfloat16"; empty if absent.
 
   std::int64_t q_dim() const { return num_heads * head_dim; }
   std::int64_t kv_dim() const { return num_kv_heads * head_dim; }
@@ -46,8 +45,10 @@ struct ModelConfig {
 
 // Parses a config.json root object. Throws ConfigError naming the field and the reason.
 //
-// Shape fields are required. Optional fields take transformers' Qwen2Config defaults when
-// absent: rms_norm_eps 1e-6, rope_theta 10000, tie_word_embeddings false, hidden_act "silu".
+// Shape fields are required, even those Qwen2Config could default, so a truncated config
+// cannot load as a different model. Other fields take transformers' Qwen2Config defaults
+// when absent: rms_norm_eps 1e-6, rope_theta 10000, tie_word_embeddings false,
+// hidden_act "silu".
 ModelConfig parse_model_config(const io::JsonValue& root);
 
 // Reads <model_dir>/config.json. Errors name the file.

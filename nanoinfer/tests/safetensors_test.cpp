@@ -149,7 +149,7 @@ TEST(Safetensors, OpenMapsAFileAndNamesItInErrors) {
   } catch (const SafetensorsError& e) {
     EXPECT_NE(std::string(e.what()).find("bad.safetensors"), std::string::npos) << e.what();
   }
-  EXPECT_THROW((void)SafetensorsFile::open(dir / "absent.safetensors"), std::runtime_error);
+  EXPECT_THROW((void)SafetensorsFile::open(dir / "absent.safetensors"), SafetensorsError);
 }
 
 // ---- WeightSet ----

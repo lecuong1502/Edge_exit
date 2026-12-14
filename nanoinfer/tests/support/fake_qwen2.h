@@ -27,7 +27,6 @@ inline model::ModelConfig tiny_qwen2_config(bool tied = false) {
   c.rope_theta = 10000.0;
   c.tie_word_embeddings = tied;
   c.attention_bias = true;
-  c.torch_dtype = "bfloat16";
   return c;
 }
 
@@ -39,7 +38,7 @@ inline std::string tiny_qwen2_config_json(bool tied = false) {
          (tied ? "true" : "false") + "}";
 }
 
-// BF16 tensors with distinct bytes for every spec of `config`; `edit` may change the list.
+// BF16 tensors with distinct bytes for every spec of `config`.
 inline std::vector<FakeTensor> tiny_qwen2_tensors(const model::ModelConfig& config) {
   std::vector<FakeTensor> out;
   unsigned seed = 1;
@@ -51,7 +50,8 @@ inline std::vector<FakeTensor> tiny_qwen2_tensors(const model::ModelConfig& conf
   return out;
 }
 
-// Writes config.json and model.safetensors for a tiny Qwen2 model into a fresh directory.
+// Writes config.json and model.safetensors for a tiny Qwen2 model into a fresh directory;
+// `edit` may change the tensor list first, to make broken weights.
 inline std::filesystem::path write_tiny_qwen2(
     const std::string& name, bool tied = false,
     const std::function<void(std::vector<FakeTensor>&)>& edit = {}) {

@@ -153,6 +153,20 @@ TEST(JsonWriter, RefusesMisuse) {
   expect_json_error([] { (void)JsonWriter().begin_object().finish(); }, "unclosed");
   expect_json_error([] { (void)JsonWriter().finish(); }, "nothing");
   expect_json_error([] { JsonWriter().begin_object().key("a").key("b"); }, "key");
+  expect_json_error([] { JsonWriter().begin_object().key("a").null().key("a"); },
+                    "duplicate key 'a'");
+  // The same key in two different objects is fine.
+  EXPECT_NO_THROW(JsonWriter()
+                      .begin_array()
+                      .begin_object()
+                      .key("a")
+                      .null()
+                      .end_object()
+                      .begin_object()
+                      .key("a")
+                      .null()
+                      .end_object()
+                      .end_array());
 }
 
 TEST(JsonWriter, PrettyOutputReadsBack) {

@@ -96,8 +96,10 @@ Entry parse_entry(std::string_view name, const JsonValue& v) {
                            "begin");
   }
   const std::size_t itemsize = dtype_size(e.view.dtype);
-  if (numel > std::numeric_limits<std::uint64_t>::max() / itemsize ||
-      numel * itemsize != e.end - e.begin) {
+  if (numel > std::numeric_limits<std::uint64_t>::max() / itemsize) {
+    throw SafetensorsError("tensor '" + e.view.name + "' has a shape too large to address");
+  }
+  if (numel * itemsize != e.end - e.begin) {
     throw SafetensorsError("tensor '" + e.view.name + "': " + std::to_string(numel) +
                            " elements of " + std::string(dtype) + " need " +
                            std::to_string(numel * itemsize) + " bytes, but data_offsets span " +
@@ -191,7 +193,12 @@ SafetensorsFile SafetensorsFile::parse(std::span<const std::byte> bytes, std::st
 }
 
 SafetensorsFile SafetensorsFile::open(const std::filesystem::path& path) {
-  MappedFile map = MappedFile::open(path);
+  MappedFile map;
+  try {
+    map = MappedFile::open(path);
+  } catch (const std::runtime_error& e) {
+    throw SafetensorsError(e.what());  // The message already names the file.
+  }
   SafetensorsFile f = parse(map.bytes(), path.string());
   f.path_ = path;
   f.map_ = std::move(map);  // The mapping's address does not change, so the views stay valid.

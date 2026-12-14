@@ -17,6 +17,7 @@
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include <unordered_set>
 #include <utility>
 #include <vector>
 
@@ -92,7 +93,8 @@ class JsonDocument {
 };
 
 // Builds one JSON value in order, like a stream, and serializes it. Misuse (a value in an
-// object without a key, an unclosed container, a second root) throws JsonError.
+// object without a key, a duplicate key, an unclosed container, a second root) throws
+// JsonError, so the writer never produces JSON that JsonDocument would refuse.
 //
 //   JsonWriter w;
 //   w.begin_object().key("query_id").value(std::uint64_t{3}).key("ids").array(ids).end_object();
@@ -139,7 +141,8 @@ class JsonWriter {
 
   yyjson_mut_doc* doc_;
   yyjson_mut_val* root_ = nullptr;
-  std::vector<yyjson_mut_val*> stack_;  // Open containers, innermost last.
+  std::vector<yyjson_mut_val*> stack_;                 // Open containers, innermost last.
+  std::vector<std::unordered_set<std::string>> keys_;  // Keys used in each open container.
   std::optional<std::string> pending_key_;
 };
 
