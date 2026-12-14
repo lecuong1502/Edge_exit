@@ -1,7 +1,53 @@
 # NanoInfer: the C++/CUDA engine (ADR-0001). sm_89 only (ADR-0003).
-add_library(nanoinfer src/device.cu src/device_check.cpp src/version.cpp)
+
+# nanoinfer_core: the CUDA-free part of the engine (JSON, hashing, safetensors, model config and
+# tensor layout). CI builds and tests it with -DEDGEEXIT_ENABLE_CUDA=OFF.
+add_library(nanoinfer_core
+  src/io/json.cpp
+  src/io/mapped_file.cpp
+  src/io/safetensors.cpp
+  src/io/sha256.cpp
+  src/model/config.cpp
+  src/model/qwen2_weights.cpp
+)
+target_include_directories(nanoinfer_core PUBLIC include)
+target_link_libraries(nanoinfer_core PRIVATE yyjson)
+
+if(BUILD_TESTING)
+  add_executable(nanoinfer_core_tests
+    tests/json_test.cpp
+    tests/model_config_test.cpp
+    tests/qwen2_weights_test.cpp
+    tests/safetensors_test.cpp
+    tests/sha256_test.cpp
+  )
+  target_include_directories(nanoinfer_core_tests PRIVATE tests)
+  target_link_libraries(nanoinfer_core_tests PRIVATE nanoinfer_core GTest::gtest_main)
+  gtest_discover_tests(nanoinfer_core_tests)
+
+  # Loads the real R1-Distill-Qwen-1.5B weights from the HF cache and checks them against the
+  # golden set in git-ignored data/; skips when either is absent, as on CI.
+  add_executable(nanoinfer_real_weights_tests tests/real_weights_test.cpp)
+  target_include_directories(nanoinfer_real_weights_tests PRIVATE tests)
+  target_link_libraries(nanoinfer_real_weights_tests PRIVATE
+    nanoinfer_core nanoinfer_testing GTest::gtest_main)
+  target_compile_definitions(nanoinfer_real_weights_tests PRIVATE
+    EDGEEXIT_DEFAULT_GOLDEN_DIR="${PROJECT_SOURCE_DIR}/data/golden/deepseek-ai--DeepSeek-R1-Distill-Qwen-1.5B")
+  gtest_discover_tests(nanoinfer_real_weights_tests)
+endif()
+
+if(NOT EDGEEXIT_ENABLE_CUDA)
+  return()
+endif()
+
+add_library(nanoinfer
+  src/device.cu
+  src/device_check.cpp
+  src/model/device_weights.cpp
+  src/version.cpp
+)
 target_include_directories(nanoinfer PUBLIC include)
-target_link_libraries(nanoinfer PUBLIC CUDA::cudart)
+target_link_libraries(nanoinfer PUBLIC nanoinfer_core CUDA::cudart)
 
 add_executable(nanoinfer_cli tools/nanoinfer_main.cpp)
 set_target_properties(nanoinfer_cli PROPERTIES OUTPUT_NAME nanoinfer)
@@ -13,8 +59,11 @@ if(BUILD_TESTING)
   gtest_discover_tests(nanoinfer_tests)
 
   # Tests that need an sm_89 GPU carry the "gpu" label: ctest -LE gpu skips them.
-  add_executable(nanoinfer_gpu_tests tests/device_query_test.cpp)
+  add_executable(nanoinfer_gpu_tests tests/device_query_test.cpp tests/device_weights_test.cpp)
+  target_include_directories(nanoinfer_gpu_tests PRIVATE tests)
   target_link_libraries(nanoinfer_gpu_tests PRIVATE nanoinfer GTest::gtest_main)
+  target_compile_definitions(nanoinfer_gpu_tests PRIVATE
+    EDGEEXIT_DEFAULT_GOLDEN_DIR="${PROJECT_SOURCE_DIR}/data/golden/deepseek-ai--DeepSeek-R1-Distill-Qwen-1.5B")
   gtest_discover_tests(nanoinfer_gpu_tests PROPERTIES LABELS gpu)
 
   add_test(NAME nanoinfer_cli.version COMMAND nanoinfer_cli --version)

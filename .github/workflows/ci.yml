@@ -20,7 +20,8 @@ jobs:
       - run: uv run pytest
 
   cpp:
-    # No GPU on hosted runners: build and test only the CUDA-free targets (exitrules).
+    # No GPU on hosted runners: build and test only the CUDA-free targets (exitrules,
+    # nanoinfer_core, nanoinfer_testing).
     # NanoInfer and the "gpu"-labelled tests run locally on the sm_89 measurement GPU.
     runs-on: ubuntu-24.04
     steps:

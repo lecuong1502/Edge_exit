@@ -49,7 +49,7 @@ Status: design accepted on 2026-12-10; build scaffold in place (#2). The current
   uv run ruff check . && uv run ruff format --check .
   uv run clang-format --dry-run -Werror $(git ls-files '*.cu' '*.cuh' '*.cpp' '*.h')
   ```
-- Configure with `-DEDGEEXIT_ENABLE_CUDA=OFF` to build only the CUDA-free targets (`exitrules`); this is what CI does, since hosted runners have no GPU.
+- Configure with `-DEDGEEXIT_ENABLE_CUDA=OFF` to build only the CUDA-free targets (`exitrules`, `nanoinfer_core`, `nanoinfer_testing`); this is what CI does, since hosted runners have no GPU.
 - `nanoinfer device` prints device 0 and fails unless it is sm_89.
 - Label any test that needs a GPU `gpu` (see `nanoinfer/CMakeLists.txt`), so `ctest -LE gpu` and CI keep working.
 - Mandatory tests T1–T9 are defined in `docs/SPEC.md` §9. A new kernel needs a T1 test against a golden file before it is used anywhere.
