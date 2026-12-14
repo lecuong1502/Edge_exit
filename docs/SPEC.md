@@ -138,6 +138,16 @@ Rough estimates from `config.json` shapes, to be replaced by measured values:
 | OpenReasoning-Nemotron-1.5B | ≈ 1.1 GB | ≈ 0.94 GB | yes |
 | Nemotron-Nano-4B | ≈ 3.4 GB incl. untied embeddings | ≈ 4.3 GB (≈ 2.1 GB with FP8 KV) | only with FP8 KV |
 
+### 4.6 Loading a model
+
+`nanoinfer_core` (`nanoinfer/src/io/`, `nanoinfer/src/model/`) has no CUDA dependency, so CI builds and tests it. Only the upload to the device lives in the CUDA library.
+
+- **Config.** `config.json` gives every shape: hidden size, intermediate size, layers, heads, KV heads, `head_dim` (or hidden size / heads), vocabulary, maximum positions, `rms_norm_eps`, `rope_theta`, and tied embeddings. Optional fields take transformers' `Qwen2Config` defaults. Only `model_type: qwen2` is accepted until the Qwen3 and Llama graphs exist (N3). Features the engine does not implement are refused, not ignored: `rope_scaling`, `use_sliding_window`, `use_mrope`, and any `hidden_act` other than `silu`.
+- **Weight files.** Safetensors files are mapped with `mmap`. If the model directory holds `model.safetensors`, that is the only file read; otherwise `model.safetensors.index.json` names the shard of every tensor, and each shard must hold exactly the tensors it is assigned (the order transformers uses). The reader is strict: tensors must tile the data section with no gap, overlap, or trailing bytes, and an unknown key or dtype, or a duplicate JSON key, is an error.
+- **Layout check.** The expected tensors, with their shapes, are derived from the config (`qwen2_tensor_specs`). Loading fails, listing every problem, on a missing tensor, an unexpected tensor, a wrong shape, or a wrong dtype. A tied model must not carry `lm_head.weight`.
+- **Device layout.** All tensors go into one device allocation, in spec order (embeddings, each layer, final norm, LM head), each at a 256-byte aligned offset, with zero padding. Each tensor keeps its file layout: `[out_features, in_features]` row-major for linear weights. A kernel that needs another layout repacks at load time, and that is recorded here. With tied embeddings, the LM head is the embedding tensor.
+- **Checksums.** `nanoinfer/io/sha256.h` computes the file SHA-256 that manifests record (`checkpoint_sha256`, §6.1).
+
 ---
 
 ## 5. Command-line interfaces
@@ -286,7 +296,7 @@ A reader rejects a bad magic, version, dtype, role, or ndim, and a file whose si
 - Each `tensors[]` entry has `name`, `file`, `role`, `dtype`, `shape`, `atol`, `rtol`, `mean_atol`, `sha256`. Parameters also have `param_name`, the HF parameter name, which is also the safetensors tensor name for Qwen2. Expected outputs also have `lowp_max_abs_err` and `lowp_mean_abs_err`, and `atol_floor` when the basis is `fp32-reorder`.
 - The index has no timestamp, so that regenerating it is byte-identical.
 
-Parameters are stored once under `params/<param_name>.bin` and shared between cases. Scalar attributes such as `eps` and `theta` live only in the index, so a C++ test that needs them must wait until the C++ side can read JSON (#6). For golden sets, `index.json` plays the role of the manifest.
+Parameters are stored once under `params/<param_name>.bin` and shared between cases. Scalar attributes such as `eps` and `theta` live only in the index, and a C++ test reads them with `nanoinfer/io/json.h`. For golden sets, `index.json` plays the role of the manifest.
 
 Changing the tensor file layout means bumping its format version and regenerating the fixture under `nanoinfer/testing/tests/data/`. `tests/oracle/test_cpp_fixture.py` fails until both sides agree.
 

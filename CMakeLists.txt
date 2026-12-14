@@ -16,8 +16,19 @@ add_compile_options($<$<COMPILE_LANGUAGE:CXX>:-Wall$<SEMICOLON>-Wextra$<SEMICOLO
 add_compile_definitions(EDGEEXIT_VERSION="${PROJECT_VERSION}")
 
 include(CTest)
+include(FetchContent)
+
+# JSON reader and writer for run specs, manifests, and traces (C, MIT). Pinned by version and
+# archive hash; license copied to third_party/yyjson/LICENSE.
+FetchContent_Declare(
+  yyjson
+  URL https://github.com/ibireme/yyjson/archive/refs/tags/0.13.0.tar.gz
+  URL_HASH SHA256=34e0f62a2bc11ab20d601e8ca1cc2b2079503aa45119a19133d89d19b94a0fae
+  DOWNLOAD_EXTRACT_TIMESTAMP TRUE)
+set(YYJSON_INSTALL OFF CACHE BOOL "" FORCE)
+FetchContent_MakeAvailable(yyjson)
+
 if(BUILD_TESTING)
-  include(FetchContent)
   # Pinned by version and archive hash; license copied to third_party/googletest/LICENSE.
   FetchContent_Declare(
     googletest
@@ -51,5 +62,8 @@ if(EDGEEXIT_ENABLE_CUDA)
   if(NOT CUDAToolkit_VERSION_MAJOR EQUAL 12 OR NOT CUDAToolkit_VERSION_MINOR EQUAL 9)
     message(FATAL_ERROR "NanoInfer requires CUDA 12.9.x (found ${CUDAToolkit_VERSION}).")
   endif()
-  add_subdirectory(nanoinfer)
 endif()
+
+# Always added: nanoinfer_core (I/O and model config) is CUDA-free and built by CI; the CUDA
+# targets inside are guarded by EDGEEXIT_ENABLE_CUDA.
+add_subdirectory(nanoinfer)
