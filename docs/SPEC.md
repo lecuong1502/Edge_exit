@@ -1,6 +1,6 @@
 # EdgeExit System Specification
 
-Version 0.1 (2026-12-10). Status: **accepted design; build scaffold implemented (#2), engine not yet.**
+Version 0.1 (2026-12-10). Status: **accepted design; build scaffold (#2), loader (#6), and BF16 kernels (#7) implemented; no model graph yet.**
 
 This document specifies what we build to answer the research questions in [`RESEARCH_PLAN.md`](RESEARCH_PLAN.md). Architectural decisions and their reasons are in [`adr/`](adr/), and terms are defined in [`../CONTEXT.md`](../CONTEXT.md). When this spec and the research plan disagree, the ADRs win, then this spec, then the plan.
 
@@ -127,6 +127,8 @@ For a fixed (checkpoint, run spec, query, seed), the logits at every position ar
 
 Any kernel that cannot meet this is not allowed on the decode path. Prefill may use a different kernel only if the resulting KV cache and logits are still bitwise identical to processing the same tokens through the decode path; otherwise prefill uses the decode kernels.
 
+The BF16 engine prefills through the decode kernels: each call takes up to 16 consecutive prompt positions as its rows (§4.7), and gives the same bits as 16 decode steps.
+
 ### 4.5 Memory budget (6 GB measurement GPU, 32K context, batch 1)
 
 Rough estimates from `config.json` shapes, to be replaced by measured values:
@@ -147,6 +149,27 @@ Rough estimates from `config.json` shapes, to be replaced by measured values:
 - **Layout check.** The expected tensors, with their shapes, are derived from the config (`qwen2_tensor_specs`). Loading fails, reporting how many problems there are and the first 20 in full, on a missing tensor, an unexpected tensor, a wrong shape, or a wrong dtype. A tied model must not carry `lm_head.weight`.
 - **Device layout.** All tensors go into one device allocation, in spec order (embeddings, each layer, final norm, LM head), each at a 256-byte aligned offset, with zero padding. Each tensor keeps its file layout: `[out_features, in_features]` row-major for linear weights. A kernel that needs another layout repacks at load time, and that is recorded here. With tied embeddings, the LM head is the embedding tensor.
 - **Checksums.** `nanoinfer/io/sha256.h` computes the file SHA-256 that manifests record (`checkpoint_sha256`, §6.1).
+
+### 4.7 BF16 kernels
+
+Public headers are in `nanoinfer/include/nanoinfer/kernels/`. `kernel.h` states the rules they share, and each kernel's header states its exact reduction order.
+
+| Kernel | Computes | Reduction order depends on |
+|---|---|---|
+| `embedding` | row gather | — (exact copy) |
+| `rmsnorm` | RMSNorm | hidden size |
+| `rope`, `rope_inv_freq` | rotary embedding; frequencies, once per model | — (no reductions) |
+| `gemv` | linear layers (BF16 output) and the LM head (FP32 logits) | input size |
+| `mlp` | SiLU-gated MLP, from three `gemv` calls | input sizes |
+| `attention` | causal GQA over the KV cache, for prefill and decode | the row's position, head dimension |
+| `softmax_entropy` | log-sum-exp and entropy in one pass over the logits | vocabulary size |
+
+- **Rows.** A call works on up to 16 rows (`kMaxRows`); a row is one (sequence, position) pair. Decode passes one row per sequence of the static batch, prefill passes consecutive positions of one prompt. A row's result never depends on the other rows.
+- **Value types.** Activations between kernels are BF16, and arithmetic is FP32. Logits are FP32. `softmax_entropy` sums in FP64.
+- **KV cache layout.** `[slots, capacity, kv_heads, head_dim]`, keys already rotated. `attention` takes an upper bound on the sequence length, which sets only the grid size, so captured graphs can use length buckets. Positions are read on the device.
+- **Reduction constants.** The softmax chunks (64 tokens in `attention`, 1024 logits in `softmax_entropy`), the load groups, and the thread counts of reductions are compile-time constants. Changing one changes every trace.
+- **Compiler flags.** CUDA code compiles with `-fmad=false`, and kernels call `fmaf()` where they want a fused multiply-add. Otherwise the compiler could fuse differently in the instantiations for different row counts.
+- **Bad input is loud.** A token ID outside the vocabulary, or a position at or beyond the length bound, gives a row of NaN.
 
 ---
 
