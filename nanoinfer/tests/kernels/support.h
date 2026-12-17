@@ -123,10 +123,10 @@ class GoldenKernel : public ::testing::Test {
     for (std::int64_t v : t.to_int64()) out.push_back(static_cast<std::int32_t>(v));
     return out;
   }
+  io::JsonValue index() const { return index_->root(); }
   // A scalar attribute of an op case, such as "eps".
   double attr(std::string_view case_name, std::string_view key) const {
-    const io::JsonValue root = index_->root();
-    for (const io::JsonValue& c : root.at("cases").elements()) {
+    for (const io::JsonValue& c : index().at("cases").elements()) {
       if (c.at("name").as_string() == case_name) return c.at("attrs").at(key).as_double();
     }
     throw std::runtime_error("no golden case " + std::string(case_name));

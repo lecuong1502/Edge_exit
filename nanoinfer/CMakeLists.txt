@@ -55,6 +55,7 @@ add_library(nanoinfer
   src/kernels/rope.cu
   src/kernels/softmax_entropy.cu
   src/model/device_weights.cpp
+  src/model/qwen2.cpp
   src/version.cpp
 )
 target_include_directories(nanoinfer PUBLIC include)
@@ -103,6 +104,16 @@ if(BUILD_TESTING)
   target_compile_definitions(nanoinfer_kernel_tests PRIVATE
     EDGEEXIT_DEFAULT_GOLDEN_DIR="${EDGEEXIT_DEFAULT_GOLDEN_DIR}")
   gtest_discover_tests(nanoinfer_kernel_tests PROPERTIES LABELS gpu)
+
+  # T2 (docs/SPEC.md §9): the whole model against the golden set and the real weights (skipped when
+  # either is absent).
+  add_executable(nanoinfer_model_tests tests/qwen2_test.cpp)
+  target_include_directories(nanoinfer_model_tests PRIVATE tests)
+  target_link_libraries(nanoinfer_model_tests PRIVATE
+    nanoinfer nanoinfer_testing GTest::gtest_main)
+  target_compile_definitions(nanoinfer_model_tests PRIVATE
+    EDGEEXIT_DEFAULT_GOLDEN_DIR="${EDGEEXIT_DEFAULT_GOLDEN_DIR}")
+  gtest_discover_tests(nanoinfer_model_tests PROPERTIES LABELS gpu)
 
   add_test(NAME nanoinfer_cli.version COMMAND nanoinfer_cli --version)
   set_tests_properties(nanoinfer_cli.version PROPERTIES
