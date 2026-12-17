@@ -15,6 +15,7 @@ target_link_libraries(nanoinfer_core PRIVATE yyjson)
 
 if(BUILD_TESTING)
   add_executable(nanoinfer_core_tests
+    tests/bf16_test.cpp
     tests/json_test.cpp
     tests/model_config_test.cpp
     tests/qwen2_weights_test.cpp
@@ -32,7 +33,7 @@ if(BUILD_TESTING)
   target_link_libraries(nanoinfer_real_weights_tests PRIVATE
     nanoinfer_core nanoinfer_testing GTest::gtest_main)
   target_compile_definitions(nanoinfer_real_weights_tests PRIVATE
-    EDGEEXIT_DEFAULT_GOLDEN_DIR="${PROJECT_SOURCE_DIR}/data/golden/deepseek-ai--DeepSeek-R1-Distill-Qwen-1.5B")
+    EDGEEXIT_DEFAULT_GOLDEN_DIR="${EDGEEXIT_DEFAULT_GOLDEN_DIR}")
   gtest_discover_tests(nanoinfer_real_weights_tests)
 endif()
 
@@ -43,11 +44,24 @@ endif()
 add_library(nanoinfer
   src/device.cu
   src/device_check.cpp
+  src/kernels/attention.cu
+  src/kernels/embedding.cu
+  src/kernels/gemv.cu
+  src/kernels/mlp.cu
+  src/kernels/rmsnorm.cu
+  src/kernels/rope.cu
+  src/kernels/softmax_entropy.cu
   src/model/device_weights.cpp
   src/version.cpp
 )
 target_include_directories(nanoinfer PUBLIC include)
 target_link_libraries(nanoinfer PUBLIC nanoinfer_core CUDA::cudart)
+# Bitwise determinism (ADR-0003, docs/SPEC.md §4.7): the compiler must not decide where to fuse a
+# multiply and an add, because it could decide differently in two instantiations of one kernel (for
+# example for batch 1 and batch 4). Kernels write fmaf() where they want a fused operation.
+# The other flags are nvcc's defaults, pinned: IEEE division and square root, denormals kept.
+target_compile_options(nanoinfer PRIVATE
+  $<$<COMPILE_LANGUAGE:CUDA>:-fmad=false -ftz=false -prec-div=true -prec-sqrt=true>)
 
 add_executable(nanoinfer_cli tools/nanoinfer_main.cpp)
 set_target_properties(nanoinfer_cli PROPERTIES OUTPUT_NAME nanoinfer)
@@ -63,8 +77,26 @@ if(BUILD_TESTING)
   target_include_directories(nanoinfer_gpu_tests PRIVATE tests)
   target_link_libraries(nanoinfer_gpu_tests PRIVATE nanoinfer GTest::gtest_main)
   target_compile_definitions(nanoinfer_gpu_tests PRIVATE
-    EDGEEXIT_DEFAULT_GOLDEN_DIR="${PROJECT_SOURCE_DIR}/data/golden/deepseek-ai--DeepSeek-R1-Distill-Qwen-1.5B")
+    EDGEEXIT_DEFAULT_GOLDEN_DIR="${EDGEEXIT_DEFAULT_GOLDEN_DIR}")
   gtest_discover_tests(nanoinfer_gpu_tests PROPERTIES LABELS gpu)
+
+  # T1 (docs/SPEC.md §9): every kernel against the golden set in git-ignored data/ (skipped when
+  # absent), plus bitwise batch-invariance and edge cases on synthetic inputs.
+  add_executable(nanoinfer_kernel_tests
+    tests/kernels/attention_test.cpp
+    tests/kernels/embedding_test.cpp
+    tests/kernels/gemv_test.cpp
+    tests/kernels/mlp_test.cpp
+    tests/kernels/rmsnorm_test.cpp
+    tests/kernels/rope_test.cpp
+    tests/kernels/softmax_entropy_test.cpp
+  )
+  target_include_directories(nanoinfer_kernel_tests PRIVATE tests)
+  target_link_libraries(nanoinfer_kernel_tests PRIVATE
+    nanoinfer nanoinfer_testing GTest::gtest_main)
+  target_compile_definitions(nanoinfer_kernel_tests PRIVATE
+    EDGEEXIT_DEFAULT_GOLDEN_DIR="${EDGEEXIT_DEFAULT_GOLDEN_DIR}")
+  gtest_discover_tests(nanoinfer_kernel_tests PROPERTIES LABELS gpu)
 
   add_test(NAME nanoinfer_cli.version COMMAND nanoinfer_cli --version)
   set_tests_properties(nanoinfer_cli.version PROPERTIES
