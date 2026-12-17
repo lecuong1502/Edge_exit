@@ -1,6 +1,6 @@
 # EdgeExit System Specification
 
-Version 0.1 (2026-12-10). Status: **accepted design; build scaffold (#2), loader (#6), and BF16 kernels (#7) implemented; no model graph yet.**
+Version 0.1 (2026-12-10). Status: **accepted design; build scaffold (#2), loader (#6), BF16 kernels (#7), and Qwen2 graph with greedy decoding (#8) implemented.**
 
 This document specifies what we build to answer the research questions in [`RESEARCH_PLAN.md`](RESEARCH_PLAN.md). Architectural decisions and their reasons are in [`adr/`](adr/), and terms are defined in [`../CONTEXT.md`](../CONTEXT.md). When this spec and the research plan disagree, the ADRs win, then this spec, then the plan.
 
@@ -174,6 +174,10 @@ Public headers are in `nanoinfer/include/nanoinfer/kernels/`. `kernel.h` states 
 - **Compiler flags.** CUDA code compiles with `-fmad=false`, and kernels call `fmaf()` where they want a fused multiply-add. Otherwise the compiler could fuse differently in the instantiations for different row counts.
 - **Bad input is loud.** A token ID outside the vocabulary, or a position at or beyond the length bound, gives a row of NaN.
 
+### 4.8 Qwen2 graph
+
+`nanoinfer/model/qwen2.h` runs one sequence at BF16. `forward()` takes 1 to 16 consecutive tokens, so prefill and decode are the same call. The KV cache and every buffer are allocated once, for a given maximum length, and a length that does not fit in device memory is refused with the sizes. The LM head runs separately, on the rows the caller asks for.
+
 ---
 
 ## 5. Command-line interfaces
@@ -182,14 +186,20 @@ All CLIs take a config file plus overrides, and write outputs together with a ma
 
 | Command | Input | Output |
 |---|---|---|
-| `nanoinfer generate --spec <runspec> --precision <code> --batch <B> --out <dir>` | run spec, checkpoint | `traces.jsonl` + manifest |
+| `nanoinfer generate --spec <runspec> --precision <code> --batch <B> --out <dir>` | run spec, checkpoint | `traces.jsonl` + manifest (planned, #14; today's version is below) |
 | `nanoinfer signals --traces <dir> --extractors <list> --out <dir>` | traces, probe weights | `signals/<extractor>@<version>.jsonl` (+ `hidden/` for dev/train) |
 | `nanoinfer answers --traces <dir> --requests <file> --out <dir>` | traces, (query, position, suffix) requests | `answers.jsonl` (cached by key) |
 | `nanoinfer run --spec <runspec> --method <name> --config <cfg> --out <dir>` | run spec, method config | per-query outputs + `measurements.jsonl` |
 | `edgeexit-replay --signals <dir> --rules <sweep.yaml> --out <file>` | signals | exit decisions JSONL |
 | `python -m edgeexit.runspec build --model <name> --benchmark <name> \| --all [--replace]`; `python -m edgeexit.runspec check <dir>...` | `configs/` (named model and benchmark, not a single file) | `data/runspecs/<model>/<benchmark>/` + manifest; T6 result |
 | `python -m edgeexit.oracle [--model <id>] [--revision <rev>] [--out <dir>] [--replace]` | HF checkpoint | `data/golden/<org>--<name>/` (§6.8) |
+| `python -m edgeexit.oracle.greedy --spec <runspec> --outputs <file> --out <file>` | run spec, `outputs.jsonl` | JSON report; fails on an unexplained mismatch (§6.9) |
 | `python -m edgeexit.quant`, `.probes`, `.fidelity`, `.eval`, `.analysis` | — | offline-tier entry points |
+
+**`nanoinfer generate` today** (#8): `nanoinfer generate --spec <dir> --model <dir> --out <dir> [--greedy] [--max-new-tokens <n>] [--max-queries <n>]`. It decodes greedily at batch 1 and BF16, and writes `outputs.jsonl`, one record per query: `query_id`, `output_ids` (ending with the EOS token if there was one), and `finish_reason`. This file is not a trace: it has no manifest. The command refuses:
+- a run spec whose main sampling temperature is not 0, unless `--greedy` is given;
+- a Hugging Face cache snapshot whose revision is not the run spec's. For any other model directory it warns that it cannot check;
+- an output directory that already holds `outputs.jsonl`.
 
 ---
 
@@ -325,6 +335,16 @@ A reader rejects a bad magic, version, dtype, role, or ndim, and a file whose si
 Parameters are stored once under `params/<param_name>.bin` and shared between cases. Scalar attributes such as `eps` and `theta` live only in the index, and a C++ test reads them with `nanoinfer/io/json.h`. For golden sets, `index.json` plays the role of the manifest.
 
 Changing the tensor file layout means bumping its format version and regenerating the fixture under `nanoinfer/testing/tests/data/`. `tests/oracle/test_cpp_fixture.py` fails until both sides agree.
+
+### 6.9 Greedy check against HF
+
+`edgeexit.oracle.greedy` checks `outputs.jsonl` against HF greedy decoding. HF runs once over each prompt plus NanoInfer's output, in FP32 on the CPU, and its most likely token at each position is compared with NanoInfer's. If no position differs, HF greedy decoding gives the same output.
+
+NanoInfer computes at BF16, so near-ties can flip. A mismatch is explained if `margin ≤ tolerance`:
+- `margin` is HF's FP32 logit of its own token minus that of NanoInfer's token;
+- `tolerance` is 2 × the largest gap, over the vocabulary, between HF's BF16 and FP32 logits at that position (either logit can move by that much). It has no safety factor.
+
+The report lists every mismatch with both numbers. The command fails if any is unexplained.
 
 ---
 
