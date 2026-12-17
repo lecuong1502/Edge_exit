@@ -21,11 +21,12 @@ struct GenerateOptions {
   std::optional<std::int64_t> max_queries = std::nullopt;     // Default: all. Takes the first ones.
 };
 
-// Writes <out_dir>/outputs.jsonl, one line per query as it finishes:
+// Writes <out_dir>/outputs.jsonl, one line per query:
 //   {"query_id": 0, "output_ids": [...], "finish_reason": "eos" | "max_tokens"}
-// Progress goes to `log`. Throws without writing anything if the run spec is invalid, asks for
-// sampling (unless `greedy`), or is for another model; if outputs.jsonl exists; or if the model
-// does not fit the device.
+// Until the last query is done the file is named outputs.jsonl.partial, so an interrupted run never
+// looks complete; the next run overwrites it. Progress goes to `log`. Throws without writing
+// anything if the run spec is invalid, asks for sampling (unless `greedy`), or is for another
+// model; if outputs.jsonl exists; or if the model does not fit the device.
 void generate(const GenerateOptions& options, std::ostream& log);
 
 }  // namespace nanoinfer::runtime

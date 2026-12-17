@@ -1,6 +1,6 @@
 #pragma once
 
-// An owning, uninitialized array in device memory.
+// Device memory, and error checks for calls into the CUDA runtime.
 
 #include <cuda_runtime.h>
 
@@ -9,15 +9,22 @@
 #include <string>
 #include <utility>
 
-namespace nanoinfer::runtime {
+namespace nanoinfer {
 
-// Throws std::runtime_error naming `what` if a CUDA call failed.
+// Throws std::runtime_error naming `what` if a CUDA call failed. Also clears CUDA's record of the
+// failure, which the next kernel launch would otherwise report as its own.
 inline void check_cuda(cudaError_t err, const std::string& what) {
   if (err != cudaSuccess) {
+    cudaGetLastError();
     throw std::runtime_error(what + " failed: " + cudaGetErrorString(err));
   }
 }
 
+// Throws std::runtime_error, naming `what` and the sizes, if the current device has less than
+// `bytes` free.
+void require_free_memory(std::size_t bytes, const std::string& what);
+
+// An owning, uninitialized array in device memory.
 template <typename T>
 class DeviceArray {
  public:
@@ -50,4 +57,4 @@ class DeviceArray {
   std::size_t n_ = 0;
 };
 
-}  // namespace nanoinfer::runtime
+}  // namespace nanoinfer

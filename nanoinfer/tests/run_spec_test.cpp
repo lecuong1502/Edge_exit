@@ -34,12 +34,9 @@ TEST(RunSpec, ReadsWhatTheEngineNeeds) {
   const RunSpec s = read_run_spec(write_run_spec("rs_ok"));
   EXPECT_EQ(s.model_id, "test/tiny");
   EXPECT_EQ(s.model_revision, "abc123");
-  EXPECT_EQ(s.benchmark, "bench");
   EXPECT_EQ(s.vocab_size, 100);
   EXPECT_EQ(s.eos_ids, (std::vector<std::int32_t>{7, 9}));
   EXPECT_EQ(s.main_sampling.temperature, 0.6);
-  EXPECT_EQ(s.main_sampling.top_p, 0.95);
-  EXPECT_EQ(s.main_sampling.top_k, 20);
   EXPECT_EQ(s.main_sampling.max_new_tokens, 64);
   ASSERT_EQ(s.queries.size(), 2u);
   EXPECT_EQ(s.queries[0].query_id, 0u);

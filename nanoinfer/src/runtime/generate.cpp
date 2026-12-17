@@ -64,14 +64,17 @@ void generate(const GenerateOptions& options, std::ostream& log) {
 
   std::size_t longest = 0;
   for (const io::Query& q : spec.queries) longest = std::max(longest, q.prompt_ids.size());
-  const std::int64_t capacity = static_cast<std::int64_t>(longest) + max_new;
-  if (capacity > std::numeric_limits<int>::max()) {
+  constexpr std::int64_t kMaxCapacity = std::numeric_limits<int>::max();
+  const auto prompt = static_cast<std::int64_t>(longest);
+  if (prompt > kMaxCapacity || max_new > kMaxCapacity - prompt) {
     throw std::runtime_error("the token limit is too large");
   }
-  model::Qwen2 model(model::load_qwen2(options.model_dir), static_cast<int>(capacity));
+  // Refuses a length that the model or the device memory cannot take.
+  model::Qwen2 model(model::load_qwen2(options.model_dir), static_cast<int>(prompt + max_new));
 
   fs::create_directories(options.out_dir);
-  std::ofstream out(out_path);
+  const fs::path partial_path = options.out_dir / "outputs.jsonl.partial";
+  std::ofstream out(partial_path);
   for (std::size_t i = 0; i < spec.queries.size(); ++i) {
     const io::Query& q = spec.queries[i];
     const Generation g = greedy_decode(model, q.prompt_ids, spec.eos_ids, max_new);
@@ -79,10 +82,12 @@ void generate(const GenerateOptions& options, std::ostream& log) {
     w.begin_object().key("query_id").value(q.query_id).key("output_ids").array(g.output_ids);
     w.key("finish_reason").value(finish_reason_name(g.finish_reason)).end_object();
     out << w.finish() << "\n" << std::flush;
-    if (!out) throw std::runtime_error("cannot write " + out_path.string());
+    if (!out) throw std::runtime_error("cannot write " + partial_path.string());
     log << "[" << i + 1 << "/" << spec.queries.size() << "] query " << q.query_id << ": "
         << g.output_ids.size() << " tokens, " << finish_reason_name(g.finish_reason) << std::endl;
   }
+  out.close();
+  fs::rename(partial_path, out_path);
 }
 
 }  // namespace nanoinfer::runtime

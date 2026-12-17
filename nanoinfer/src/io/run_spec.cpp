@@ -45,7 +45,8 @@ void check_manifest(const JsonValue& manifest, const fs::path& dir) {
 std::int32_t token_id(const JsonValue& v, std::int64_t vocab_size) {
   const std::int64_t id = v.as_int64();
   if (id < 0 || id >= vocab_size) {
-    throw std::runtime_error(v.path() + ": token " + std::to_string(id) + " is outside the vocabulary");
+    throw std::runtime_error(v.path() + ": token " + std::to_string(id) +
+                             " is outside the vocabulary");
   }
   return static_cast<std::int32_t>(id);
 }
@@ -59,8 +60,6 @@ std::vector<std::int32_t> token_ids(const JsonValue& array, std::int64_t vocab_s
 
 Sampling sampling(const JsonValue& v) {
   return {.temperature = v.at("temperature").as_double(),
-          .top_p = v.at("top_p").as_double(),
-          .top_k = v.at("top_k").as_int64(),
           .max_new_tokens = v.at("max_new_tokens").as_int64()};
 }
 
@@ -111,7 +110,6 @@ RunSpec read_run_spec(const fs::path& dir) {
         out.model_revision != manifest.at("model_revision").as_string()) {
       fail(reading, "the model ID or revision differs from the manifest's");
     }
-    out.benchmark = spec.at("benchmark").at("name").as_string();
     out.vocab_size = spec.at("vocab_size").as_int64();
     out.eos_ids = token_ids(spec.at("eos_ids"), out.vocab_size);
     out.main_sampling = sampling(spec.at("sampling").at("main"));

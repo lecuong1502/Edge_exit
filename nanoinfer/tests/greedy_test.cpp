@@ -17,6 +17,7 @@ using nanoinfer::model::Qwen2;
 using nanoinfer::runtime::FinishReason;
 using nanoinfer::runtime::Generation;
 using nanoinfer::runtime::greedy_decode;
+using nanoinfer::test_support::write_runnable_qwen2;
 
 class Greedy : public ::testing::Test {
  protected:
@@ -35,7 +36,7 @@ class Greedy : public ::testing::Test {
     return static_cast<std::int32_t>(std::max_element(z.begin(), z.end()) - z.begin());
   }
 
-  Qwen2 model_{load_qwen2(nanoinfer::test_support::write_runnable_qwen2("greedy")), kCapacity};
+  Qwen2 model_{load_qwen2(write_runnable_qwen2("greedy")), kCapacity};
   // Longer than one prefill call takes, and not a multiple of it.
   const std::vector<std::int32_t> prompt_ = [] {
     std::vector<std::int32_t> p;
@@ -53,6 +54,17 @@ TEST_F(Greedy, EachTokenIsTheMostLikelyOneGivenAllBeforeIt) {
     ASSERT_EQ(id, next_token(model_, ids)) << "after " << ids.size() << " tokens";
     ids.push_back(id);
   }
+}
+
+// A tied model must run like one whose LM head is a copy of its embeddings.
+TEST_F(Greedy, ATiedModelUsesItsEmbeddingsAsTheLmHead) {
+  using nanoinfer::test_support::LmHead;
+  Qwen2 tied(load_qwen2(write_runnable_qwen2("greedy_tied", LmHead::kTied)), kCapacity);
+  Qwen2 copied(load_qwen2(write_runnable_qwen2("greedy_copied", LmHead::kCopyOfEmbeddings)),
+               kCapacity);
+  const auto want = greedy_decode(copied, prompt_, {}, 12).output_ids;
+  EXPECT_EQ(greedy_decode(tied, prompt_, {}, 12).output_ids, want);
+  EXPECT_NE(greedy_decode(model_, prompt_, {}, 12).output_ids, want);
 }
 
 TEST_F(Greedy, StopsAtAnEosTokenAndKeepsIt) {

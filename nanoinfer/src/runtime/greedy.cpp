@@ -4,8 +4,8 @@
 #include <stdexcept>
 #include <string>
 
+#include "nanoinfer/device_array.h"
 #include "nanoinfer/kernels/argmax.h"
-#include "nanoinfer/runtime/device_array.h"
 
 namespace nanoinfer::runtime {
 

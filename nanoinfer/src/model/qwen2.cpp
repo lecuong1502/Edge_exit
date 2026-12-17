@@ -20,7 +20,6 @@ namespace {
 
 using kernels::Bf16;
 using kernels::kMaxRows;
-using runtime::check_cuda;
 
 constexpr cudaStream_t kStream = nullptr;
 
@@ -68,13 +67,7 @@ void require(bool ok, const std::string& what) {
   if (!ok) throw std::invalid_argument("Qwen2: " + what);
 }
 
-std::string mib(std::size_t bytes) { return std::to_string(bytes >> 20) + " MiB"; }
-
 }  // namespace
-
-std::size_t Qwen2::workspace_bytes(const ModelConfig& config, int capacity) {
-  return Sizes(config, capacity).bytes();
-}
 
 Qwen2::Qwen2(Qwen2Weights weights, int capacity)
     : weights_(std::move(weights)), capacity_(capacity) {
@@ -83,23 +76,16 @@ Qwen2::Qwen2(Qwen2Weights weights, int capacity)
           "a capacity of " + std::to_string(capacity) + " tokens is outside [1, " +
               std::to_string(c.max_position_embeddings) + "]");
   const Sizes n(c, capacity);
-  std::size_t free_bytes = 0, total_bytes = 0;
-  check_cuda(cudaMemGetInfo(&free_bytes, &total_bytes), "cudaMemGetInfo");
-  if (n.bytes() > free_bytes) {
-    throw std::runtime_error("a context of " + std::to_string(capacity) + " tokens needs " +
-                             mib(n.bytes()) + " (KV cache " + mib(n.kv * sizeof(Bf16)) +
-                             ") on top of the weights, but only " + mib(free_bytes) + " of " +
-                             mib(total_bytes) + " is free; lower the maximum length");
-  }
-  kv_ = runtime::DeviceArray<Bf16>(n.kv);
-  inv_freq_ = runtime::DeviceArray<float>(n.inv_freq);
-  for (auto* a : {&ids_, &positions_, &slots_}) *a = runtime::DeviceArray<std::int32_t>(kMaxRows);
-  for (auto* a : {&hidden_, &normed_, &out_}) *a = runtime::DeviceArray<Bf16>(n.hidden);
-  for (auto* a : {&q_, &attn_}) *a = runtime::DeviceArray<Bf16>(n.q);
-  for (auto* a : {&k_, &v_}) *a = runtime::DeviceArray<Bf16>(n.kv_row);
-  mlp_scratch_ = runtime::DeviceArray<Bf16>(n.mlp_scratch);
-  attention_scratch_ = runtime::DeviceArray<float>(n.attention_scratch);
-  logits_ = runtime::DeviceArray<float>(n.logits);
+  require_free_memory(n.bytes(), "a context of " + std::to_string(capacity) + " tokens");
+  kv_ = DeviceArray<Bf16>(n.kv);
+  inv_freq_ = DeviceArray<float>(n.inv_freq);
+  for (auto* a : {&ids_, &positions_, &slots_}) *a = DeviceArray<std::int32_t>(kMaxRows);
+  for (auto* a : {&hidden_, &normed_, &out_}) *a = DeviceArray<Bf16>(n.hidden);
+  for (auto* a : {&q_, &attn_}) *a = DeviceArray<Bf16>(n.q);
+  for (auto* a : {&k_, &v_}) *a = DeviceArray<Bf16>(n.kv_row);
+  mlp_scratch_ = DeviceArray<Bf16>(n.mlp_scratch);
+  attention_scratch_ = DeviceArray<float>(n.attention_scratch);
+  logits_ = DeviceArray<float>(n.logits);
 
   check_cuda(cudaMemset(slots_.get(), 0, slots_.bytes()), "cudaMemset");
   kernels::rope_inv_freq(c.rope_theta, static_cast<int>(c.head_dim), inv_freq_.get(), kStream);

@@ -67,13 +67,19 @@ inline std::filesystem::path write_tiny_qwen2(
   return dir;
 }
 
-// A tiny model the kernels can run (head_dim 32, vocabulary 100), with seeded random weights.
-inline std::filesystem::path write_runnable_qwen2(const std::string& name) {
+enum class LmHead { kOwn, kTied, kCopyOfEmbeddings };
+
+// A tiny model the kernels can run (head_dim 32, vocabulary 100), with seeded random weights. The
+// LM head comes last, so the other weights do not depend on `lm_head`.
+inline std::filesystem::path write_runnable_qwen2(const std::string& name,
+                                                  LmHead lm_head = LmHead::kOwn) {
   const auto dir = fresh_dir(name);
-  write_file(dir / "config.json", R"({"model_type": "qwen2", "hidden_size": 64,
+  write_file(dir / "config.json", std::string(R"({"model_type": "qwen2", "hidden_size": 64,
     "intermediate_size": 128, "num_hidden_layers": 2, "num_attention_heads": 2,
     "num_key_value_heads": 1, "vocab_size": 100, "max_position_embeddings": 512,
-    "rms_norm_eps": 1e-06, "rope_theta": 10000.0, "tie_word_embeddings": false})");
+    "rms_norm_eps": 1e-06, "rope_theta": 10000.0, "tie_word_embeddings": )") +
+                                      std::string(lm_head == LmHead::kTied ? "true" : "false") +
+                                      "}");
   std::mt19937 gen(50);
   std::normal_distribution<float> dist(0.0f, 0.5f);
   std::vector<FakeTensor> tensors;
@@ -84,6 +90,9 @@ inline std::filesystem::path write_runnable_qwen2(const std::string& name) {
     for (std::size_t i = 0; i < n; ++i) {
       const kernels::Bf16 v = kernels::to_bf16(dist(gen));
       std::memcpy(&data[2 * i], &v, 2);
+    }
+    if (spec.name == "lm_head.weight" && lm_head == LmHead::kCopyOfEmbeddings) {
+      data = tensors.front().data;  // The embeddings come first.
     }
     tensors.push_back({spec.name, "BF16", spec.shape, std::move(data)});
   }

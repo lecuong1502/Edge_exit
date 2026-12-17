@@ -21,8 +21,6 @@ class RunSpecError : public std::runtime_error {
 
 struct Sampling {
   double temperature = 0.0;  // 0 means greedy.
-  double top_p = 1.0;
-  std::int64_t top_k = 0;  // 0 means off.
   std::int64_t max_new_tokens = 0;
 };
 
@@ -34,7 +32,6 @@ struct Query {
 struct RunSpec {
   std::string model_id;
   std::string model_revision;
-  std::string benchmark;
   std::int64_t vocab_size = 0;  // The tokenizer's; a model's embedding table can be larger.
   std::vector<std::int32_t> eos_ids;
   Sampling main_sampling;

@@ -5,6 +5,7 @@
 
 #include <filesystem>
 #include <fstream>
+#include <limits>
 #include <sstream>
 #include <stdexcept>
 #include <string>
@@ -97,6 +98,25 @@ TEST_F(Generate, RefusesToOverwriteOutputs) {
   o.max_new_tokens = 2;
   generate(o, log_);
   EXPECT_NE(error_of(o).find("exists"), std::string::npos) << error_of(o);
+}
+
+TEST_F(Generate, AnInterruptedRunDoesNotBlockTheNext) {
+  GenerateOptions o = options();
+  o.max_new_tokens = 2;
+  write_file(o.out_dir / "outputs.jsonl.partial", "left over from an interrupted run\n");
+  generate(o, log_);
+  EXPECT_EQ(lines(o.out_dir / "outputs.jsonl").size(), 2u);
+  EXPECT_FALSE(fs::exists(o.out_dir / "outputs.jsonl.partial"));
+}
+
+TEST_F(Generate, RefusesATokenLimitThatCannotFitBeforeWritingAnything) {
+  for (const std::int64_t limit :
+       {std::int64_t{0}, std::int64_t{513}, std::numeric_limits<std::int64_t>::max()}) {
+    GenerateOptions o = options();  // The model takes at most 512 positions.
+    o.max_new_tokens = limit;
+    EXPECT_NE(error_of(o), "") << limit;
+    EXPECT_FALSE(fs::exists(o.out_dir)) << limit;
+  }
 }
 
 TEST_F(Generate, RefusesAModelThatIsNotTheRunSpecs) {
