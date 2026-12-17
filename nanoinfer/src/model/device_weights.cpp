@@ -6,21 +6,14 @@
 #include <stdexcept>
 #include <utility>
 
+#include "nanoinfer/device_array.h"
 #include "nanoinfer/model/qwen2_weights.h"
 
 namespace nanoinfer::model {
 
 namespace {
 
-void check_cuda(cudaError_t err, const std::string& what) {
-  if (err != cudaSuccess) {
-    throw std::runtime_error(what + " failed: " + cudaGetErrorString(err));
-  }
-}
-
 constexpr std::size_t align_up(std::size_t n, std::size_t a) { return (n + a - 1) / a * a; }
-
-std::string mib(std::size_t bytes) { return std::to_string(bytes >> 20) + " MiB"; }
 
 }  // namespace
 
@@ -47,15 +40,9 @@ DeviceWeights DeviceWeights::upload(const io::WeightSet& weights,
 
   DeviceWeights out;
   if (total == 0) return out;
-  std::size_t free_bytes = 0;
-  std::size_t total_bytes = 0;
-  check_cuda(cudaMemGetInfo(&free_bytes, &total_bytes), "cudaMemGetInfo");
-  if (total > free_bytes) {
-    throw std::runtime_error("the weights need " + mib(total) + " of device memory, but only " +
-                             mib(free_bytes) + " of " + mib(total_bytes) + " is free");
-  }
+  require_free_memory(total, "loading the weights");
   void* base = nullptr;
-  check_cuda(cudaMalloc(&base, total), "cudaMalloc(" + mib(total) + ")");
+  check_cuda(cudaMalloc(&base, total), "cudaMalloc(" + std::to_string(total) + " bytes)");
   out.base_ = static_cast<std::byte*>(base);
   out.bytes_ = total;
   check_cuda(cudaMemset(base, 0, total), "cudaMemset");  // Zero padding, for reproducible bytes.

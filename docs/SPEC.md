@@ -1,6 +1,6 @@
 # EdgeExit System Specification
 
-Version 0.1 (2026-12-10). Status: **accepted design; build scaffold (#2), loader (#6), and BF16 kernels (#7) implemented; no model graph yet.**
+Version 0.1 (2026-12-10). Status: **accepted design; build scaffold (#2), loader (#6), BF16 kernels (#7), and Qwen2 graph with greedy decoding (#8) implemented.**
 
 This document specifies what we build to answer the research questions in [`RESEARCH_PLAN.md`](RESEARCH_PLAN.md). Architectural decisions and their reasons are in [`adr/`](adr/), and terms are defined in [`../CONTEXT.md`](../CONTEXT.md). When this spec and the research plan disagree, the ADRs win, then this spec, then the plan.
 
@@ -142,7 +142,7 @@ Rough estimates from `config.json` shapes, to be replaced by measured values:
 
 ### 4.6 Loading a model
 
-`nanoinfer_core` (`nanoinfer/src/io/`, `nanoinfer/src/model/`) has no CUDA dependency, so CI builds and tests it. Only the upload to the device lives in the CUDA library.
+`nanoinfer_core` (`nanoinfer/src/io/`, and the config and tensor layout in `nanoinfer/src/model/`) has no CUDA dependency, so CI builds and tests it. The upload to the device and the model graphs live in the CUDA library.
 
 - **Config.** `config.json` gives every shape: hidden size, intermediate size, layers, heads, KV heads, `head_dim` (or hidden size / heads), vocabulary, maximum positions, `rms_norm_eps`, `rope_theta`, and tied embeddings. Shape fields are required, even those `Qwen2Config` could default, so a truncated config cannot load as a different model; other fields take `Qwen2Config` defaults. Only `model_type: qwen2` is accepted until the Qwen3 and Llama graphs exist (N3). Features the engine does not implement are refused, not ignored: `rope_scaling`, `use_sliding_window`, `use_mrope`, and any `hidden_act` other than `silu`.
 - **Weight files.** Safetensors files are mapped with `mmap`. If the model directory holds `model.safetensors`, that is the only file read; otherwise `model.safetensors.index.json` names the shard of every tensor, and each shard must hold exactly the tensors it is assigned (the order transformers uses). The reader is strict: tensors must tile the data section with no gap, overlap, or trailing bytes, and an unknown key or dtype, or a duplicate JSON key, is an error.
@@ -162,6 +162,9 @@ Public headers are in `nanoinfer/include/nanoinfer/kernels/`. `kernel.h` states 
 | `gemv` | linear layers (BF16 output) and the LM head (FP32 logits) | input size |
 | `mlp` | SiLU-gated MLP, from three `gemv` calls | input sizes |
 | `attention` | causal GQA over the KV cache, for prefill and decode | the row's position, head dimension |
+| `kv_store` | writes keys or values into the KV cache | — (exact copy) |
+| `residual_add` | residual connection | — (no reductions) |
+| `argmax` | greedy token; a tie goes to the lowest ID | — (exact comparisons) |
 | `softmax_entropy` | log-sum-exp and entropy in one pass over the logits | vocabulary size |
 
 - **Rows.** A row is one (sequence, position) pair. `gemv`, `mlp`, and `attention` take up to 16 rows per call (`kMaxRows`); the others take any number. Decode passes one row per sequence of the static batch, prefill passes consecutive positions of one prompt. A row's result never depends on the other rows.
@@ -169,7 +172,11 @@ Public headers are in `nanoinfer/include/nanoinfer/kernels/`. `kernel.h` states 
 - **KV cache layout.** `[slots, capacity, kv_heads, head_dim]`, keys already rotated. `attention` takes an upper bound on the sequence length, which sets only the grid size, so captured graphs can use length buckets. Positions are read on the device.
 - **Reduction constants.** The softmax chunks (64 tokens in `attention`, 1024 logits in `softmax_entropy`), the load groups, and the thread counts of reductions are compile-time constants. Changing one changes every trace.
 - **Compiler flags.** CUDA code compiles with `-fmad=false`, and kernels call `fmaf()` where they want a fused multiply-add. Otherwise the compiler could fuse differently in the instantiations for different row counts.
-- **Bad input is loud.** A token ID outside the vocabulary, or a position at or beyond the length bound, gives a row of NaN.
+- **Bad input is loud.** A token ID outside the vocabulary, or a position at or beyond the length bound, gives a row of NaN. `argmax` gives -1 for a row with a NaN logit. `kv_store` drops a row whose position is outside the cache, and `attention` then gives NaN for it.
+
+### 4.8 Qwen2 graph
+
+`nanoinfer/model/qwen2.h` runs one sequence at BF16. `forward()` takes 1 to 16 consecutive tokens, so prefill and decode are the same call. The KV cache and every buffer are allocated once, for a given maximum length, and a length that does not fit in device memory is refused with the sizes. The LM head runs separately, on the rows the caller asks for. The KV cache moves to `runtime/` when side branches need it (#9).
 
 ---
 
@@ -179,14 +186,20 @@ All CLIs take a config file plus overrides, and write outputs together with a ma
 
 | Command | Input | Output |
 |---|---|---|
-| `nanoinfer generate --spec <runspec> --precision <code> --batch <B> --out <dir>` | run spec, checkpoint | `traces.jsonl` + manifest |
+| `nanoinfer generate --spec <runspec> --precision <code> --batch <B> --out <dir>` | run spec, checkpoint | `traces.jsonl` + manifest (planned, #14; today's version is below) |
 | `nanoinfer signals --traces <dir> --extractors <list> --out <dir>` | traces, probe weights | `signals/<extractor>@<version>.jsonl` (+ `hidden/` for dev/train) |
 | `nanoinfer answers --traces <dir> --requests <file> --out <dir>` | traces, (query, position, suffix) requests | `answers.jsonl` (cached by key) |
 | `nanoinfer run --spec <runspec> --method <name> --config <cfg> --out <dir>` | run spec, method config | per-query outputs + `measurements.jsonl` |
 | `edgeexit-replay --signals <dir> --rules <sweep.yaml> --out <file>` | signals | exit decisions JSONL |
 | `python -m edgeexit.runspec build --model <name> --benchmark <name> \| --all [--replace]`; `python -m edgeexit.runspec check <dir>...` | `configs/` (named model and benchmark, not a single file) | `data/runspecs/<model>/<benchmark>/` + manifest; T6 result |
 | `python -m edgeexit.oracle [--model <id>] [--revision <rev>] [--out <dir>] [--replace]` | HF checkpoint | `data/golden/<org>--<name>/` (§6.8) |
+| `python -m edgeexit.oracle.greedy --spec <runspec> --outputs <file> --out <file> [--threads <n>] [--bf16-device cpu\|cuda]` | run spec, `outputs.jsonl` | JSON report; fails on an unexplained mismatch (§6.9) |
 | `python -m edgeexit.quant`, `.probes`, `.fidelity`, `.eval`, `.analysis` | — | offline-tier entry points |
+
+**`nanoinfer generate` today** (#8): `nanoinfer generate --spec <dir> --model <dir> --out <dir> [--greedy] [--max-new-tokens <n>] [--max-queries <n>]`. It decodes greedily at batch 1 and BF16, and writes `outputs.jsonl`, one record per query: `query_id`, `output_ids` (ending with the EOS token if there was one), and `finish_reason`. This file is not a trace: it has no manifest. The command refuses:
+- a run spec whose main sampling temperature is not 0, unless `--greedy` is given;
+- a Hugging Face cache snapshot whose revision is not the run spec's. For any other model directory it warns that it cannot check;
+- an output directory that already holds `outputs.jsonl`. While it runs, the file is named `outputs.jsonl.partial`, so an interrupted run never looks complete.
 
 ---
 
@@ -277,7 +290,7 @@ uv run --group ml python -m edgeexit.oracle --model deepseek-ai/DeepSeek-R1-Dist
 **Inputs and cases.**
 - Op-case inputs are seeded draws rounded to BF16, so a kernel sees exactly what the reference saw. The logits fed to `softmax_entropy` are FP32.
 - Op cases use the layer-0 weights of the real checkpoint.
-- The op cases are `embedding`, `rmsnorm`, `rope` (positions from 0), `rope_long` (positions up to 32767), `attention_prefill`, `attention_decode` (causal GQA), `q_proj` (a linear layer with a bias), `mlp` (SwiGLU), `lm_head` (full vocabulary), and `softmax_entropy` (log-sum-exp, and entropy in nats).
+- The op cases are `embedding`, `rmsnorm`, `rope` (positions from 0), `rope_long` (positions up to 32767), `attention_prefill`, `attention_decode` (causal GQA), `residual_add`, `q_proj` (a linear layer with a bias), `mlp` (SwiGLU), `lm_head` (full vocabulary), and `softmax_entropy` (log-sum-exp, and entropy in nats).
 - Activations use the layout `[tokens, heads, head_dim]` or `[tokens, hidden]`, with batch 1.
 - There is one model case per fixed prompt, `model/<prompt>`. It stores the prompt `ids`, all-position `logits`, and `hidden`, the last layer after the final norm.
 
@@ -322,6 +335,19 @@ A reader rejects a bad magic, version, dtype, role, or ndim, and a file whose si
 Parameters are stored once under `params/<param_name>.bin` and shared between cases. Scalar attributes such as `eps` and `theta` live only in the index, and a C++ test reads them with `nanoinfer/io/json.h`. For golden sets, `index.json` plays the role of the manifest.
 
 Changing the tensor file layout means bumping its format version and regenerating the fixture under `nanoinfer/testing/tests/data/`. `tests/oracle/test_cpp_fixture.py` fails until both sides agree.
+
+### 6.9 Greedy check against HF
+
+`edgeexit.oracle.greedy` checks `outputs.jsonl` against HF greedy decoding. HF runs once over each prompt plus NanoInfer's output, in FP32 on the CPU, and its most likely token at each position is compared with NanoInfer's. The check also refuses outputs that do not stop where greedy decoding would: at the first EOS token, or at one token limit shared by the whole file. So if no position differs, HF greedy decoding gives the same output.
+
+NanoInfer computes at BF16, so near-ties can flip. A mismatch is explained if `margin ≤ tolerance`:
+- `margin` is HF's FP32 logit of its own token minus that of NanoInfer's token;
+- `tolerance` is 2 × the mean gap, over the vocabulary, between HF's BF16 and FP32 logits at that position (either logit can move by that much). The largest gap would be too loose: at most positions it would also accept HF's second choice.
+
+The command fails if any mismatch is unexplained. The report lists every mismatch with both numbers. It also gives:
+- `largest_margin`, over all mismatches;
+- `runner_up_explained`, the number of positions where HF's second choice would have been accepted. It says how easily a wrong engine could pass;
+- how the check was run: commit, devices, thread count, and library versions. HF's BF16 path runs on the GPU if there is one (`--bf16-device`), because it is slow on a CPU; it affects only the tolerance.
 
 ---
 

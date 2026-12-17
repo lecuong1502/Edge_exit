@@ -1,0 +1,137 @@
+// `nanoinfer generate` end to end on a tiny random model (label "gpu").
+#include "nanoinfer/runtime/generate.h"
+
+#include <gtest/gtest.h>
+
+#include <filesystem>
+#include <fstream>
+#include <limits>
+#include <sstream>
+#include <stdexcept>
+#include <string>
+#include <vector>
+
+#include "nanoinfer/io/json.h"
+#include "nanoinfer/runtime/greedy.h"
+#include "support/fake_qwen2.h"
+#include "support/fake_run_spec.h"
+
+namespace {
+
+namespace fs = std::filesystem;
+using namespace nanoinfer::test_support;
+using nanoinfer::io::JsonDocument;
+using nanoinfer::runtime::generate;
+using nanoinfer::runtime::GenerateOptions;
+
+class Generate : public ::testing::Test {
+ protected:
+  GenerateOptions options(const FakeRunSpec& spec = {}) {
+    return {.spec_dir = write_run_spec("gen_spec", spec),
+            .model_dir = write_runnable_qwen2("gen_model"),
+            .out_dir = fresh_dir("gen_out") / "run",
+            .greedy = true};
+  }
+  static std::vector<std::string> lines(const fs::path& path) {
+    std::ifstream in(path);
+    std::vector<std::string> out;
+    for (std::string line; std::getline(in, line);) out.push_back(line);
+    return out;
+  }
+  // The message of the exception generate() throws.
+  static std::string error_of(const GenerateOptions& o) {
+    std::ostringstream log;
+    try {
+      generate(o, log);
+    } catch (const std::exception& e) {
+      return e.what();
+    }
+    return "";
+  }
+  std::ostringstream log_;
+};
+
+TEST_F(Generate, WritesOneRecordPerQueryEqualToGreedyDecoding) {
+  GenerateOptions o = options();
+  o.max_new_tokens = 10;
+  generate(o, log_);
+  const auto out = lines(o.out_dir / "outputs.jsonl");
+  ASSERT_EQ(out.size(), 2u);
+
+  nanoinfer::model::Qwen2 model(nanoinfer::model::load_qwen2(o.model_dir), 64);
+  const std::vector<std::vector<std::int32_t>> prompts = {{1, 2, 3}, {99}};
+  const std::vector<std::int32_t> eos = {7, 9};
+  for (int i = 0; i < 2; ++i) {
+    const JsonDocument doc = JsonDocument::parse(out[i]);
+    const auto want = nanoinfer::runtime::greedy_decode(model, prompts[i], eos, 10);
+    EXPECT_EQ(doc.root().at("query_id").as_int64(), i == 0 ? 0 : 4);
+    std::vector<std::int32_t> ids;
+    for (const auto& v : doc.root().at("output_ids").elements()) {
+      ids.push_back(static_cast<std::int32_t>(v.as_int64()));
+    }
+    EXPECT_EQ(ids, want.output_ids);
+    EXPECT_EQ(doc.root().at("finish_reason").as_string(), finish_reason_name(want.finish_reason));
+  }
+}
+
+TEST_F(Generate, TakesTheTokenLimitFromTheRunSpecAndCanStopAfterSomeQueries) {
+  FakeRunSpec spec;
+  spec.temperature = 0.0;
+  spec.max_new_tokens = 3;
+  GenerateOptions o = options(spec);
+  o.greedy = false;  // The run spec itself asks for temperature 0.
+  o.max_queries = 1;
+  generate(o, log_);
+  const auto out = lines(o.out_dir / "outputs.jsonl");
+  ASSERT_EQ(out.size(), 1u);
+  EXPECT_LE(JsonDocument::parse(out[0]).root().at("output_ids").size(), 3u);
+}
+
+TEST_F(Generate, RefusesToIgnoreTheSamplingSettings) {
+  GenerateOptions o = options();
+  o.greedy = false;
+  EXPECT_NE(error_of(o).find("--greedy"), std::string::npos) << error_of(o);
+}
+
+TEST_F(Generate, RefusesToOverwriteOutputs) {
+  GenerateOptions o = options();
+  o.max_new_tokens = 2;
+  generate(o, log_);
+  EXPECT_NE(error_of(o).find("exists"), std::string::npos) << error_of(o);
+}
+
+TEST_F(Generate, AnInterruptedRunDoesNotBlockTheNext) {
+  GenerateOptions o = options();
+  o.max_new_tokens = 2;
+  write_file(o.out_dir / "outputs.jsonl.partial", "left over from an interrupted run\n");
+  generate(o, log_);
+  EXPECT_EQ(lines(o.out_dir / "outputs.jsonl").size(), 2u);
+  EXPECT_FALSE(fs::exists(o.out_dir / "outputs.jsonl.partial"));
+}
+
+TEST_F(Generate, RefusesATokenLimitThatCannotFitBeforeWritingAnything) {
+  for (const std::int64_t limit :
+       {std::int64_t{0}, std::int64_t{513}, std::numeric_limits<std::int64_t>::max()}) {
+    GenerateOptions o = options();  // The model takes at most 512 positions.
+    o.max_new_tokens = limit;
+    EXPECT_NE(error_of(o), "") << limit;
+    EXPECT_FALSE(fs::exists(o.out_dir)) << limit;
+  }
+}
+
+TEST_F(Generate, RefusesAModelThatIsNotTheRunSpecs) {
+  FakeRunSpec spec;
+  spec.vocab_size = 101;  // The model has 100.
+  EXPECT_NE(error_of(options(spec)).find("vocabulary"), std::string::npos);
+
+  // A Hugging Face cache snapshot names its revision.
+  GenerateOptions o = options();
+  const fs::path other = fresh_dir("gen_cache") / "snapshots" / "def456";
+  fs::create_directories(other.parent_path());
+  fs::copy(o.model_dir, other, fs::copy_options::recursive);
+  o.model_dir = other;
+  EXPECT_NE(error_of(o).find("abc123"), std::string::npos) << error_of(o);
+  EXPECT_FALSE(fs::exists(o.out_dir / "outputs.jsonl"));
+}
+
+}  // namespace

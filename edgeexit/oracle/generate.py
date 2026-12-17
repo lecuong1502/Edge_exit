@@ -49,6 +49,7 @@ OP_CASES = (
     "rope_long",
     "attention_prefill",
     "attention_decode",
+    "residual_add",
     "q_proj",
     "mlp",
     "lm_head",
@@ -256,6 +257,23 @@ def _op_cases(m16, m32, param_name: Callable[[torch.nn.Parameter], str]) -> list
                 },
             )
         )
+
+    # Residual connection: hidden states plus a sublayer's output.
+    rng = _rng("residual_add")
+    h_t, h = _bf16_input(rng, (5, hidden), 4.0)
+    x_t, x = _bf16_input(rng, (5, hidden))
+    cases.append(
+        _Case(
+            "residual_add",
+            "residual_add",
+            "bf16",
+            tensors={
+                "residual": h_t,
+                "x": x_t,
+                "y": _ref_and_lowp(lambda m, dt, h=h, x=x: h.to(dt) + x.to(dt), m16, m32),
+            },
+        )
+    )
 
     # A linear layer with a bias: the query projection.
     rng = _rng("q_proj")

@@ -1,0 +1,129 @@
+#include "nanoinfer/io/run_spec.h"
+
+#include <fstream>
+#include <limits>
+#include <unordered_set>
+
+#include "nanoinfer/io/json.h"
+#include "nanoinfer/io/sha256.h"
+
+namespace nanoinfer::io {
+
+namespace {
+
+namespace fs = std::filesystem;
+
+constexpr std::int64_t kSchemaVersion = 1;
+
+[[noreturn]] void fail(const fs::path& where, const std::string& what) {
+  throw RunSpecError(where.string() + ": " + what);
+}
+
+// Checks the manifest and that every listed file still has its recorded hash.
+void check_manifest(const JsonValue& manifest, const fs::path& dir) {
+  const fs::path path = dir / "manifest.json";
+  if (const auto v = manifest.at("schema_version").as_int64(); v != kSchemaVersion) {
+    fail(path, "schema_version " + std::to_string(v) + ", this reader supports " +
+                   std::to_string(kSchemaVersion));
+  }
+  if (const auto kind = manifest.at("kind").as_string(); kind != "runspec") {
+    fail(path, "kind is '" + std::string(kind) + "', expected 'runspec'");
+  }
+  const JsonValue files = manifest.at("files");
+  for (const char* name : {"runspec.json", "queries.jsonl"}) {
+    if (!files.contains(name)) fail(path, std::string("does not list ") + name);
+  }
+  for (const auto& [name, digest] : files.members()) {
+    const fs::path file = dir / name;
+    if (!fs::exists(file)) fail(path, "listed file " + std::string(name) + " is missing");
+    if (sha256_file_hex(file) != digest.as_string()) {
+      fail(path, "the SHA-256 of " + std::string(name) + " does not match the manifest");
+    }
+  }
+}
+
+std::int32_t token_id(const JsonValue& v, std::int64_t vocab_size) {
+  const std::int64_t id = v.as_int64();
+  if (id < 0 || id >= vocab_size) {
+    throw std::runtime_error(v.path() + ": token " + std::to_string(id) +
+                             " is outside the vocabulary");
+  }
+  return static_cast<std::int32_t>(id);
+}
+
+std::vector<std::int32_t> token_ids(const JsonValue& array, std::int64_t vocab_size) {
+  std::vector<std::int32_t> ids;
+  for (const JsonValue& v : array.elements()) ids.push_back(token_id(v, vocab_size));
+  if (ids.empty()) throw std::runtime_error(array.path() + ": no token IDs");
+  return ids;
+}
+
+Sampling sampling(const JsonValue& v) {
+  return {.temperature = v.at("temperature").as_double(),
+          .max_new_tokens = v.at("max_new_tokens").as_int64()};
+}
+
+Query query(const JsonValue& v, std::int64_t vocab_size) {
+  const std::uint64_t id = v.at("query_id").as_uint64();
+  if (id > std::numeric_limits<std::uint32_t>::max()) {
+    throw std::runtime_error("query_id " + std::to_string(id) + " does not fit in 32 bits");
+  }
+  return {.query_id = static_cast<std::uint32_t>(id),
+          .prompt_ids = token_ids(v.at("prompt_ids"), vocab_size)};
+}
+
+std::vector<Query> read_queries(const fs::path& path, std::int64_t vocab_size) {
+  std::vector<Query> queries;
+  std::unordered_set<std::uint32_t> seen;
+  std::ifstream in(path);
+  std::string line;
+  for (int number = 1; std::getline(in, line); ++number) {
+    try {
+      queries.push_back(query(JsonDocument::parse(line).root(), vocab_size));
+      const std::uint32_t id = queries.back().query_id;
+      if (!seen.insert(id).second) {
+        throw std::runtime_error("query_id " + std::to_string(id) + " appears twice");
+      }
+    } catch (const std::runtime_error& e) {
+      throw RunSpecError(path.string() + ":" + std::to_string(number) + ": " + e.what());
+    }
+  }
+  return queries;
+}
+
+}  // namespace
+
+RunSpec read_run_spec(const fs::path& dir) {
+  fs::path reading = dir / "manifest.json";
+  try {
+    const JsonDocument manifest_doc = JsonDocument::read_file(reading);
+    const JsonValue manifest = manifest_doc.root();
+    check_manifest(manifest, dir);
+
+    reading = dir / "runspec.json";
+    const JsonDocument spec_doc = JsonDocument::read_file(reading);
+    const JsonValue spec = spec_doc.root();
+    RunSpec out;
+    out.model_id = spec.at("model").at("model_id").as_string();
+    out.model_revision = spec.at("model").at("revision").as_string();
+    if (out.model_id != manifest.at("model_id").as_string() ||
+        out.model_revision != manifest.at("model_revision").as_string()) {
+      fail(reading, "the model ID or revision differs from the manifest's");
+    }
+    out.vocab_size = spec.at("vocab_size").as_int64();
+    out.eos_ids = token_ids(spec.at("eos_ids"), out.vocab_size);
+    out.main_sampling = sampling(spec.at("sampling").at("main"));
+    out.queries = read_queries(dir / "queries.jsonl", out.vocab_size);
+    if (const auto n = spec.at("query_count").as_uint64(); n != out.queries.size()) {
+      fail(reading, "query_count is " + std::to_string(n) + ", but queries.jsonl holds " +
+                        std::to_string(out.queries.size()) + " queries");
+    }
+    return out;
+  } catch (const RunSpecError&) {
+    throw;
+  } catch (const std::runtime_error& e) {
+    fail(reading, e.what());
+  }
+}
+
+}  // namespace nanoinfer::io

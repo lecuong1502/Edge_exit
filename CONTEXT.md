@@ -90,7 +90,7 @@ _Avoid_: Live eval, real run
 Reference tensors produced by the Python oracle and used by engine tests to check numerical correctness.
 
 **Oracle**:
-The Hugging Face Transformers implementation used only to produce golden files; it never runs in a measurement.
+The Hugging Face Transformers implementation used only as a reference: to produce golden files and to check greedy output. It never runs in a measurement.
 
 **Fidelity check**:
 The two-level comparison between an original method implementation and our reimplementation: signal values on identical prefixes, and outcomes on a query subset.
