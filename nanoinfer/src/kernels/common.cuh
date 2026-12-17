@@ -5,6 +5,7 @@
 
 #include <cuda_runtime.h>
 
+#include <cstdint>
 #include <stdexcept>
 #include <string>
 
@@ -26,6 +27,12 @@ inline void check_launch(const char* kernel) {
     throw std::runtime_error(std::string("launching ") + kernel +
                              " failed: " + cudaGetErrorString(err));
   }
+}
+
+// The two BF16 values packed in a 32-bit word, low half first, as FP32.
+__device__ __forceinline__ void unpack_bf16(std::uint32_t word, float* out) {
+  out[0] = to_float(Bf16{static_cast<std::uint16_t>(word & 0xFFFFu)});
+  out[1] = to_float(Bf16{static_cast<std::uint16_t>(word >> 16)});
 }
 
 // Sums one value per lane with a fixed butterfly: lanes 16 apart, then 8, 4, 2, 1. All 32 lanes

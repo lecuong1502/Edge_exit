@@ -49,6 +49,7 @@ OP_CASES = (
     "rope_long",
     "attention_prefill",
     "attention_decode",
+    "q_proj",
     "mlp",
     "lm_head",
     "softmax_entropy",
@@ -87,7 +88,7 @@ def default_output_dir(model_id: str) -> Path:
 class _Expected:
     ref: np.ndarray  # the reference, stored as FP32
     lowp: np.ndarray  # same op on the comparison path (see the case's tolerance_basis)
-    base: np.ndarray | None = None  # what lowp's error is measured against; None means ref
+    lowp_ref: np.ndarray | None = None  # what lowp is compared with; None means ref
 
 
 @dataclass
@@ -256,6 +257,26 @@ def _op_cases(m16, m32, param_name: Callable[[torch.nn.Parameter], str]) -> list
             )
         )
 
+    # A linear layer with a bias: the query projection.
+    rng = _rng("q_proj")
+    x_t, x = _bf16_input(rng, (5, hidden))
+    q_proj = layer0(m16).self_attn.q_proj
+    cases.append(
+        _Case(
+            "q_proj",
+            "linear",
+            "bf16",
+            tensors={
+                "x": x_t,
+                "weight": param_name(q_proj.weight),
+                "bias": param_name(q_proj.bias),
+                "y": _ref_and_lowp(
+                    lambda m, dt, x=x: layer0(m).self_attn.q_proj(x.to(dt)), m16, m32
+                ),
+            },
+        )
+    )
+
     # SwiGLU MLP: down(silu(gate(x)) * up(x)).
     rng = _rng("mlp")
     x_t, x = _bf16_input(rng, (5, hidden))
@@ -329,11 +350,11 @@ def _softmax_entropy_case(m32, hidden: int, vocab: int) -> _Case:
         "softmax_entropy",
         "softmax_entropy",
         "fp32-reorder",
-        attrs={"entropy_unit": "nats"},
+        attrs={"entropy_unit": "nats", "reference_dtype": "float64"},
         tensors={
             "logits": GoldenTensor(dtype="f32", role=Role.INPUT, data=_f32(z)),
-            "logsumexp": _Expected(ref=_f32(lse_ref), lowp=_f32(lse_b), base=_f32(lse)),
-            "entropy": _Expected(ref=_f32(ent_ref), lowp=_f32(ent_b), base=_f32(ent)),
+            "logsumexp": _Expected(ref=_f32(lse_ref), lowp=_f32(lse_b), lowp_ref=_f32(lse)),
+            "entropy": _Expected(ref=_f32(ent_ref), lowp=_f32(ent_b), lowp_ref=_f32(ent)),
         },
     )
 
@@ -393,8 +414,8 @@ def _library_versions() -> dict[str, str]:
 
 def _expected_tensor(item: _Expected, basis: str) -> tuple[GoldenTensor, dict[str, float]]:
     """The expected output with tolerances from the measured comparison-path error."""
-    base = item.ref if item.base is None else item.base
-    diff = np.abs(base.astype(np.float64) - item.lowp.astype(np.float64))
+    lowp_ref = item.ref if item.lowp_ref is None else item.lowp_ref
+    diff = np.abs(lowp_ref.astype(np.float64) - item.lowp.astype(np.float64))
     max_err = float(diff.max()) if diff.size else 0.0
     mean_err = float(diff.mean()) if diff.size else 0.0
     stats = {"lowp_max_abs_err": max_err, "lowp_mean_abs_err": mean_err}

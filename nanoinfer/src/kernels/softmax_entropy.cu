@@ -6,7 +6,7 @@ namespace nanoinfer::kernels {
 
 namespace {
 
-// All three are part of the reduction order.
+// All part of the reduction order: changing one changes every trace.
 constexpr int kWarps = 4;
 constexpr int kThreads = kWarps * kLanes;
 constexpr int kPerThread = 8;

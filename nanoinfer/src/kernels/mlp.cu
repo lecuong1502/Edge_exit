@@ -1,6 +1,7 @@
 #include "nanoinfer/kernels/mlp.h"
 
 #include "common.cuh"
+#include "gemv_args.h"
 
 namespace nanoinfer::kernels {
 
@@ -27,9 +28,12 @@ void mlp(const MlpWeights& w, const Bf16* x, int rows, Bf16* scratch, Bf16* y,
   require(w.gate.in == w.up.in && w.gate.out == w.up.out, "mlp: gate and up shapes differ");
   require(w.down.in == w.gate.out && w.down.out == w.gate.in,
           "mlp: down must map intermediate back to hidden");
+  check_gemv_args(w.gate, x, rows);
+  check_gemv_args(w.up, x, rows);
+  check_gemv_args(w.down, scratch, rows);
   const int n = rows * w.gate.out;
   Bf16* gate = scratch;
-  Bf16* up = scratch + n;  // 16-byte aligned, because down.in = gate.out is a multiple of 8.
+  Bf16* up = scratch + n;
   gemv(w.gate, x, rows, gate, stream);
   gemv(w.up, x, rows, up, stream);
   gate_kernel<<<div_ceil(n, kThreads), kThreads, 0, stream>>>(gate, up, n);

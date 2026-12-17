@@ -22,7 +22,7 @@
 namespace nanoinfer::kernels {
 
 struct AttentionShape {
-  int heads = 0;  // kv_heads times 1, 2, 4, 6, or 8.
+  int heads = 0;  // kv_heads times 1, 2, or 6: the ratios of the BF16 models.
   int kv_heads = 0;
   int head_dim = 0;  // A multiple of 32, at most 256.
 };
@@ -37,7 +37,7 @@ struct KvView {
 // FP32 values of scratch that attention() needs.
 std::size_t attention_scratch_size(const AttentionShape& s, int rows, int max_len);
 
-// q, y: [rows, heads, head_dim], q 8-byte aligned. slots, positions: [rows]: which sequence a row
+// q, y: [rows, heads, head_dim]. slots, positions: [rows]: which sequence a row
 // belongs to, and its position in it. Positions live on the device, so a captured CUDA graph can
 // be replayed for the next token.
 //

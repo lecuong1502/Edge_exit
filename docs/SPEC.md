@@ -164,7 +164,7 @@ Public headers are in `nanoinfer/include/nanoinfer/kernels/`. `kernel.h` states 
 | `attention` | causal GQA over the KV cache, for prefill and decode | the row's position, head dimension |
 | `softmax_entropy` | log-sum-exp and entropy in one pass over the logits | vocabulary size |
 
-- **Rows.** A call works on up to 16 rows (`kMaxRows`); a row is one (sequence, position) pair. Decode passes one row per sequence of the static batch, prefill passes consecutive positions of one prompt. A row's result never depends on the other rows.
+- **Rows.** A row is one (sequence, position) pair. `gemv`, `mlp`, and `attention` take up to 16 rows per call (`kMaxRows`); the others take any number. Decode passes one row per sequence of the static batch, prefill passes consecutive positions of one prompt. A row's result never depends on the other rows.
 - **Value types.** Activations between kernels are BF16, and arithmetic is FP32. Logits are FP32. `softmax_entropy` sums in FP64.
 - **KV cache layout.** `[slots, capacity, kv_heads, head_dim]`, keys already rotated. `attention` takes an upper bound on the sequence length, which sets only the grid size, so captured graphs can use length buckets. Positions are read on the device.
 - **Reduction constants.** The softmax chunks (64 tokens in `attention`, 1024 logits in `softmax_entropy`), the load groups, and the thread counts of reductions are compile-time constants. Changing one changes every trace.
@@ -272,12 +272,12 @@ uv run --group ml python -m edgeexit.oracle --model deepseek-ai/DeepSeek-R1-Dist
 - The default model's revision is pinned in `edgeexit/oracle/__main__.py`.
 - The generator refuses a non-empty output directory. `--replace` writes the new set beside the old one and swaps it in only when it is complete, so a failed run keeps the old set.
 
-**Reference.** The reference is HF Transformers' own module code, run on the CPU in FP32. It uses the BF16 checkpoint weights upcast exactly, eager attention, a fixed `torch` thread count, and `torch.use_deterministic_algorithms(True)`. Rerunning the same command with the same machine, thread count, and library versions gives byte-identical files. The index records the command, so a different `--out` changes only that line. `softmax_entropy` is not HF code and is the one exception to FP32: its reference is computed in FP64 and rounded to FP32, because FP32 sums over a full vocabulary drift by more than the tolerance below.
+**Reference.** The reference is HF Transformers' own module code, run on the CPU in FP32. It uses the BF16 checkpoint weights upcast exactly, eager attention, a fixed `torch` thread count, and `torch.use_deterministic_algorithms(True)`. Rerunning the same command with the same machine, thread count, and library versions gives byte-identical files. The index records the command, so a different `--out` changes only that line. `softmax_entropy` is not HF code and is the one exception to FP32: its reference is computed in FP64 and rounded to FP32, because FP32 sums over a full vocabulary drift by more than the tolerance below. Its `attrs` record this as `reference_dtype: float64`.
 
 **Inputs and cases.**
 - Op-case inputs are seeded draws rounded to BF16, so a kernel sees exactly what the reference saw. The logits fed to `softmax_entropy` are FP32.
 - Op cases use the layer-0 weights of the real checkpoint.
-- The op cases are `embedding`, `rmsnorm`, `rope` (positions from 0), `rope_long` (positions up to 32767), `attention_prefill`, `attention_decode` (causal GQA), `mlp` (SwiGLU), `lm_head` (full vocabulary), and `softmax_entropy` (log-sum-exp, and entropy in nats).
+- The op cases are `embedding`, `rmsnorm`, `rope` (positions from 0), `rope_long` (positions up to 32767), `attention_prefill`, `attention_decode` (causal GQA), `q_proj` (a linear layer with a bias), `mlp` (SwiGLU), `lm_head` (full vocabulary), and `softmax_entropy` (log-sum-exp, and entropy in nats).
 - Activations use the layout `[tokens, heads, head_dim]` or `[tokens, hidden]`, with batch 1.
 - There is one model case per fixed prompt, `model/<prompt>`. It stores the prompt `ids`, all-position `logits`, and `hidden`, the last layer after the final norm.
 

@@ -11,7 +11,7 @@ namespace {
 
 // Both constants are part of the reduction order: changing either changes every trace.
 constexpr int kChunk = 64;  // Tokens per chunk.
-constexpr int kGroup = 4;   // BF16 values per 8-byte load.
+constexpr int kLoad = 4;    // BF16 values per 8-byte load.
 
 constexpr int kWarps = 4;
 constexpr int kThreads = kWarps * kLanes;
@@ -27,9 +27,9 @@ struct Partials {
   int chunks;
 };
 
-// One block per (chunk, KV head, row). It serves all Group query heads that share the KV head, so
-// each key and value is read once per row.
-template <int Group>
+// One block per (chunk, KV head, row). It serves all HeadsPerKv query heads that share the KV head,
+// so each key and value is read once per row.
+template <int HeadsPerKv>
 __global__ void chunk_kernel(const Bf16* __restrict__ q, KvView kv,
                              const std::int32_t* __restrict__ slots,
                              const std::int32_t* __restrict__ positions, AttentionShape s,
@@ -41,14 +41,15 @@ __global__ void chunk_kernel(const Bf16* __restrict__ q, KvView kv,
   const int n = min(kChunk, position + 1 - first);
   if (n <= 0) return;
 
-  __shared__ float query[Group][kMaxHeadDim];
-  __shared__ float weight[Group][kChunk];  // Scores first, then weights.
-  __shared__ float top[Group];
+  __shared__ float query[HeadsPerKv][kMaxHeadDim];
+  __shared__ float weight[HeadsPerKv][kChunk];  // Scores first, then weights.
+  __shared__ float top[HeadsPerKv];
   const int tid = threadIdx.x, warp = tid / kLanes, lane = tid % kLanes;
   const int dim = s.head_dim;
 
-  const Bf16* q_row = q + (static_cast<std::size_t>(row) * s.heads + kv_head * Group) * dim;
-  for (int i = tid; i < Group * dim; i += kThreads) query[i / dim][i % dim] = to_float(q_row[i]);
+  const Bf16* q_row = q + (static_cast<std::size_t>(row) * s.heads + kv_head * HeadsPerKv) * dim;
+  for (int i = tid; i < HeadsPerKv * dim; i += kThreads)
+    query[i / dim][i % dim] = to_float(q_row[i]);
   __syncthreads();
 
   const std::size_t stride = static_cast<std::size_t>(s.kv_heads) * dim;  // One token.
@@ -58,23 +59,20 @@ __global__ void chunk_kernel(const Bf16* __restrict__ q, KvView kv,
   // Scores: each warp takes every kWarps-th token.
   for (int t = warp; t < n; t += kWarps) {
     const Bf16* key = kv.k + origin + t * stride;
-    float acc[Group] = {};
-    for (int i = lane * kGroup; i < dim; i += kLanes * kGroup) {
+    float acc[HeadsPerKv] = {};
+    for (int i = lane * kLoad; i < dim; i += kLanes * kLoad) {
       const uint2 u = *reinterpret_cast<const uint2*>(key + i);
-      const float k[kGroup] = {
-          to_float(Bf16{static_cast<std::uint16_t>(u.x & 0xFFFFu)}),
-          to_float(Bf16{static_cast<std::uint16_t>(u.x >> 16)}),
-          to_float(Bf16{static_cast<std::uint16_t>(u.y & 0xFFFFu)}),
-          to_float(Bf16{static_cast<std::uint16_t>(u.y >> 16)}),
-      };
+      float k[kLoad];
+      unpack_bf16(u.x, k);
+      unpack_bf16(u.y, k + 2);
 #pragma unroll
-      for (int g = 0; g < Group; ++g) {
+      for (int g = 0; g < HeadsPerKv; ++g) {
 #pragma unroll
-        for (int j = 0; j < kGroup; ++j) acc[g] = fmaf(query[g][i + j], k[j], acc[g]);
+        for (int j = 0; j < kLoad; ++j) acc[g] = fmaf(query[g][i + j], k[j], acc[g]);
       }
     }
 #pragma unroll
-    for (int g = 0; g < Group; ++g) {
+    for (int g = 0; g < HeadsPerKv; ++g) {
       const float score = warp_sum(acc[g]) * scale;
       if (lane == 0) weight[g][t] = score;
     }
@@ -82,7 +80,7 @@ __global__ void chunk_kernel(const Bf16* __restrict__ q, KvView kv,
   __syncthreads();
 
   // Weights, relative to the chunk's largest score.
-  if (tid < Group) {
+  if (tid < HeadsPerKv) {
     float m = -INFINITY;
     for (int t = 0; t < n; ++t) m = fmaxf(m, weight[tid][t]);
     top[tid] = m;
@@ -90,28 +88,29 @@ __global__ void chunk_kernel(const Bf16* __restrict__ q, KvView kv,
   __syncthreads();
   if (tid < n) {
 #pragma unroll
-    for (int g = 0; g < Group; ++g) weight[g][tid] = expf(weight[g][tid] - top[g]);
+    for (int g = 0; g < HeadsPerKv; ++g) weight[g][tid] = expf(weight[g][tid] - top[g]);
   }
   __syncthreads();
 
   auto index = [&](int g) {
-    return (static_cast<std::size_t>(row) * s.heads + kv_head * Group + g) * out.chunks + chunk;
+    return (static_cast<std::size_t>(row) * s.heads + kv_head * HeadsPerKv + g) * out.chunks +
+           chunk;
   };
-  if (tid < Group) {
+  if (tid < HeadsPerKv) {
     float sum = 0.0f;
     for (int t = 0; t < n; ++t) sum += weight[tid][t];
     out.stats[2 * index(tid)] = top[tid];
     out.stats[2 * index(tid) + 1] = sum;
   }
   for (int d = tid; d < dim; d += kThreads) {
-    float acc[Group] = {};
+    float acc[HeadsPerKv] = {};
     for (int t = 0; t < n; ++t) {
       const float v = to_float(kv.v[origin + t * stride + d]);
 #pragma unroll
-      for (int g = 0; g < Group; ++g) acc[g] = fmaf(weight[g][t], v, acc[g]);
+      for (int g = 0; g < HeadsPerKv; ++g) acc[g] = fmaf(weight[g][t], v, acc[g]);
     }
 #pragma unroll
-    for (int g = 0; g < Group; ++g) out.sums[index(g) * dim + d] = acc[g];
+    for (int g = 0; g < HeadsPerKv; ++g) out.sums[index(g) * dim + d] = acc[g];
   }
 }
 static_assert(kChunk <= kThreads, "each token's weight is computed by its own thread");
@@ -124,7 +123,7 @@ __global__ void merge_kernel(Partials in, const std::int32_t* __restrict__ posit
   const std::size_t head_row = static_cast<std::size_t>(row) * s.heads + head;
   const int position = positions[row];
   if (position < 0 || position >= max_len) {
-    for (int d = tid; d < dim; d += kThreads) y[head_row * dim + d] = Bf16{0x7FC0};
+    for (int d = tid; d < dim; d += kThreads) y[head_row * dim + d] = Bf16{kBf16NanBits};
     return;
   }
   const int chunks = position / kChunk + 1;
@@ -181,8 +180,8 @@ void attention(const AttentionShape& s, const Bf16* q, const KvView& kv, const s
   };
   const float scale = 1.0f / std::sqrt(static_cast<float>(s.head_dim));  // IEEE on any host.
   const dim3 grid(chunks, s.kv_heads, rows);
-  auto run_chunks = [&]<int Group>() {
-    chunk_kernel<Group>
+  auto run_chunks = [&]<int HeadsPerKv>() {
+    chunk_kernel<HeadsPerKv>
         <<<grid, kThreads, 0, stream>>>(q, kv, slots, positions, s, max_len, scale, partials);
   };
   switch (s.heads / s.kv_heads) {
@@ -192,17 +191,11 @@ void attention(const AttentionShape& s, const Bf16* q, const KvView& kv, const s
     case 2:
       run_chunks.operator()<2>();
       break;
-    case 4:
-      run_chunks.operator()<4>();
-      break;
     case 6:
       run_chunks.operator()<6>();
       break;
-    case 8:
-      run_chunks.operator()<8>();
-      break;
     default:
-      require(false, "attention: heads / kv_heads must be 1, 2, 4, 6, or 8");
+      require(false, "attention: heads / kv_heads must be 1, 2, or 6");
   }
   check_launch("attention");
   merge_kernel<<<dim3(s.heads, rows), kThreads, 0, stream>>>(partials, positions, s, max_len, y);

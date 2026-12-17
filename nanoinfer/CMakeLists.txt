@@ -33,7 +33,7 @@ if(BUILD_TESTING)
   target_link_libraries(nanoinfer_real_weights_tests PRIVATE
     nanoinfer_core nanoinfer_testing GTest::gtest_main)
   target_compile_definitions(nanoinfer_real_weights_tests PRIVATE
-    EDGEEXIT_DEFAULT_GOLDEN_DIR="${PROJECT_SOURCE_DIR}/data/golden/deepseek-ai--DeepSeek-R1-Distill-Qwen-1.5B")
+    EDGEEXIT_DEFAULT_GOLDEN_DIR="${EDGEEXIT_DEFAULT_GOLDEN_DIR}")
   gtest_discover_tests(nanoinfer_real_weights_tests)
 endif()
 
@@ -77,7 +77,7 @@ if(BUILD_TESTING)
   target_include_directories(nanoinfer_gpu_tests PRIVATE tests)
   target_link_libraries(nanoinfer_gpu_tests PRIVATE nanoinfer GTest::gtest_main)
   target_compile_definitions(nanoinfer_gpu_tests PRIVATE
-    EDGEEXIT_DEFAULT_GOLDEN_DIR="${PROJECT_SOURCE_DIR}/data/golden/deepseek-ai--DeepSeek-R1-Distill-Qwen-1.5B")
+    EDGEEXIT_DEFAULT_GOLDEN_DIR="${EDGEEXIT_DEFAULT_GOLDEN_DIR}")
   gtest_discover_tests(nanoinfer_gpu_tests PROPERTIES LABELS gpu)
 
   # T1 (docs/SPEC.md §9): every kernel against the golden set in git-ignored data/ (skipped when
@@ -95,7 +95,7 @@ if(BUILD_TESTING)
   target_link_libraries(nanoinfer_kernel_tests PRIVATE
     nanoinfer nanoinfer_testing GTest::gtest_main)
   target_compile_definitions(nanoinfer_kernel_tests PRIVATE
-    EDGEEXIT_DEFAULT_GOLDEN_DIR="${PROJECT_SOURCE_DIR}/data/golden/deepseek-ai--DeepSeek-R1-Distill-Qwen-1.5B")
+    EDGEEXIT_DEFAULT_GOLDEN_DIR="${EDGEEXIT_DEFAULT_GOLDEN_DIR}")
   gtest_discover_tests(nanoinfer_kernel_tests PROPERTIES LABELS gpu)
 
   add_test(NAME nanoinfer_cli.version COMMAND nanoinfer_cli --version)

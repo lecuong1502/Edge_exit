@@ -4,6 +4,7 @@
 #include <utility>
 
 #include "common.cuh"
+#include "gemv_args.h"
 
 namespace nanoinfer::kernels {
 
@@ -21,13 +22,11 @@ struct Group {
 
 __device__ __forceinline__ Group load_group(const Bf16* p) {
   const uint4 u = *reinterpret_cast<const uint4*>(p);
-  const std::uint32_t words[4] = {u.x, u.y, u.z, u.w};
   Group g;
-#pragma unroll
-  for (int i = 0; i < 4; ++i) {
-    g.v[2 * i] = to_float(Bf16{static_cast<std::uint16_t>(words[i] & 0xFFFFu)});
-    g.v[2 * i + 1] = to_float(Bf16{static_cast<std::uint16_t>(words[i] >> 16)});
-  }
+  unpack_bf16(u.x, g.v);
+  unpack_bf16(u.y, g.v + 2);
+  unpack_bf16(u.z, g.v + 4);
+  unpack_bf16(u.w, g.v + 6);
   return g;
 }
 
@@ -67,12 +66,7 @@ static_assert(kMaxRows <= kLanes, "each row's result is written by its own lane"
 
 template <typename Out>
 void launch(const Linear& a, const Bf16* x, int rows, Out* y, cudaStream_t stream) {
-  require(a.in > 0 && a.in % kGroup == 0, "gemv: `in` must be a positive multiple of 8");
-  require(a.out > 0, "gemv: `out` must be > 0");
-  require(rows >= 1 && rows <= kMaxRows, "gemv: rows must be in [1, kMaxRows]");
-  require(reinterpret_cast<std::uintptr_t>(a.weight) % 16 == 0 &&
-              reinterpret_cast<std::uintptr_t>(x) % 16 == 0,
-          "gemv: weight and x must be 16-byte aligned");
+  check_gemv_args(a, x, rows);
   // One instantiation per row count, so the accumulators live in registers.
   [&]<int... I>(std::integer_sequence<int, I...>) {
     ((rows == I + 1 ? gemv_kernel<I + 1, Out>
@@ -85,6 +79,15 @@ void launch(const Linear& a, const Bf16* x, int rows, Out* y, cudaStream_t strea
 }
 
 }  // namespace
+
+void check_gemv_args(const Linear& a, const Bf16* x, int rows) {
+  require(a.in > 0 && a.in % kGroup == 0, "gemv: `in` must be a positive multiple of 8");
+  require(a.out > 0, "gemv: `out` must be > 0");
+  require(rows >= 1 && rows <= kMaxRows, "gemv: rows must be in [1, kMaxRows]");
+  require(reinterpret_cast<std::uintptr_t>(a.weight) % 16 == 0 &&
+              reinterpret_cast<std::uintptr_t>(x) % 16 == 0,
+          "gemv: weight and x must be 16-byte aligned");
+}
 
 void gemv(const Linear& a, const Bf16* x, int rows, Bf16* y, cudaStream_t stream) {
   launch(a, x, rows, y, stream);

@@ -21,7 +21,8 @@ struct MlpWeights {
 // BF16 values of scratch that mlp() needs.
 std::size_t mlp_scratch_size(const MlpWeights& w, int rows);
 
-// x, y: [rows, hidden]; 1 <= rows <= kMaxRows. x and scratch must be 16-byte aligned.
+// x, y: [rows, hidden]; 1 <= rows <= kMaxRows. x and scratch must be 16-byte aligned, and the
+// intermediate size a multiple of 8 (see gemv.h).
 void mlp(const MlpWeights& w, const Bf16* x, int rows, Bf16* scratch, Bf16* y, cudaStream_t stream);
 
 }  // namespace nanoinfer::kernels

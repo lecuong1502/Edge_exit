@@ -16,7 +16,7 @@ __global__ void embedding_kernel(const Bf16* __restrict__ weight, int vocab, int
   const std::int32_t id = ids[row];
   const bool valid = id >= 0 && id < vocab;
   y[static_cast<std::size_t>(row) * hidden + i] =
-      valid ? weight[static_cast<std::size_t>(id) * hidden + i] : Bf16{0x7FC0};
+      valid ? weight[static_cast<std::size_t>(id) * hidden + i] : Bf16{kBf16NanBits};
 }
 
 }  // namespace

@@ -36,7 +36,18 @@ TEST_F(LmHeadGolden, T1WithinTolerance) {
   expect_close(load("lm_head/logits"), y);
 }
 
-// The golden set has no case with a bias, so check one against a double-precision CPU sum.
+using QProjGolden = GoldenKernel;
+
+TEST_F(QProjGolden, T1WithinToleranceWithBias) {
+  const auto weight = load("params/model.layers.0.self_attn.q_proj.weight");
+  const DeviceBuffer<Bf16> w(bf16(weight));
+  const DeviceBuffer<Bf16> b(bf16(load("params/model.layers.0.self_attn.q_proj.bias")));
+  const auto y = run<Bf16>(w, b.get(), static_cast<int>(weight.shape[1]),
+                           static_cast<int>(weight.shape[0]), bf16(load("q_proj/x")));
+  expect_close(load("q_proj/y"), y);
+}
+
+// Input sizes the golden set does not have, against a double-precision CPU sum.
 TEST(Gemv, MatchesAReferenceSumWithBias) {
   for (const int in : {8, 264, 1536}) {  // Fewer inputs than lanes; a ragged tail; full passes.
     SCOPED_TRACE(in);
