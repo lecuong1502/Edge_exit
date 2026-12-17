@@ -5,6 +5,7 @@
 add_library(nanoinfer_core
   src/io/json.cpp
   src/io/mapped_file.cpp
+  src/io/run_spec.cpp
   src/io/safetensors.cpp
   src/io/sha256.cpp
   src/model/config.cpp
@@ -19,6 +20,7 @@ if(BUILD_TESTING)
     tests/json_test.cpp
     tests/model_config_test.cpp
     tests/qwen2_weights_test.cpp
+    tests/run_spec_test.cpp
     tests/safetensors_test.cpp
     tests/sha256_test.cpp
   )
@@ -56,6 +58,8 @@ add_library(nanoinfer
   src/kernels/softmax_entropy.cu
   src/model/device_weights.cpp
   src/model/qwen2.cpp
+  src/runtime/generate.cpp
+  src/runtime/greedy.cpp
   src/version.cpp
 )
 target_include_directories(nanoinfer PUBLIC include)
@@ -77,7 +81,12 @@ if(BUILD_TESTING)
   gtest_discover_tests(nanoinfer_tests)
 
   # Tests that need an sm_89 GPU carry the "gpu" label: ctest -LE gpu skips them.
-  add_executable(nanoinfer_gpu_tests tests/device_query_test.cpp tests/device_weights_test.cpp)
+  add_executable(nanoinfer_gpu_tests
+    tests/device_query_test.cpp
+    tests/device_weights_test.cpp
+    tests/generate_test.cpp
+    tests/greedy_test.cpp
+  )
   target_include_directories(nanoinfer_gpu_tests PRIVATE tests)
   target_link_libraries(nanoinfer_gpu_tests PRIVATE nanoinfer GTest::gtest_main)
   target_compile_definitions(nanoinfer_gpu_tests PRIVATE
@@ -123,4 +132,10 @@ if(BUILD_TESTING)
     PASS_REGULAR_EXPRESSION "sm_89")
   add_test(NAME nanoinfer_cli.unknown_command COMMAND nanoinfer_cli frobnicate)
   set_tests_properties(nanoinfer_cli.unknown_command PROPERTIES WILL_FAIL TRUE)
+  add_test(NAME nanoinfer_cli.generate_needs_a_spec COMMAND nanoinfer_cli generate --out x --model y)
+  set_tests_properties(nanoinfer_cli.generate_needs_a_spec PROPERTIES
+    PASS_REGULAR_EXPRESSION "generate needs --spec")
+  add_test(NAME nanoinfer_cli.generate_unknown_option COMMAND nanoinfer_cli generate --sped x)
+  set_tests_properties(nanoinfer_cli.generate_unknown_option PROPERTIES
+    PASS_REGULAR_EXPRESSION "unknown option '--sped'")
 endif()
