@@ -44,10 +44,13 @@ endif()
 add_library(nanoinfer
   src/device.cu
   src/device_check.cpp
+  src/kernels/argmax.cu
   src/kernels/attention.cu
   src/kernels/embedding.cu
   src/kernels/gemv.cu
+  src/kernels/kv_store.cu
   src/kernels/mlp.cu
+  src/kernels/residual_add.cu
   src/kernels/rmsnorm.cu
   src/kernels/rope.cu
   src/kernels/softmax_entropy.cu
@@ -83,10 +86,13 @@ if(BUILD_TESTING)
   # T1 (docs/SPEC.md §9): every kernel against the golden set in git-ignored data/ (skipped when
   # absent), plus bitwise batch-invariance and edge cases on synthetic inputs.
   add_executable(nanoinfer_kernel_tests
+    tests/kernels/argmax_test.cpp
     tests/kernels/attention_test.cpp
     tests/kernels/embedding_test.cpp
     tests/kernels/gemv_test.cpp
+    tests/kernels/kv_store_test.cpp
     tests/kernels/mlp_test.cpp
+    tests/kernels/residual_add_test.cpp
     tests/kernels/rmsnorm_test.cpp
     tests/kernels/rope_test.cpp
     tests/kernels/softmax_entropy_test.cpp

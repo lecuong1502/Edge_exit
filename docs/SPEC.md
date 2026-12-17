@@ -162,6 +162,9 @@ Public headers are in `nanoinfer/include/nanoinfer/kernels/`. `kernel.h` states 
 | `gemv` | linear layers (BF16 output) and the LM head (FP32 logits) | input size |
 | `mlp` | SiLU-gated MLP, from three `gemv` calls | input sizes |
 | `attention` | causal GQA over the KV cache, for prefill and decode | the row's position, head dimension |
+| `kv_store` | writes keys or values into the KV cache | — (exact copy) |
+| `residual_add` | residual connection | — (no reductions) |
+| `argmax` | greedy token; a tie goes to the lowest ID | — (exact comparisons) |
 | `softmax_entropy` | log-sum-exp and entropy in one pass over the logits | vocabulary size |
 
 - **Rows.** A row is one (sequence, position) pair. `gemv`, `mlp`, and `attention` take up to 16 rows per call (`kMaxRows`); the others take any number. Decode passes one row per sequence of the static batch, prefill passes consecutive positions of one prompt. A row's result never depends on the other rows.
@@ -277,7 +280,7 @@ uv run --group ml python -m edgeexit.oracle --model deepseek-ai/DeepSeek-R1-Dist
 **Inputs and cases.**
 - Op-case inputs are seeded draws rounded to BF16, so a kernel sees exactly what the reference saw. The logits fed to `softmax_entropy` are FP32.
 - Op cases use the layer-0 weights of the real checkpoint.
-- The op cases are `embedding`, `rmsnorm`, `rope` (positions from 0), `rope_long` (positions up to 32767), `attention_prefill`, `attention_decode` (causal GQA), `q_proj` (a linear layer with a bias), `mlp` (SwiGLU), `lm_head` (full vocabulary), and `softmax_entropy` (log-sum-exp, and entropy in nats).
+- The op cases are `embedding`, `rmsnorm`, `rope` (positions from 0), `rope_long` (positions up to 32767), `attention_prefill`, `attention_decode` (causal GQA), `residual_add`, `q_proj` (a linear layer with a bias), `mlp` (SwiGLU), `lm_head` (full vocabulary), and `softmax_entropy` (log-sum-exp, and entropy in nats).
 - Activations use the layout `[tokens, heads, head_dim]` or `[tokens, hidden]`, with batch 1.
 - There is one model case per fixed prompt, `model/<prompt>`. It stores the prompt `ids`, all-position `logits`, and `hidden`, the last layer after the final norm.
 

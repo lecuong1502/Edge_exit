@@ -229,6 +229,15 @@ def test_lm_head_and_softmax_entropy_match_formulas(golden):
     assert ent.max() - ent.min() > 1.0
 
 
+def test_residual_add_is_a_plain_sum(golden):
+    out, index = golden
+    h, _ = load(out, index, "residual_add", "residual")
+    x, _ = load(out, index, "residual_add", "x")
+    y, t = load(out, index, "residual_add", "y")
+    np.testing.assert_allclose(y, h + x, rtol=1e-6, atol=1e-6)
+    assert t.atol > 0
+
+
 def test_q_proj_adds_the_bias(golden):
     out, index = golden
     x, _ = load(out, index, "q_proj", "x")
