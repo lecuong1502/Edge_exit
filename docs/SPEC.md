@@ -249,7 +249,7 @@ uv run --group ml python -m edgeexit.oracle --model deepseek-ai/DeepSeek-R1-Dist
 - The default model's revision is pinned in `edgeexit/oracle/__main__.py`.
 - The generator refuses a non-empty output directory. `--replace` writes the new set beside the old one and swaps it in only when it is complete, so a failed run keeps the old set.
 
-**Reference.** The reference is HF Transformers' own module code, run on the CPU in FP32. It uses the BF16 checkpoint weights upcast exactly, eager attention, a fixed `torch` thread count, and `torch.use_deterministic_algorithms(True)`. Rerunning the same command with the same machine, thread count, and library versions gives byte-identical files. The index records the command, so a different `--out` changes only that line.
+**Reference.** The reference is HF Transformers' own module code, run on the CPU in FP32. It uses the BF16 checkpoint weights upcast exactly, eager attention, a fixed `torch` thread count, and `torch.use_deterministic_algorithms(True)`. Rerunning the same command with the same machine, thread count, and library versions gives byte-identical files. The index records the command, so a different `--out` changes only that line. `softmax_entropy` is not HF code and is the one exception to FP32: its reference is computed in FP64 and rounded to FP32, because FP32 sums over a full vocabulary drift by more than the tolerance below.
 
 **Inputs and cases.**
 - Op-case inputs are seeded draws rounded to BF16, so a kernel sees exactly what the reference saw. The logits fed to `softmax_entropy` are FP32.
@@ -262,7 +262,7 @@ uv run --group ml python -m edgeexit.oracle --model deepseek-ai/DeepSeek-R1-Dist
 - `atol` = `tolerance_safety` (4) × the largest gap between the FP32 and BF16 paths.
 - `mean_atol` = 4 × the mean gap.
 - `rtol` = 0.
-- For `softmax_entropy`, whose input is FP32, the comparison path is FP32 with another summation order instead (`tolerance_basis: fp32-reorder`). Its bounds are never below 4 FP32 ulps of the largest value.
+- For `softmax_entropy`, whose input is FP32, the gap is measured between two FP32 summation orders instead (`tolerance_basis: fp32-reorder`). Its bounds are never below 4 FP32 ulps of the largest value.
 - An output matches if two things hold: `|actual − expected| ≤ atol + rtol·|expected|` for every element, and the mean of `|actual − expected|` is at most `mean_atol`. A NaN never matches.
 - The two bounds catch different bugs. For model cases, BF16 drift across all layers makes the largest gap far bigger than the mean gap; compare `lowp_max_abs_err` with `lowp_mean_abs_err` in the index. So the per-element bound is loose, and the mean bound catches a small systematic error that the per-element bound would let through.
 - The embedding gather is exact, so its tolerances are 0.

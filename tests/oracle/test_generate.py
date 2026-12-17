@@ -229,6 +229,21 @@ def test_lm_head_and_softmax_entropy_match_formulas(golden):
     assert ent.max() - ent.min() > 1.0
 
 
+def test_softmax_entropy_reference_is_computed_in_fp64(golden):
+    # Over a real vocabulary, plain FP32 sums drift by several ulps, more than the tolerance.
+    out, index = golden
+    z = load(out, index, "softmax_entropy", "logits")[0].astype(np.float64)
+    m = z.max(-1, keepdims=True)
+    w = np.exp(z - m)
+    s = w.sum(-1)
+    lse, _ = load(out, index, "softmax_entropy", "logsumexp")
+    ent, _ = load(out, index, "softmax_entropy", "entropy")
+    half_ulp = 2.0**-24  # The stored values are FP64 results rounded once, to FP32.
+    np.testing.assert_allclose(lse, m[:, 0] + np.log(s), rtol=half_ulp, atol=1e-12)
+    want_ent = np.log(s) - (w * (z - m)).sum(-1) / s
+    np.testing.assert_allclose(ent, want_ent, rtol=half_ulp, atol=1e-12)
+
+
 def test_model_case_matches_a_direct_fp32_forward(golden):
     out, index = golden
     ids, _ = load(out, index, "model/p0", "ids")

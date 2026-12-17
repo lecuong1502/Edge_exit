@@ -4,7 +4,8 @@ The reference is HF's own module code, run on the CPU in FP32 on the BF16 checkp
 (upcast exactly), with a fixed thread count and deterministic algorithms. Each expected output
 is also computed by the same HF code in BF16; the largest gap between the two paths, times
 ``TOLERANCE_SAFETY``, becomes the output's ``atol``. That is the error budget of a BF16 kernel
-that is about as accurate as HF's BF16 path.
+that is about as accurate as HF's BF16 path. ``softmax_entropy`` is the exception: its reference
+is FP64, and its tolerance comes from two FP32 summation orders.
 
 Op-case inputs are seeded NumPy draws, rounded to BF16, so a kernel sees exactly the values the
 reference saw. Op cases use the layer-0 weights of the real checkpoint.
@@ -84,8 +85,9 @@ def default_output_dir(model_id: str) -> Path:
 
 @dataclass
 class _Expected:
-    ref: np.ndarray  # FP32 reference
+    ref: np.ndarray  # the reference, stored as FP32
     lowp: np.ndarray  # same op on the comparison path (see the case's tolerance_basis)
+    base: np.ndarray | None = None  # what lowp's error is measured against; None means ref
 
 
 @dataclass
@@ -295,7 +297,12 @@ def _op_cases(m16, m32, param_name: Callable[[torch.nn.Parameter], str]) -> list
 
 
 def _softmax_entropy_case(m32, hidden: int, vocab: int) -> _Case:
-    """Log-sum-exp and entropy (nats) of FP32 logit rows, peaked to flat."""
+    """Log-sum-exp and entropy (nats) of FP32 logit rows, peaked to flat.
+
+    The reference is FP64, rounded to FP32: over a full vocabulary, FP32 sums drift by several
+    ulps, so an FP32 reference would reject a kernel that is more accurate than itself. The
+    tolerance still comes from the gap between two FP32 summation orders.
+    """
     rng = _rng("softmax_entropy")
     with torch.no_grad():
         model_rows = m32.lm_head(torch.from_numpy(rng.standard_normal((2, hidden), np.float32)))
@@ -305,7 +312,7 @@ def _softmax_entropy_case(m32, hidden: int, vocab: int) -> _Case:
     wide = torch.from_numpy(rng.standard_normal(vocab, np.float32) * np.float32(4.0))
     z = torch.cat([model_rows, peaked[None], flat[None], wide[None]]).contiguous()
 
-    def stats(sum_last: Callable[[torch.Tensor], torch.Tensor]):
+    def stats(z: torch.Tensor, sum_last: Callable[[torch.Tensor], torch.Tensor]):
         m = z.max(-1, keepdim=True).values
         lse = m + torch.log(sum_last(torch.exp(z - m)))[:, None]
         log_p = z - lse
@@ -315,8 +322,9 @@ def _softmax_entropy_case(m32, hidden: int, vocab: int) -> _Case:
         # Another valid FP32 summation order, to measure how much order alone moves the result.
         return torch.stack([c.sum(-1) for c in t.split(SOFTMAX_REORDER_BLOCK, -1)], -1).sum(-1)
 
-    lse, ent = stats(lambda t: t.sum(-1))
-    lse_b, ent_b = stats(blocked_sum)
+    lse_ref, ent_ref = stats(z.double(), lambda t: t.sum(-1))
+    lse, ent = stats(z, lambda t: t.sum(-1))
+    lse_b, ent_b = stats(z, blocked_sum)
     return _Case(
         "softmax_entropy",
         "softmax_entropy",
@@ -324,8 +332,8 @@ def _softmax_entropy_case(m32, hidden: int, vocab: int) -> _Case:
         attrs={"entropy_unit": "nats"},
         tensors={
             "logits": GoldenTensor(dtype="f32", role=Role.INPUT, data=_f32(z)),
-            "logsumexp": _Expected(ref=_f32(lse), lowp=_f32(lse_b)),
-            "entropy": _Expected(ref=_f32(ent), lowp=_f32(ent_b)),
+            "logsumexp": _Expected(ref=_f32(lse_ref), lowp=_f32(lse_b), base=_f32(lse)),
+            "entropy": _Expected(ref=_f32(ent_ref), lowp=_f32(ent_b), base=_f32(ent)),
         },
     )
 
@@ -385,7 +393,8 @@ def _library_versions() -> dict[str, str]:
 
 def _expected_tensor(item: _Expected, basis: str) -> tuple[GoldenTensor, dict[str, float]]:
     """The expected output with tolerances from the measured comparison-path error."""
-    diff = np.abs(item.ref.astype(np.float64) - item.lowp.astype(np.float64))
+    base = item.ref if item.base is None else item.base
+    diff = np.abs(base.astype(np.float64) - item.lowp.astype(np.float64))
     max_err = float(diff.max()) if diff.size else 0.0
     mean_err = float(diff.mean()) if diff.size else 0.0
     stats = {"lowp_max_abs_err": max_err, "lowp_mean_abs_err": mean_err}
