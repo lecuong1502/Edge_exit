@@ -21,6 +21,8 @@ class RunSpecError : public std::runtime_error {
 
 struct Sampling {
   double temperature = 0.0;  // 0 means greedy.
+  double top_p = 1.0;        // 1 means off.
+  std::int64_t top_k = 0;    // 0 means off.
   std::int64_t max_new_tokens = 0;
 };
 

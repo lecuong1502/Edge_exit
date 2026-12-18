@@ -27,6 +27,7 @@ constexpr std::string_view kUsage =
     "  --spec <dir>            run spec directory, from `python -m edgeexit.runspec build`\n"
     "  --model <dir>           model directory with config.json and safetensors files (BF16)\n"
     "  --out <dir>             where to write outputs.jsonl\n"
+    "  --seed <n>              sampler seed (an unsigned 64-bit integer); needed to sample\n"
     "  --greedy                decode greedily, whatever sampling the run spec sets\n"
     "  --max-new-tokens <n>    token limit per query (default: the run spec's)\n"
     "  --max-queries <n>       run only the first n queries\n";
@@ -45,6 +46,15 @@ std::int64_t parse_int(std::string_view option, std::string_view text) {
   return value;
 }
 
+std::uint64_t parse_seed(std::string_view text) {
+  std::uint64_t value = 0;
+  const auto [end, err] = std::from_chars(text.data(), text.data() + text.size(), value);
+  if (err != std::errc() || end != text.data() + text.size()) {
+    throw UsageError("--seed needs an unsigned 64-bit integer, not '" + std::string(text) + "'");
+  }
+  return value;
+}
+
 int cmd_generate(std::span<char*> args) {
   nanoinfer::runtime::GenerateOptions o;
   for (std::size_t i = 0; i < args.size(); ++i) {
@@ -59,6 +69,8 @@ int cmd_generate(std::span<char*> args) {
       o.model_dir = value();
     } else if (option == "--out") {
       o.out_dir = value();
+    } else if (option == "--seed") {
+      o.seed = parse_seed(value());
     } else if (option == "--greedy") {
       o.greedy = true;
     } else if (option == "--max-new-tokens") {

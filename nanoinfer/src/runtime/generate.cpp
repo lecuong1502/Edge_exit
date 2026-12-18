@@ -13,7 +13,7 @@
 #include "nanoinfer/model/config.h"
 #include "nanoinfer/model/device_weights.h"
 #include "nanoinfer/model/qwen2.h"
-#include "nanoinfer/runtime/greedy.h"
+#include "nanoinfer/runtime/decode.h"
 #include "nanoinfer/runtime/kv_cache.h"
 
 namespace nanoinfer::runtime {
@@ -47,10 +47,17 @@ void check_model(const io::RunSpec& spec, const fs::path& model_dir, std::ostrea
 
 void generate(const GenerateOptions& options, std::ostream& log) {
   io::RunSpec spec = io::read_run_spec(options.spec_dir);
-  if (!options.greedy && spec.main_sampling.temperature != 0.0) {
+  const bool sampled = !options.greedy && spec.main_sampling.temperature != 0.0;
+  if (sampled && !options.seed) {
     throw std::runtime_error(
-        "the run spec samples its main sequences, which is not implemented yet; pass --greedy to "
-        "decode greedily instead");
+        "the run spec samples its main sequences: pass --seed, or --greedy to decode greedily");
+  }
+  DecodeOptions settings;
+  settings.seed = options.seed.value_or(0);
+  if (sampled) {
+    settings.sampling = {.temperature = static_cast<float>(spec.main_sampling.temperature),
+                         .top_p = static_cast<float>(spec.main_sampling.top_p),
+                         .top_k = static_cast<std::int32_t>(spec.main_sampling.top_k)};
   }
   const std::int64_t max_new = options.max_new_tokens.value_or(spec.main_sampling.max_new_tokens);
   if (max_new < 1) throw std::runtime_error("the token limit must be at least 1");
@@ -98,10 +105,12 @@ void generate(const GenerateOptions& options, std::ostream& log) {
   std::ofstream out(partial_path);
   for (std::size_t i = 0; i < spec.queries.size(); ++i) {
     const io::Query& q = spec.queries[i];
+    settings.query_id = q.query_id;
     const Generation g =
-        greedy_decode(model, cache, cache.main(0), q.prompt_ids, spec.eos_ids, max_new);
+        decode(model, cache, cache.main(0), q.prompt_ids, spec.eos_ids, max_new, settings);
     io::JsonWriter w;
-    w.begin_object().key("query_id").value(q.query_id).key("output_ids").array(g.output_ids);
+    w.begin_object().key("query_id").value(q.query_id).key("seed").value(settings.seed);
+    w.key("output_ids").array(g.output_ids).key("sampled_logprobs").array(g.sampled_logprobs);
     w.key("finish_reason").value(finish_reason_name(g.finish_reason)).end_object();
     out << w.finish() << "\n" << std::flush;
     if (!out) throw std::runtime_error("cannot write " + partial_path.string());

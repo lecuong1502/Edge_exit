@@ -12,7 +12,7 @@
 #include <vector>
 
 #include "nanoinfer/io/json.h"
-#include "nanoinfer/runtime/greedy.h"
+#include "nanoinfer/runtime/decode.h"
 #include "support/fake_qwen2.h"
 #include "support/fake_run_spec.h"
 
@@ -21,11 +21,13 @@ namespace {
 namespace fs = std::filesystem;
 using namespace nanoinfer::test_support;
 using nanoinfer::io::JsonDocument;
+using nanoinfer::runtime::decode;
+using nanoinfer::runtime::DecodeOptions;
 using nanoinfer::runtime::generate;
 using nanoinfer::runtime::GenerateOptions;
 
 class Generate : public ::testing::Test {
- protected:
+ public:
   GenerateOptions options(const FakeRunSpec& spec = {}) {
     return {.spec_dir = write_run_spec("gen_spec", spec),
             .model_dir = write_runnable_qwen2("gen_model"),
@@ -51,29 +53,52 @@ class Generate : public ::testing::Test {
   std::ostringstream log_;
 };
 
-TEST_F(Generate, WritesOneRecordPerQueryEqualToGreedyDecoding) {
-  GenerateOptions o = options();
-  o.max_new_tokens = 10;
-  generate(o, log_);
-  const auto out = lines(o.out_dir / "outputs.jsonl");
+// Each record must equal decode() with the same settings and key, logprobs bit for bit.
+void expect_records_equal_decode(const GenerateOptions& o, const DecodeOptions& settings,
+                                 std::uint64_t seed) {
+  const auto out = Generate::lines(o.out_dir / "outputs.jsonl");
   ASSERT_EQ(out.size(), 2u);
-
   nanoinfer::model::Qwen2 model(nanoinfer::model::load_qwen2(o.model_dir), 64);
   nanoinfer::runtime::KvCache cache(model.config(), {.capacity = 64});
   const std::vector<std::vector<std::int32_t>> prompts = {{1, 2, 3}, {99}};
   const std::vector<std::int32_t> eos = {7, 9};
   for (int i = 0; i < 2; ++i) {
     const JsonDocument doc = JsonDocument::parse(out[i]);
-    const auto want =
-        nanoinfer::runtime::greedy_decode(model, cache, cache.main(0), prompts[i], eos, 10);
-    EXPECT_EQ(doc.root().at("query_id").as_int64(), i == 0 ? 0 : 4);
+    const std::uint32_t query_id = i == 0 ? 0 : 4;
+    DecodeOptions key = settings;
+    key.seed = seed;
+    key.query_id = query_id;
+    const auto want = decode(model, cache, cache.main(0), prompts[i], eos, 10, key);
+    EXPECT_EQ(doc.root().at("query_id").as_int64(), query_id);
+    EXPECT_EQ(doc.root().at("seed").as_uint64(), seed);
     std::vector<std::int32_t> ids;
     for (const auto& v : doc.root().at("output_ids").elements()) {
       ids.push_back(static_cast<std::int32_t>(v.as_int64()));
     }
     EXPECT_EQ(ids, want.output_ids);
+    std::vector<float> logprobs;
+    for (const auto& v : doc.root().at("sampled_logprobs").elements()) {
+      logprobs.push_back(static_cast<float>(v.as_double()));
+    }
+    EXPECT_EQ(logprobs, want.sampled_logprobs);  // FP32 values survive the JSON round trip.
     EXPECT_EQ(doc.root().at("finish_reason").as_string(), finish_reason_name(want.finish_reason));
   }
+}
+
+TEST_F(Generate, WritesOneRecordPerQueryEqualToGreedyDecoding) {
+  GenerateOptions o = options();
+  o.max_new_tokens = 10;
+  generate(o, log_);
+  expect_records_equal_decode(o, {}, 0);
+}
+
+TEST_F(Generate, SamplesWithTheRunSpecsSettingsAndTheSeed) {
+  GenerateOptions o = options();  // The fake run spec samples at 0.6, top-p 0.95, top-k 20.
+  o.greedy = false;
+  o.seed = 0xFFFFFFFF00000003u;
+  o.max_new_tokens = 10;
+  generate(o, log_);
+  expect_records_equal_decode(o, {.sampling = {0.6f, 0.95f, 20}}, *o.seed);
 }
 
 TEST_F(Generate, TakesTheTokenLimitFromTheRunSpecAndCanStopAfterSomeQueries) {
@@ -89,10 +114,11 @@ TEST_F(Generate, TakesTheTokenLimitFromTheRunSpecAndCanStopAfterSomeQueries) {
   EXPECT_LE(JsonDocument::parse(out[0]).root().at("output_ids").size(), 3u);
 }
 
-TEST_F(Generate, RefusesToIgnoreTheSamplingSettings) {
+TEST_F(Generate, RefusesToSampleWithoutASeed) {
   GenerateOptions o = options();
   o.greedy = false;
-  EXPECT_NE(error_of(o).find("--greedy"), std::string::npos) << error_of(o);
+  EXPECT_NE(error_of(o).find("--seed"), std::string::npos) << error_of(o);
+  EXPECT_FALSE(fs::exists(o.out_dir));
 }
 
 TEST_F(Generate, RefusesToOverwriteOutputs) {
