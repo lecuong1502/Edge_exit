@@ -10,6 +10,7 @@
 #include <string>
 
 #include "nanoinfer/kernels/kernel.h"
+#include "nanoinfer/kernels/kv_layout.h"
 
 namespace nanoinfer::kernels {
 
@@ -27,6 +28,13 @@ inline void check_launch(const char* kernel) {
     throw std::runtime_error(std::string("launching ") + kernel +
                              " failed: " + cudaGetErrorString(err));
   }
+}
+
+// The cache row of token t of a sequence (nanoinfer/kernels/kv_layout.h), or -1 if t is not one of
+// its tokens.
+__device__ __forceinline__ int kv_row(const KvSequence& s, int t) {
+  if (t < 0 || t >= s.shared + s.own_capacity) return -1;
+  return t < s.shared ? s.shared_first + t : s.own_first + (t - s.shared);
 }
 
 // The two BF16 values packed in a 32-bit word, low half first, as FP32.

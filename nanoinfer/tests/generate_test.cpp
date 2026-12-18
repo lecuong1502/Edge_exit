@@ -59,11 +59,13 @@ TEST_F(Generate, WritesOneRecordPerQueryEqualToGreedyDecoding) {
   ASSERT_EQ(out.size(), 2u);
 
   nanoinfer::model::Qwen2 model(nanoinfer::model::load_qwen2(o.model_dir), 64);
+  nanoinfer::runtime::KvCache cache(model.config(), {.capacity = 64});
   const std::vector<std::vector<std::int32_t>> prompts = {{1, 2, 3}, {99}};
   const std::vector<std::int32_t> eos = {7, 9};
   for (int i = 0; i < 2; ++i) {
     const JsonDocument doc = JsonDocument::parse(out[i]);
-    const auto want = nanoinfer::runtime::greedy_decode(model, prompts[i], eos, 10);
+    const auto want =
+        nanoinfer::runtime::greedy_decode(model, cache, cache.main(0), prompts[i], eos, 10);
     EXPECT_EQ(doc.root().at("query_id").as_int64(), i == 0 ? 0 : 4);
     std::vector<std::int32_t> ids;
     for (const auto& v : doc.root().at("output_ids").elements()) {

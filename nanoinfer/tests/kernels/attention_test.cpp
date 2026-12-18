@@ -15,6 +15,7 @@ using nanoinfer::kernels::attention;
 using nanoinfer::kernels::attention_scratch_size;
 using nanoinfer::kernels::AttentionShape;
 using nanoinfer::kernels::kMaxRows;
+using nanoinfer::kernels::KvSequence;
 using nanoinfer::kernels::KvView;
 using nanoinfer::kernels::to_float;
 
@@ -23,20 +24,35 @@ struct Cache {
       : k(keys), v(values), capacity(tokens) {}
   DeviceBuffer<Bf16> k, v;
   int capacity;
-  KvView view() const { return {k.get(), v.get(), capacity}; }
+  KvView view() const { return {k.get(), v.get()}; }
 };
+
+// Rows of sequences that each have their own `capacity` rows of the cache, one after the other.
+std::vector<KvSequence> in_slots(const std::vector<std::int32_t>& slots, int capacity) {
+  std::vector<KvSequence> out;
+  for (const int slot : slots)
+    out.push_back({.own_first = slot * capacity, .own_capacity = capacity});
+  return out;
+}
+
+std::vector<Bf16> run(const AttentionShape& s, const std::vector<Bf16>& q, const KvView& kv,
+                      const std::vector<KvSequence>& sequences,
+                      const std::vector<std::int32_t>& positions, int max_len) {
+  const int rows = static_cast<int>(positions.size());
+  const DeviceBuffer<Bf16> d_q(q);
+  const DeviceBuffer<KvSequence> d_seqs(sequences);
+  const DeviceBuffer<std::int32_t> d_pos(positions);
+  DeviceBuffer<float> scratch(attention_scratch_size(s, rows, max_len));
+  DeviceBuffer<Bf16> y(q.size());
+  attention(s, d_q.get(), kv, d_seqs.get(), d_pos.get(), rows, max_len, scratch.get(), y.get(),
+            nullptr);
+  return y.host();
+}
 
 std::vector<Bf16> run(const AttentionShape& s, const std::vector<Bf16>& q, const Cache& kv,
                       const std::vector<std::int32_t>& slots,
                       const std::vector<std::int32_t>& positions, int max_len) {
-  const int rows = static_cast<int>(positions.size());
-  const DeviceBuffer<Bf16> d_q(q);
-  const DeviceBuffer<std::int32_t> d_slots(slots), d_pos(positions);
-  DeviceBuffer<float> scratch(attention_scratch_size(s, rows, max_len));
-  DeviceBuffer<Bf16> y(q.size());
-  attention(s, d_q.get(), kv.view(), d_slots.get(), d_pos.get(), rows, max_len, scratch.get(),
-            y.get(), nullptr);
-  return y.host();
+  return run(s, q, kv.view(), in_slots(slots, kv.capacity), positions, max_len);
 }
 
 class AttentionGolden : public GoldenKernel, public ::testing::WithParamInterface<const char*> {};
@@ -141,6 +157,48 @@ TEST_P(Attention, APositionBeyondTheLengthBoundGivesNan) {
   }
 }
 
+// A side branch reads its first `shared` tokens from slot 0 and the rest from rows past both slots.
+// It must give the bits of the same tokens stored in one piece, wherever the fork falls in a chunk.
+TEST_P(Attention, AForkedSequenceGivesTheBitsOfTheSameTokensInOnePiece) {
+  const std::size_t token = static_cast<std::size_t>(s_.kv_heads) * s_.head_dim;
+  constexpr int kOwn = 200;
+  const auto own_k = random_bf16(kOwn * token, 25, 1.5f), own_v = random_bf16(kOwn * token, 26);
+  auto with_own = [&](const std::vector<Bf16>& slots, const std::vector<Bf16>& own) {
+    std::vector<Bf16> out = slots;
+    out.insert(out.end(), own.begin(), own.end());
+    return out;
+  };
+  const Cache forked_kv(with_own(k_, own_k), with_own(v_, own_v), kCapacity);
+  for (const int shared : {64, 100, 1}) {
+    auto in_one_piece = [&](const std::vector<Bf16>& slots, const std::vector<Bf16>& own) {
+      std::vector<Bf16> out(slots.begin(), slots.begin() + shared * token);
+      out.insert(out.end(), own.begin(), own.end());
+      return out;
+    };
+    const int length = shared + kOwn;
+    const Cache whole(in_one_piece(k_, own_k), in_one_piece(v_, own_v), length);
+    const KvSequence fork{
+        .shared_first = 0, .shared = shared, .own_first = kSlots * kCapacity, .own_capacity = kOwn};
+    const std::vector<std::int32_t> positions = {0,   shared - 1, shared,    shared + 1,
+                                                 127, 128,        length - 1};
+    const auto q = random_bf16(positions.size() * row_size(), 27, 1.5f);
+    const auto got =
+        run(s_, q, forked_kv.view(), std::vector(positions.size(), fork), positions, length);
+    const auto want =
+        run(s_, q, whole, std::vector<std::int32_t>(positions.size(), 0), positions, length);
+    EXPECT_TRUE(same_bits(got, want)) << "shared " << shared;
+  }
+}
+
+TEST_P(Attention, APositionPastItsOwnRowsGivesNan) {
+  const KvSequence fork{.shared_first = 0, .shared = 10, .own_first = kCapacity, .own_capacity = 5};
+  const auto q = random_bf16(2 * row_size(), 28);
+  const auto y = to_floats(run(s_, q, kv_->view(), {fork, fork}, {14, 15}, 100));
+  for (std::size_t i = 0; i < y.size(); ++i) {
+    ASSERT_EQ(std::isnan(y[i]), i >= row_size()) << i;
+  }
+}
+
 INSTANTIATE_TEST_SUITE_P(Shapes, Attention,
                          ::testing::Values(AttentionShape{12, 2, 128},  // R1-Distill-Qwen-1.5B
                                            AttentionShape{16, 8, 128},  // Qwen3-1.7B
@@ -154,15 +212,16 @@ INSTANTIATE_TEST_SUITE_P(Shapes, Attention,
 TEST(AttentionArgs, RefusesUnsupportedShapes) {
   DeviceBuffer<Bf16> b(16);
   DeviceBuffer<std::int32_t> i(16);
+  DeviceBuffer<KvSequence> seqs(16);
   DeviceBuffer<float> f(16);
   auto call = [&](AttentionShape s, int rows, int max_len) {
-    attention(s, b.get(), KvView{b.get(), b.get(), 8}, i.get(), i.get(), rows, max_len, f.get(),
+    attention(s, b.get(), KvView{b.get(), b.get()}, seqs.get(), i.get(), rows, max_len, f.get(),
               b.get(), nullptr);
   };
   EXPECT_THROW(call({6, 4, 32}, 1, 8), std::invalid_argument);  // Heads do not group evenly.
   EXPECT_THROW(call({4, 4, 20}, 1, 8), std::invalid_argument);  // head_dim.
   EXPECT_THROW(call({4, 4, 32}, kMaxRows + 1, 8), std::invalid_argument);
-  EXPECT_THROW(call({4, 4, 32}, 1, 9), std::invalid_argument);  // Beyond the cache capacity.
+  EXPECT_THROW(call({4, 4, 32}, 1, 0), std::invalid_argument);  // No length.
 }
 
 }  // namespace

@@ -60,6 +60,7 @@ add_library(nanoinfer
   src/model/qwen2.cpp
   src/runtime/generate.cpp
   src/runtime/greedy.cpp
+  src/runtime/kv_cache.cpp
   src/version.cpp
 )
 target_include_directories(nanoinfer PUBLIC include)
@@ -86,6 +87,8 @@ if(BUILD_TESTING)
     tests/device_weights_test.cpp
     tests/generate_test.cpp
     tests/greedy_test.cpp
+    tests/kv_cache_test.cpp
+    tests/kv_fork_test.cpp
   )
   target_include_directories(nanoinfer_gpu_tests PRIVATE tests)
   target_link_libraries(nanoinfer_gpu_tests PRIVATE nanoinfer GTest::gtest_main)

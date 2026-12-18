@@ -13,6 +13,7 @@
 #include "nanoinfer/model/device_weights.h"
 #include "nanoinfer/model/qwen2.h"
 #include "nanoinfer/runtime/greedy.h"
+#include "nanoinfer/runtime/kv_cache.h"
 
 namespace nanoinfer::runtime {
 
@@ -69,15 +70,23 @@ void generate(const GenerateOptions& options, std::ostream& log) {
   if (prompt > kMaxCapacity || max_new > kMaxCapacity - prompt) {
     throw std::runtime_error("the token limit is too large");
   }
-  // Refuses a length that the model or the device memory cannot take.
-  model::Qwen2 model(model::load_qwen2(options.model_dir), static_cast<int>(prompt + max_new));
+  // Each step refuses a length that the model or the device memory cannot take, naming the sizes.
+  const int capacity = static_cast<int>(prompt + max_new);
+  model::Qwen2Weights weights = model::load_qwen2(options.model_dir);
+  const std::size_t weight_bytes = weights.storage.allocated_bytes();
+  KvCache cache(weights.config, {.capacity = capacity});
+  model::Qwen2 model(std::move(weights), capacity);
+  log << "device memory: weights " << (weight_bytes >> 20) << " MiB, KV cache "
+      << (KvCache::bytes(model.config(), {.capacity = capacity}) >> 20) << " MiB, buffers "
+      << (model::Qwen2::workspace_bytes(model.config(), capacity) >> 20) << " MiB\n";
 
   fs::create_directories(options.out_dir);
   const fs::path partial_path = options.out_dir / "outputs.jsonl.partial";
   std::ofstream out(partial_path);
   for (std::size_t i = 0; i < spec.queries.size(); ++i) {
     const io::Query& q = spec.queries[i];
-    const Generation g = greedy_decode(model, q.prompt_ids, spec.eos_ids, max_new);
+    const Generation g =
+        greedy_decode(model, cache, cache.main(0), q.prompt_ids, spec.eos_ids, max_new);
     io::JsonWriter w;
     w.begin_object().key("query_id").value(q.query_id).key("output_ids").array(g.output_ids);
     w.key("finish_reason").value(finish_reason_name(g.finish_reason)).end_object();

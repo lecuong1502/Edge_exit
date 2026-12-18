@@ -13,11 +13,13 @@
 //     and weighted values in token order, relative to the chunk's own largest score. The chunks
 //     are then rescaled to the largest score overall and added in chunk order.
 //   - `max_len` sets only the grid size. Blocks past a row's position do nothing.
+//   - Where a token's key and value are stored (nanoinfer/kernels/kv_layout.h) changes no sum.
 
 #include <cstddef>
 #include <cstdint>
 
 #include "nanoinfer/kernels/kernel.h"
+#include "nanoinfer/kernels/kv_layout.h"
 
 namespace nanoinfer::kernels {
 
@@ -27,24 +29,18 @@ struct AttentionShape {
   int head_dim = 0;  // A multiple of 32, at most 256.
 };
 
-// Keys (already rotated) and values of every sequence: [slots, capacity, kv_heads, head_dim].
-struct KvView {
-  const Bf16* k = nullptr;  // 8-byte aligned.
-  const Bf16* v = nullptr;
-  int capacity = 0;  // Tokens per slot.
-};
-
 // FP32 values of scratch that attention() needs.
 std::size_t attention_scratch_size(const AttentionShape& s, int rows, int max_len);
 
-// q, y: [rows, heads, head_dim]. slots, positions: [rows]: which sequence a row
-// belongs to, and its position in it. Positions live on the device, so a captured CUDA graph can
-// be replayed for the next token.
+// q, y: [rows, heads, head_dim]. sequences, positions: [rows]: where the tokens of a row's
+// sequence are, and the row's position in it. Both live on the device, so a captured CUDA graph
+// can be replayed for the next token.
 //
-// max_len is an upper bound on position + 1 over the rows, at most kv.capacity. A row with a
-// position outside [0, max_len) is filled with NaN, never computed over a truncated cache.
-void attention(const AttentionShape& s, const Bf16* q, const KvView& kv, const std::int32_t* slots,
-               const std::int32_t* positions, int rows, int max_len, float* scratch, Bf16* y,
-               cudaStream_t stream);
+// max_len is an upper bound on position + 1 over the rows. A row whose position is outside
+// [0, max_len) or past its sequence's rows is filled with NaN, never computed over a truncated
+// cache.
+void attention(const AttentionShape& s, const Bf16* q, const KvView& kv,
+               const KvSequence* sequences, const std::int32_t* positions, int rows, int max_len,
+               float* scratch, Bf16* y, cudaStream_t stream);
 
 }  // namespace nanoinfer::kernels

@@ -31,12 +31,14 @@ struct Partials {
 // so each key and value is read once per row.
 template <int HeadsPerKv>
 __global__ void chunk_kernel(const Bf16* __restrict__ q, KvView kv,
-                             const std::int32_t* __restrict__ slots,
+                             const KvSequence* __restrict__ sequences,
                              const std::int32_t* __restrict__ positions, AttentionShape s,
                              int max_len, float scale, Partials out) {
   const int chunk = blockIdx.x, kv_head = blockIdx.y, row = blockIdx.z;
   const int position = positions[row];
-  if (position < 0 || position >= max_len) return;  // merge_kernel writes the NaNs.
+  const KvSequence sequence = sequences[row];
+  // merge_kernel writes the NaNs.
+  if (position < 0 || position >= max_len || kv_row(sequence, position) < 0) return;
   const int first = chunk * kChunk;
   const int n = min(kChunk, position + 1 - first);
   if (n <= 0) return;
@@ -44,6 +46,7 @@ __global__ void chunk_kernel(const Bf16* __restrict__ q, KvView kv,
   __shared__ float query[HeadsPerKv][kMaxHeadDim];
   __shared__ float weight[HeadsPerKv][kChunk];  // Scores first, then weights.
   __shared__ float top[HeadsPerKv];
+  __shared__ std::size_t offset[kChunk];  // Of each token's key and value for this KV head.
   const int tid = threadIdx.x, warp = tid / kLanes, lane = tid % kLanes;
   const int dim = s.head_dim;
 
@@ -53,12 +56,12 @@ __global__ void chunk_kernel(const Bf16* __restrict__ q, KvView kv,
   __syncthreads();
 
   const std::size_t stride = static_cast<std::size_t>(s.kv_heads) * dim;  // One token.
-  const std::size_t origin =
-      (static_cast<std::size_t>(slots[row]) * kv.capacity + first) * stride + kv_head * dim;
+  if (tid < n) offset[tid] = kv_row(sequence, first + tid) * stride + kv_head * dim;
+  __syncthreads();
 
   // Scores: each warp takes every kWarps-th token.
   for (int t = warp; t < n; t += kWarps) {
-    const Bf16* key = kv.k + origin + t * stride;
+    const Bf16* key = kv.k + offset[t];
     float acc[HeadsPerKv] = {};
     for (int i = lane * kLoad; i < dim; i += kLanes * kLoad) {
       const uint2 u = *reinterpret_cast<const uint2*>(key + i);
@@ -105,7 +108,7 @@ __global__ void chunk_kernel(const Bf16* __restrict__ q, KvView kv,
   for (int d = tid; d < dim; d += kThreads) {
     float acc[HeadsPerKv] = {};
     for (int t = 0; t < n; ++t) {
-      const float v = to_float(kv.v[origin + t * stride + d]);
+      const float v = to_float(kv.v[offset[t] + d]);
 #pragma unroll
       for (int g = 0; g < HeadsPerKv; ++g) acc[g] = fmaf(weight[g][t], v, acc[g]);
     }
@@ -116,13 +119,14 @@ __global__ void chunk_kernel(const Bf16* __restrict__ q, KvView kv,
 static_assert(kChunk <= kThreads, "each token's weight is computed by its own thread");
 
 // One block per (head, row): adds the chunks and normalizes.
-__global__ void merge_kernel(Partials in, const std::int32_t* __restrict__ positions,
-                             AttentionShape s, int max_len, Bf16* __restrict__ y) {
+__global__ void merge_kernel(Partials in, const KvSequence* __restrict__ sequences,
+                             const std::int32_t* __restrict__ positions, AttentionShape s,
+                             int max_len, Bf16* __restrict__ y) {
   const int head = blockIdx.x, row = blockIdx.y, tid = threadIdx.x;
   const int dim = s.head_dim;
   const std::size_t head_row = static_cast<std::size_t>(row) * s.heads + head;
   const int position = positions[row];
-  if (position < 0 || position >= max_len) {
+  if (position < 0 || position >= max_len || kv_row(sequences[row], position) < 0) {
     for (int d = tid; d < dim; d += kThreads) y[head_row * dim + d] = Bf16{kBf16NanBits};
     return;
   }
@@ -160,15 +164,15 @@ std::size_t attention_scratch_size(const AttentionShape& s, int rows, int max_le
   return static_cast<std::size_t>(rows) * s.heads * div_ceil(max_len, kChunk) * (2 + s.head_dim);
 }
 
-void attention(const AttentionShape& s, const Bf16* q, const KvView& kv, const std::int32_t* slots,
-               const std::int32_t* positions, int rows, int max_len, float* scratch, Bf16* y,
-               cudaStream_t stream) {
+void attention(const AttentionShape& s, const Bf16* q, const KvView& kv,
+               const KvSequence* sequences, const std::int32_t* positions, int rows, int max_len,
+               float* scratch, Bf16* y, cudaStream_t stream) {
   require(s.kv_heads > 0 && s.heads > 0 && s.heads % s.kv_heads == 0,
           "attention: heads must be a multiple of kv_heads");
   require(s.head_dim > 0 && s.head_dim % kLanes == 0 && s.head_dim <= kMaxHeadDim,
           "attention: head_dim must be a multiple of 32, at most 256");
   require(rows >= 1 && rows <= kMaxRows, "attention: rows must be in [1, kMaxRows]");
-  require(max_len >= 1 && max_len <= kv.capacity, "attention: max_len must be in [1, kv.capacity]");
+  require(max_len >= 1, "attention: max_len must be at least 1");
   require(reinterpret_cast<std::uintptr_t>(kv.k) % sizeof(uint2) == 0,
           "attention: keys must be 8-byte aligned");
 
@@ -182,7 +186,7 @@ void attention(const AttentionShape& s, const Bf16* q, const KvView& kv, const s
   const dim3 grid(chunks, s.kv_heads, rows);
   auto run_chunks = [&]<int HeadsPerKv>() {
     chunk_kernel<HeadsPerKv>
-        <<<grid, kThreads, 0, stream>>>(q, kv, slots, positions, s, max_len, scale, partials);
+        <<<grid, kThreads, 0, stream>>>(q, kv, sequences, positions, s, max_len, scale, partials);
   };
   switch (s.heads / s.kv_heads) {
     case 1:
@@ -198,7 +202,8 @@ void attention(const AttentionShape& s, const Bf16* q, const KvView& kv, const s
       require(false, "attention: heads / kv_heads must be 1, 2, or 6");
   }
   check_launch("attention");
-  merge_kernel<<<dim3(s.heads, rows), kThreads, 0, stream>>>(partials, positions, s, max_len, y);
+  merge_kernel<<<dim3(s.heads, rows), kThreads, 0, stream>>>(partials, sequences, positions, s,
+                                                             max_len, y);
   check_launch("attention merge");
 }
 
