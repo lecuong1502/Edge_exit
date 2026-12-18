@@ -29,8 +29,8 @@ class Qwen2 {
   Qwen2(Qwen2Weights weights, int max_length);
 
   // Runs 1 to kMaxRows consecutive tokens of sequence `s`, the first at position
-  // `first_position`, and writes their keys and values into `cache` (KvCache::write() states what
-  // it accepts: going back to an earlier position restarts from there). Throws
+  // `first_position`, and writes their keys and values into `cache` (KvCache::check_write() states
+  // what it accepts; going back to an earlier position restarts from there). Throws
   // std::invalid_argument on a token outside the vocabulary, a position at or past max_length, a
   // cache made for another model, or a write the cache refuses.
   void forward(runtime::KvCache& cache, runtime::KvCache::Sequence s,

@@ -38,7 +38,7 @@ __global__ void chunk_kernel(const Bf16* __restrict__ q, KvView kv,
   const int position = positions[row];
   const KvSequence sequence = sequences[row];
   // merge_kernel writes the NaNs.
-  if (position < 0 || position >= max_len || kv_row(sequence, position) < 0) return;
+  if (position < 0 || position >= max_len || kv_entry(sequence, position) < 0) return;
   const int first = chunk * kChunk;
   const int n = min(kChunk, position + 1 - first);
   if (n <= 0) return;
@@ -56,7 +56,7 @@ __global__ void chunk_kernel(const Bf16* __restrict__ q, KvView kv,
   __syncthreads();
 
   const std::size_t stride = static_cast<std::size_t>(s.kv_heads) * dim;  // One token.
-  if (tid < n) offset[tid] = kv_row(sequence, first + tid) * stride + kv_head * dim;
+  if (tid < n) offset[tid] = kv_entry(sequence, first + tid) * stride + kv_head * dim;
   __syncthreads();
 
   // Scores: each warp takes every kWarps-th token.
@@ -126,7 +126,7 @@ __global__ void merge_kernel(Partials in, const KvSequence* __restrict__ sequenc
   const int dim = s.head_dim;
   const std::size_t head_row = static_cast<std::size_t>(row) * s.heads + head;
   const int position = positions[row];
-  if (position < 0 || position >= max_len || kv_row(sequences[row], position) < 0) {
+  if (position < 0 || position >= max_len || kv_entry(sequences[row], position) < 0) {
     for (int d = tid; d < dim; d += kThreads) y[head_row * dim + d] = Bf16{kBf16NanBits};
     return;
   }

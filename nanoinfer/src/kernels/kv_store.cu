@@ -16,10 +16,9 @@ __global__ void kv_store_kernel(const Bf16* __restrict__ x, int width,
   const int i = blockIdx.x * kThreads + threadIdx.x;
   const KvSequence s = sequences[row];
   const int position = positions[row];
-  const int cache_row = kv_row(s, position);
-  if (i >= width || position < s.shared || cache_row < 0) return;
-  cache[static_cast<std::size_t>(cache_row) * width + i] =
-      x[static_cast<std::size_t>(row) * width + i];
+  const int entry = kv_entry(s, position);
+  if (i >= width || position < s.shared || entry < 0) return;
+  cache[static_cast<std::size_t>(entry) * width + i] = x[static_cast<std::size_t>(row) * width + i];
 }
 
 }  // namespace

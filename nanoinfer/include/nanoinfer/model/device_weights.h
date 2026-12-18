@@ -40,6 +40,9 @@ class DeviceWeights {
   // CUDA call fails.
   static DeviceWeights upload(const io::WeightSet& weights, std::span<const std::string> names);
 
+  // Device memory upload() would allocate, padding included. Throws as upload() on the names.
+  static std::size_t bytes_needed(const io::WeightSet& weights, std::span<const std::string> names);
+
   DeviceWeights() = default;
   ~DeviceWeights();
   DeviceWeights(DeviceWeights&& other) noexcept;
@@ -83,5 +86,8 @@ struct Qwen2Weights {
 // Reads config.json, checks the weight files against the Qwen2 layout (BF16 for now), and
 // uploads them to the current CUDA device.
 Qwen2Weights load_qwen2(const std::filesystem::path& model_dir);
+
+// Device memory load_qwen2() would allocate, from the file headers alone; nothing is uploaded.
+std::size_t qwen2_weight_bytes(const std::filesystem::path& model_dir);
 
 }  // namespace nanoinfer::model

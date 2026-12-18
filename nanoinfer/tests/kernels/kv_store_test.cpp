@@ -50,8 +50,9 @@ TEST_F(KvStoreGolden, T1AttentionOverStoredTokensWithinTolerance) {
   expect_close(load(name + "/o"), y.host());
 }
 
-// A side branch owns rows 4 and 5, for its tokens 3 and 4; tokens 0 to 2 are another sequence's.
-TEST(KvStore, WritesOnlyIntoTheSequencesOwnRows) {
+// A side branch owns entries 4 and 5, for its tokens 3 and 4; tokens 0 to 2 are another
+// sequence's.
+TEST(KvStore, WritesOnlyIntoTheSequencesOwnEntries) {
   constexpr int kWidth = 300;
   const KvSequence branch{.shared_first = 0, .shared = 3, .own_first = 4, .own_capacity = 2};
   const KvSequence first{.own_first = 0, .own_capacity = 4};
@@ -59,8 +60,8 @@ TEST(KvStore, WritesOnlyIntoTheSequencesOwnRows) {
   const DeviceBuffer<Bf16> d_x(x);
   const DeviceBuffer<KvSequence> seqs(
       std::vector<KvSequence>{branch, branch, branch, branch, first, first});
-  // Kept: branch token 4 (row 5) and first token 1 (row 1). Dropped: a shared token, a token past
-  // the branch's rows, and positions outside the first sequence.
+  // Kept: branch token 4 (entry 5) and first token 1 (entry 1). Dropped: a shared token, a token
+  // past the branch's entries, and positions outside the first sequence.
   const DeviceBuffer<std::int32_t> positions(std::vector<std::int32_t>{4, 2, 5, -1, 1, 4});
   DeviceBuffer<Bf16> cache(6 * kWidth);
   auto want = cache.host();

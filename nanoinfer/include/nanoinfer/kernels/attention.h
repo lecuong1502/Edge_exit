@@ -37,7 +37,7 @@ std::size_t attention_scratch_size(const AttentionShape& s, int rows, int max_le
 // can be replayed for the next token.
 //
 // max_len is an upper bound on position + 1 over the rows. A row whose position is outside
-// [0, max_len) or past its sequence's rows is filled with NaN, never computed over a truncated
+// [0, max_len) or past its sequence's entries is filled with NaN, never computed over a truncated
 // cache.
 void attention(const AttentionShape& s, const Bf16* q, const KvView& kv,
                const KvSequence* sequences, const std::int32_t* positions, int rows, int max_len,

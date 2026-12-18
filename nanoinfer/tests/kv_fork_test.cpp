@@ -6,6 +6,8 @@
 
 #include <algorithm>
 #include <cstring>
+#include <map>
+#include <optional>
 #include <stdexcept>
 #include <vector>
 
@@ -61,28 +63,63 @@ class KvFork : public ::testing::Test {
     return out;
   }
 
+  std::map<int, Logits> last_;  // The last logits of each branch, by cache index.
   Qwen2 model_{load_qwen2(write_runnable_qwen2("kv_fork")), kCapacity + kBranchCapacity};
   // Not a multiple of 64 (attention's chunk) or 16 (rows per call).
   const std::vector<std::int32_t> prompt_ = tokens(99, 1);
 };
 
 // Decodes the main sequence greedily, 30 tokens after the prompt. In the second run, side branches
-// fork during decoding: one is discarded at once, one stays live while the main sequence goes on.
+// fork during decoding, some well before the main sequence's last token, so that a branch writing
+// into the main sequence's rows would change tokens the main sequence has already stored. One
+// branch is discarded at once; one stays live and decodes again after the main sequence has gone
+// on. Each branch's logits must also equal those of the same tokens in one piece.
 TEST_F(KvFork, SideBranchesLeaveTheMainSequenceBitwiseUnchanged) {
+  struct Branch {
+    KvCache::Sequence handle;
+    std::vector<std::int32_t> ids;  // The main sequence's tokens up to the fork, then its own.
+  };
+  // Runs `n` greedy tokens on `b` after a 5-token suffix (on its first call), and checks every
+  // row against the same tokens run in one piece on a fresh cache.
+  auto decode_branch = [&](KvCache& cache, Branch& b, int n) {
+    std::vector<Logits> z;
+    if (b.ids.size() == static_cast<std::size_t>(cache.length(b.handle))) {
+      const auto suffix = tokens(5, static_cast<int>(b.ids.size()));
+      z = run(cache, b.handle, suffix, static_cast<int>(b.ids.size()));
+      b.ids.insert(b.ids.end(), suffix.begin(), suffix.end());
+    }
+    for (int i = 0; i < n; ++i) {
+      const std::int32_t next = most_likely(z.empty() ? last_[b.handle.index] : z.back());
+      z = run(cache, b.handle, {next}, static_cast<int>(b.ids.size()));
+      b.ids.push_back(next);
+    }
+    last_[b.handle.index] = z.back();
+    KvCache fresh(model_.config(), {.capacity = kCapacity + kBranchCapacity});
+    const auto want = run(fresh, fresh.main(0), b.ids, 0);
+    EXPECT_EQ(std::memcmp(want.back().data(), z.back().data(), z.back().size() * sizeof(float)), 0)
+        << "branch of " << b.ids.size() << " tokens";
+  };
   auto decode = [&](KvCache& cache, bool with_branches) {
     const auto main = cache.main(0);
     std::vector<Logits> logits = run(cache, main, prompt_, 0);
     std::vector<std::int32_t> ids = prompt_;
+    std::optional<Branch> live;
     for (int step = 0; step < 30; ++step) {
       if (with_branches && (step == 3 || step == 10 || step == 20)) {
-        const int fork = static_cast<int>(ids.size()) - 1;
-        const auto branch = cache.fork(main, fork);
-        // A suffix in one call, then greedy tokens one at a time.
-        auto z = run(cache, branch, tokens(5, step), fork + 1);
-        for (int i = 0; i < 10; ++i) {
-          z = run(cache, branch, {most_likely(z.back())}, fork + 6 + i);
+        const int back = step == 3 ? 1 : step == 10 ? 4 : 7;  // Tokens after the fork.
+        const int fork = static_cast<int>(ids.size()) - 1 - back;
+        Branch b{cache.fork(main, fork), {ids.begin(), ids.begin() + fork + 1}};
+        decode_branch(cache, b, 10);
+        if (step == 10) {
+          live = b;
+        } else {
+          cache.discard(b.handle);
         }
-        if (step != 10) cache.discard(branch);
+      }
+      if (with_branches && live && step == 25) {
+        decode_branch(cache, *live, 8);  // The main sequence is now 15 tokens past its fork.
+        cache.discard(live->handle);
+        live.reset();
       }
       ids.push_back(most_likely(logits.back()));
       const auto z = run(cache, main, {ids.back()}, static_cast<int>(ids.size()) - 1);

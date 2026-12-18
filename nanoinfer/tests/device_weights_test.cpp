@@ -57,6 +57,18 @@ TEST(DeviceWeights, UploadsATinyQwen2ModelExactly) {
   EXPECT_NE(w.lm_head.data, w.embed_tokens.data);
 }
 
+// The memory check before loading must ask for exactly what loading allocates.
+TEST(DeviceWeights, KnowsTheSizeOfAModelBeforeUploadingIt) {
+  for (const bool tied : {false, true}) {
+    const auto dir = nanoinfer::test_support::write_tiny_qwen2("dev_size", tied);
+    EXPECT_EQ(nanoinfer::model::qwen2_weight_bytes(dir), load_qwen2(dir).storage.allocated_bytes());
+  }
+  const auto dir = nanoinfer::test_support::write_tiny_qwen2("dev_size_pad");
+  const std::vector<std::string> names = {"model.norm.weight", "model.embed_tokens.weight"};
+  EXPECT_EQ(DeviceWeights::bytes_needed(WeightSet::open(dir), names),
+            2 * DeviceWeights::kAlignment);
+}
+
 TEST(DeviceWeights, TiedLmHeadSharesTheEmbeddings) {
   const auto dir = nanoinfer::test_support::write_tiny_qwen2("dev_tied", /*tied=*/true);
   const Qwen2Weights w = load_qwen2(dir);

@@ -27,7 +27,7 @@ struct Cache {
   KvView view() const { return {k.get(), v.get()}; }
 };
 
-// Rows of sequences that each have their own `capacity` rows of the cache, one after the other.
+// Sequences that each have `capacity` entries of the cache, one after the other.
 std::vector<KvSequence> in_slots(const std::vector<std::int32_t>& slots, int capacity) {
   std::vector<KvSequence> out;
   for (const int slot : slots)
@@ -157,7 +157,8 @@ TEST_P(Attention, APositionBeyondTheLengthBoundGivesNan) {
   }
 }
 
-// A side branch reads its first `shared` tokens from slot 0 and the rest from rows past both slots.
+// A side branch reads its first `shared` tokens from slot 0 and the rest from entries past both
+// slots.
 // It must give the bits of the same tokens stored in one piece, wherever the fork falls in a chunk.
 TEST_P(Attention, AForkedSequenceGivesTheBitsOfTheSameTokensInOnePiece) {
   const std::size_t token = static_cast<std::size_t>(s_.kv_heads) * s_.head_dim;
@@ -190,7 +191,7 @@ TEST_P(Attention, AForkedSequenceGivesTheBitsOfTheSameTokensInOnePiece) {
   }
 }
 
-TEST_P(Attention, APositionPastItsOwnRowsGivesNan) {
+TEST_P(Attention, APositionPastItsOwnEntriesGivesNan) {
   const KvSequence fork{.shared_first = 0, .shared = 10, .own_first = kCapacity, .own_capacity = 5};
   const auto q = random_bf16(2 * row_size(), 28);
   const auto y = to_floats(run(s_, q, kv_->view(), {fork, fork}, {14, 15}, 100));

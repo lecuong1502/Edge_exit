@@ -7,6 +7,7 @@
 #include <string>
 
 #include "nanoinfer/device.h"
+#include "nanoinfer/device_array.h"
 #include "nanoinfer/io/json.h"
 #include "nanoinfer/io/run_spec.h"
 #include "nanoinfer/model/config.h"
@@ -70,15 +71,27 @@ void generate(const GenerateOptions& options, std::ostream& log) {
   if (prompt > kMaxCapacity || max_new > kMaxCapacity - prompt) {
     throw std::runtime_error("the token limit is too large");
   }
-  // Each step refuses a length that the model or the device memory cannot take, naming the sizes.
+  // Fail before the slow weight upload if the whole run cannot fit (docs/SPEC.md §4.5).
   const int capacity = static_cast<int>(prompt + max_new);
-  model::Qwen2Weights weights = model::load_qwen2(options.model_dir);
-  const std::size_t weight_bytes = weights.storage.allocated_bytes();
-  KvCache cache(weights.config, {.capacity = capacity});
-  model::Qwen2 model(std::move(weights), capacity);
-  log << "device memory: weights " << (weight_bytes >> 20) << " MiB, KV cache "
-      << (KvCache::bytes(model.config(), {.capacity = capacity}) >> 20) << " MiB, buffers "
-      << (model::Qwen2::workspace_bytes(model.config(), capacity) >> 20) << " MiB\n";
+  const KvCacheSize kv_size{.capacity = capacity};
+  const model::ModelConfig config = model::load_model_config(options.model_dir);
+  if (capacity > config.max_position_embeddings) {
+    throw std::runtime_error("a prompt of " + std::to_string(prompt) + " tokens and " +
+                             std::to_string(max_new) + " new tokens exceed the model's " +
+                             std::to_string(config.max_position_embeddings) + " positions");
+  }
+  auto mib = [](std::size_t bytes) { return std::to_string(bytes >> 20) + " MiB"; };
+  const std::size_t weights = model::qwen2_weight_bytes(options.model_dir);
+  const std::size_t kv = KvCache::bytes(config, kv_size);
+  const std::size_t buffers = model::Qwen2::workspace_bytes(config, capacity);
+  const std::string memory = "weights " + mib(weights) + ", KV cache for " +
+                             std::to_string(capacity) + " tokens " + mib(kv) + ", buffers " +
+                             mib(buffers);
+  require_free_memory(weights + kv + buffers, "this run (" + memory + ")");
+  log << "device memory: " << memory << "\n";
+
+  model::Qwen2 model(model::load_qwen2(options.model_dir), capacity);
+  KvCache cache(model.config(), kv_size);
 
   fs::create_directories(options.out_dir);
   const fs::path partial_path = options.out_dir / "outputs.jsonl.partial";

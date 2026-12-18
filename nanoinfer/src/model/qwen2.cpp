@@ -115,7 +115,7 @@ void Qwen2::forward(runtime::KvCache& cache, runtime::KvCache::Sequence s,
   }
   std::array<kernels::KvSequence, kMaxRows> sequences{};
   try {
-    sequences.fill(cache.write(s, first_position, rows));  // Checked last: it records the write.
+    sequences.fill(cache.check_write(s, first_position, rows));
   } catch (const std::invalid_argument& e) {
     throw std::invalid_argument(std::string("Qwen2: ") + e.what());
   }
@@ -138,6 +138,7 @@ void Qwen2::forward(runtime::KvCache& cache, runtime::KvCache::Sequence s,
   kernels::rmsnorm(hidden_.get(), bf16(weights_.final_norm), hidden, rows,
                    static_cast<float>(c.rms_norm_eps), hidden_.get(), kStream);
   rows_ = rows;
+  cache.write(s, first_position, rows);  // Only once every kernel has been launched.
 }
 
 void Qwen2::attention_block(runtime::KvCache& cache, std::size_t layer, int rows, int max_len) {

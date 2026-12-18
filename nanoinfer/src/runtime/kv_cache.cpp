@@ -13,17 +13,17 @@ void require(bool ok, const std::string& what) {
   if (!ok) throw std::invalid_argument("KvCache: " + what);
 }
 
-// Token rows of every sequence and branch, or throws.
-std::size_t total_rows(const KvCacheSize& s) {
+// Entries of every sequence and branch, or throws.
+std::size_t total_entries(const KvCacheSize& s) {
   require(s.sequences >= 1 && s.capacity >= 1, "needs at least one sequence of at least one token");
   require(s.branches >= 0 && (s.branches == 0 || s.branch_capacity >= 1),
           "side branches need at least one token each");
-  const std::int64_t rows =
+  const std::int64_t entries =
       std::int64_t{s.sequences} * s.capacity + std::int64_t{s.branches} * s.branch_capacity;
-  require(rows <= std::numeric_limits<int>::max() &&
+  require(entries <= std::numeric_limits<int>::max() &&
               s.capacity <= std::numeric_limits<int>::max() - s.branch_capacity,
-          "more rows than an int can count");
-  return static_cast<std::size_t>(rows);
+          "more entries than an int can count");
+  return static_cast<std::size_t>(entries);
 }
 
 std::string describe(const KvCacheSize& s) {
@@ -39,7 +39,7 @@ std::string describe(const KvCacheSize& s) {
 }  // namespace
 
 std::size_t KvCache::bytes(const model::ModelConfig& config, const KvCacheSize& size) {
-  return static_cast<std::size_t>(config.num_layers) * 2 * total_rows(size) *
+  return static_cast<std::size_t>(config.num_layers) * 2 * total_entries(size) *
          static_cast<std::size_t>(config.kv_dim()) * sizeof(kernels::Bf16);
 }
 
@@ -47,26 +47,26 @@ KvCache::KvCache(const model::ModelConfig& config, const KvCacheSize& size)
     : layers_(static_cast<int>(config.num_layers)),
       width_(static_cast<int>(config.kv_dim())),
       size_(size),
-      rows_(total_rows(size)) {
+      entries_(total_entries(size)) {
   const std::size_t n = bytes(config, size);
   require_free_memory(n, describe(size));
   data_ = DeviceArray<kernels::Bf16>(n / sizeof(kernels::Bf16));
-  slots_.resize(static_cast<std::size_t>(size.sequences) + size.branches);
+  states_.resize(static_cast<std::size_t>(size.sequences) + size.branches);
   for (int i = 0; i < size.sequences; ++i) {
-    slots_[i].where = {.own_first = i * size.capacity, .own_capacity = size.capacity};
-    slots_[i].live = true;
+    states_[i].layout = {.own_first = i * size.capacity, .own_capacity = size.capacity};
+    states_[i].live = true;
   }
 }
 
-KvCache::Slot& KvCache::slot(Sequence s) {
-  return const_cast<Slot&>(static_cast<const KvCache*>(this)->slot(s));
+KvCache::State& KvCache::state(Sequence s) {
+  return const_cast<State&>(static_cast<const KvCache*>(this)->state(s));
 }
 
-const KvCache::Slot& KvCache::slot(Sequence s) const {
-  require(s.index >= 0 && s.index < static_cast<int>(slots_.size()) && slots_[s.index].live &&
-              slots_[s.index].generation == s.generation,
+const KvCache::State& KvCache::state(Sequence s) const {
+  require(s.index >= 0 && s.index < static_cast<int>(states_.size()) && states_[s.index].live &&
+              states_[s.index].generation == s.generation,
           "the sequence is not live: discarded, or never forked");
-  return slots_[s.index];
+  return states_[s.index];
 }
 
 KvCache::Sequence KvCache::main(int i) const {
@@ -75,19 +75,20 @@ KvCache::Sequence KvCache::main(int i) const {
 }
 
 KvCache::Sequence KvCache::fork(Sequence parent, int fork_position) {
-  const Slot& p = slot(parent);
+  require(size_.branches > 0, "the cache has no side branches");
+  const State& p = state(parent);
   require(parent.index < size_.sequences, "a side branch forks only from a main sequence");
   require(fork_position >= 0 && fork_position < p.length,
           "cannot fork after position " + std::to_string(fork_position) + " of a sequence of " +
               std::to_string(p.length) + " tokens");
-  for (int i = size_.sequences; i < static_cast<int>(slots_.size()); ++i) {
-    Slot& b = slots_[i];
+  for (int i = size_.sequences; i < static_cast<int>(states_.size()); ++i) {
+    State& b = states_[i];
     if (b.live) continue;
     const int branch = i - size_.sequences;
-    b.where = {.shared_first = p.where.own_first,
-               .shared = fork_position + 1,
-               .own_first = size_.sequences * size_.capacity + branch * size_.branch_capacity,
-               .own_capacity = size_.branch_capacity};
+    b.layout = {.shared_first = p.layout.own_first,
+                .shared = fork_position + 1,
+                .own_first = size_.sequences * size_.capacity + branch * size_.branch_capacity,
+                .own_capacity = size_.branch_capacity};
     b.length = fork_position + 1;
     b.parent = parent.index;
     b.live = true;
@@ -98,53 +99,53 @@ KvCache::Sequence KvCache::fork(Sequence parent, int fork_position) {
 }
 
 void KvCache::discard(Sequence branch) {
-  Slot& b = slot(branch);
+  State& b = state(branch);
   require(branch.index >= size_.sequences, "only a side branch can be discarded");
   b.live = false;
   b.parent = -1;
   ++b.generation;
 }
 
-kernels::KvSequence KvCache::write(Sequence s, int first_position, int rows) {
-  Slot& w = slot(s);
+kernels::KvSequence KvCache::check_write(Sequence s, int first_position, int tokens) const {
+  const State& w = state(s);
   const auto first = std::int64_t{first_position};
-  require(rows >= 1, "a write needs at least one token");
-  require(first >= w.where.shared && first <= w.length,
+  require(tokens >= 1, "a write needs at least one token");
+  require(first >= w.layout.shared && first <= w.length,
           "position " + std::to_string(first) + " cannot be written to a sequence that holds " +
-              std::to_string(w.length) + " tokens, of which " + std::to_string(w.where.shared) +
+              std::to_string(w.length) + " tokens, of which " + std::to_string(w.layout.shared) +
               " are shared with its parent");
-  require(first + rows <= std::int64_t{w.where.shared} + w.where.own_capacity,
-          "positions " + std::to_string(first) + " to " + std::to_string(first + rows - 1) +
-              " are past the sequence's " + std::to_string(w.where.shared + w.where.own_capacity) +
-              " tokens");
-  for (const Slot& b : slots_) {
+  require(first + tokens <= std::int64_t{w.layout.shared} + w.layout.own_capacity,
+          "positions " + std::to_string(first) + " to " + std::to_string(first + tokens - 1) +
+              " are past the sequence's " +
+              std::to_string(w.layout.shared + w.layout.own_capacity) + " tokens");
+  for (const State& b : states_) {
     if (b.live && b.parent == s.index) {
-      require(first >= b.where.shared, "position " + std::to_string(first) +
-                                           " is in the prefix of a live side branch forked after "
-                                           "position " +
-                                           std::to_string(b.where.shared - 1));
+      require(first >= b.layout.shared, "position " + std::to_string(first) +
+                                            " is in the prefix of a live side branch forked after "
+                                            "position " +
+                                            std::to_string(b.layout.shared - 1));
     }
   }
-  w.length = first_position + rows;
-  return w.where;
+  return w.layout;
 }
 
-int KvCache::length(Sequence s) const { return slot(s).length; }
+void KvCache::write(Sequence s, int first_position, int tokens) {
+  check_write(s, first_position, tokens);
+  state(s).length = first_position + tokens;
+}
+
+int KvCache::length(Sequence s) const { return state(s).length; }
 
 int KvCache::capacity(Sequence s) const {
-  const Slot& w = slot(s);
-  return w.where.shared + w.where.own_capacity;
-}
-
-int KvCache::max_length() const {
-  return size_.capacity + (size_.branches > 0 ? size_.branch_capacity : 0);
+  const State& w = state(s);
+  return w.layout.shared + w.layout.own_capacity;
 }
 
 kernels::Bf16* KvCache::keys(std::size_t layer) {
   require(layer < static_cast<std::size_t>(layers_), "no such layer");
-  return data_.get() + 2 * layer * rows_ * width_;
+  return data_.get() + 2 * layer * entries_ * width_;
 }
 
-kernels::Bf16* KvCache::values(std::size_t layer) { return keys(layer) + rows_ * width_; }
+kernels::Bf16* KvCache::values(std::size_t layer) { return keys(layer) + entries_ * width_; }
 
 }  // namespace nanoinfer::runtime

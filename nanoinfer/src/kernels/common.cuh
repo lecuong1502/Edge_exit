@@ -30,9 +30,9 @@ inline void check_launch(const char* kernel) {
   }
 }
 
-// The cache row of token t of a sequence (nanoinfer/kernels/kv_layout.h), or -1 if t is not one of
-// its tokens.
-__device__ __forceinline__ int kv_row(const KvSequence& s, int t) {
+// The cache entry of token t of a sequence (nanoinfer/kernels/kv_layout.h), or -1 if t is not one
+// of its tokens.
+__device__ __forceinline__ int kv_entry(const KvSequence& s, int t) {
   if (t < 0 || t >= s.shared + s.own_capacity) return -1;
   return t < s.shared ? s.shared_first + t : s.own_first + (t - s.shared);
 }
