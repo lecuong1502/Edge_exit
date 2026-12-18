@@ -7,12 +7,14 @@
 #include <string>
 
 #include "nanoinfer/device.h"
+#include "nanoinfer/device_array.h"
 #include "nanoinfer/io/json.h"
 #include "nanoinfer/io/run_spec.h"
 #include "nanoinfer/model/config.h"
 #include "nanoinfer/model/device_weights.h"
 #include "nanoinfer/model/qwen2.h"
 #include "nanoinfer/runtime/greedy.h"
+#include "nanoinfer/runtime/kv_cache.h"
 
 namespace nanoinfer::runtime {
 
@@ -69,15 +71,35 @@ void generate(const GenerateOptions& options, std::ostream& log) {
   if (prompt > kMaxCapacity || max_new > kMaxCapacity - prompt) {
     throw std::runtime_error("the token limit is too large");
   }
-  // Refuses a length that the model or the device memory cannot take.
-  model::Qwen2 model(model::load_qwen2(options.model_dir), static_cast<int>(prompt + max_new));
+  // Fail before the slow weight upload if the whole run cannot fit (docs/SPEC.md §4.5).
+  const int capacity = static_cast<int>(prompt + max_new);
+  const KvCacheSize kv_size{.capacity = capacity};
+  const model::ModelConfig config = model::load_model_config(options.model_dir);
+  if (capacity > config.max_position_embeddings) {
+    throw std::runtime_error("a prompt of " + std::to_string(prompt) + " tokens and " +
+                             std::to_string(max_new) + " new tokens exceed the model's " +
+                             std::to_string(config.max_position_embeddings) + " positions");
+  }
+  auto mib = [](std::size_t bytes) { return std::to_string(bytes >> 20) + " MiB"; };
+  const std::size_t weights = model::qwen2_weight_bytes(options.model_dir);
+  const std::size_t kv = KvCache::bytes(config, kv_size);
+  const std::size_t buffers = model::Qwen2::workspace_bytes(config, capacity);
+  const std::string memory = "weights " + mib(weights) + ", KV cache for " +
+                             std::to_string(capacity) + " tokens " + mib(kv) + ", buffers " +
+                             mib(buffers);
+  require_free_memory(weights + kv + buffers, "this run (" + memory + ")");
+  log << "device memory: " << memory << "\n";
+
+  model::Qwen2 model(model::load_qwen2(options.model_dir), capacity);
+  KvCache cache(model.config(), kv_size);
 
   fs::create_directories(options.out_dir);
   const fs::path partial_path = options.out_dir / "outputs.jsonl.partial";
   std::ofstream out(partial_path);
   for (std::size_t i = 0; i < spec.queries.size(); ++i) {
     const io::Query& q = spec.queries[i];
-    const Generation g = greedy_decode(model, q.prompt_ids, spec.eos_ids, max_new);
+    const Generation g =
+        greedy_decode(model, cache, cache.main(0), q.prompt_ids, spec.eos_ids, max_new);
     io::JsonWriter w;
     w.begin_object().key("query_id").value(q.query_id).key("output_ids").array(g.output_ids);
     w.key("finish_reason").value(finish_reason_name(g.finish_reason)).end_object();

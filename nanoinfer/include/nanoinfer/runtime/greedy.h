@@ -8,6 +8,7 @@
 #include <vector>
 
 #include "nanoinfer/model/qwen2.h"
+#include "nanoinfer/runtime/kv_cache.h"
 
 namespace nanoinfer::runtime {
 
@@ -21,11 +22,13 @@ struct Generation {
   FinishReason finish_reason = FinishReason::kMaxTokens;
 };
 
-// Runs the prompt from position 0, replacing whatever the model's cache held, then appends the
-// most likely token (the lowest ID on a tie) until one of `eos_ids` or `max_new_tokens` tokens.
+// Runs the prompt on main sequence `s` from position 0, replacing whatever it held, then appends
+// the most likely token (the lowest ID on a tie) until one of `eos_ids` or `max_new_tokens` tokens.
 // Throws std::invalid_argument if the prompt is empty, max_new_tokens < 1, or the two together
-// exceed the model's capacity, and std::runtime_error if the logits contain a NaN.
-Generation greedy_decode(model::Qwen2& model, std::span<const std::int32_t> prompt_ids,
+// exceed the sequence's capacity or the model's length, and std::runtime_error if the logits
+// contain a NaN.
+Generation greedy_decode(model::Qwen2& model, KvCache& cache, KvCache::Sequence s,
+                         std::span<const std::int32_t> prompt_ids,
                          std::span<const std::int32_t> eos_ids, std::int64_t max_new_tokens);
 
 }  // namespace nanoinfer::runtime

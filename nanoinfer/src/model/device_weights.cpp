@@ -23,20 +23,39 @@ std::int64_t DeviceTensor::numel() const {
   return n;
 }
 
-DeviceWeights DeviceWeights::upload(const io::WeightSet& weights,
-                                    std::span<const std::string> names) {
-  // Lay out every tensor first, so a missing name fails before any device work.
-  std::vector<std::pair<const io::TensorView*, std::size_t>> plan;
-  std::set<std::string_view> seen;
+namespace {
+
+// Where each tensor goes in the allocation, and its size. A missing or repeated name throws.
+struct Layout {
+  std::vector<std::pair<const io::TensorView*, std::size_t>> offsets;
   std::size_t total = 0;
+};
+
+Layout lay_out(const io::WeightSet& weights, std::span<const std::string> names) {
+  Layout out;
+  std::set<std::string_view> seen;
   for (const std::string& name : names) {
     if (!seen.insert(name).second) {
       throw std::runtime_error("DeviceWeights::upload: tensor '" + name + "' is listed twice");
     }
     const io::TensorView& t = weights.at(name);
-    plan.emplace_back(&t, total);
-    total = align_up(total + t.data.size(), kAlignment);
+    out.offsets.emplace_back(&t, out.total);
+    out.total = align_up(out.total + t.data.size(), DeviceWeights::kAlignment);
   }
+  return out;
+}
+
+}  // namespace
+
+std::size_t DeviceWeights::bytes_needed(const io::WeightSet& weights,
+                                        std::span<const std::string> names) {
+  return lay_out(weights, names).total;
+}
+
+DeviceWeights DeviceWeights::upload(const io::WeightSet& weights,
+                                    std::span<const std::string> names) {
+  // Lay out every tensor first, so a missing name fails before any device work.
+  const auto [plan, total] = lay_out(weights, names);
 
   DeviceWeights out;
   if (total == 0) return out;
@@ -92,15 +111,29 @@ const DeviceTensor& DeviceWeights::at(std::string_view name) const {
   return it->second;
 }
 
+namespace {
+
+// The tensors a Qwen2 model uploads, in order, after checking the files against its config.
+std::vector<std::string> qwen2_upload_names(const ModelConfig& config, const io::WeightSet& files) {
+  check_qwen2_weights(config, files, io::DType::kBF16);
+  std::vector<std::string> names;
+  for (const TensorSpec& spec : qwen2_tensor_specs(config)) names.push_back(spec.name);
+  return names;
+}
+
+}  // namespace
+
+std::size_t qwen2_weight_bytes(const std::filesystem::path& model_dir) {
+  const io::WeightSet files = io::WeightSet::open(model_dir);
+  return DeviceWeights::bytes_needed(files,
+                                     qwen2_upload_names(load_model_config(model_dir), files));
+}
+
 Qwen2Weights load_qwen2(const std::filesystem::path& model_dir) {
   Qwen2Weights w;
   w.config = load_model_config(model_dir);
   const io::WeightSet files = io::WeightSet::open(model_dir);
-  check_qwen2_weights(w.config, files, io::DType::kBF16);
-
-  std::vector<std::string> names;
-  for (const TensorSpec& spec : qwen2_tensor_specs(w.config)) names.push_back(spec.name);
-  w.storage = DeviceWeights::upload(files, names);
+  w.storage = DeviceWeights::upload(files, qwen2_upload_names(w.config, files));
 
   const auto& s = w.storage;
   w.embed_tokens = s.at("model.embed_tokens.weight");

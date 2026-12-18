@@ -115,7 +115,12 @@ The LM head precision follows whatever the checkpoint builder produces. The buil
   - Philox key = the 64-bit seed. Counter = (query_id: u32, position: u32, branch_id: u64), where `query_id` is the run spec's unsigned 32-bit query index and `position` is the absolute sequence position.
   - `branch_id` = 0 for the main sequence. For a side branch it is `1<<63 | kind<<56 | variant<<48 | replica<<32 | fork_pos`. Here `kind` (7 bits) is the branch kind (trial answer, probe, exit answer, label answer). `variant` (8 bits) is the index of the inserted string in the run spec's `probe_prompts` or `exit_suffixes`. `replica` (16 bits) counts repeated samples on the same fork. `fork_pos` (32 bits) is the position of the last prefix token.
   - The layout is part of the run-spec schema: changing it changes every side-branch draw.
-- KV fork for side branches (DEER trial answers, Dynasor probes, exit answers): the side branch reuses the prefix KV and never writes into the main sequence's cache.
+- KV fork for side branches (DEER trial answers, Dynasor probes, exit answers): the side branch reuses the prefix KV and never writes into the main sequence's cache. `nanoinfer/runtime/kv_cache.h` implements it (ADR-0010):
+  - The cache has entries (one per token) for each main sequence, and scratch entries for a fixed number of side branches, all allocated once. A side branch reads positions up to its fork from its main sequence's entries, without copying them, and writes its own tokens to scratch entries. Discarding it returns the scratch entries.
+  - Only the address of a token changes, never the order of a sum. So a side branch gives the bits that the same tokens give when appended to the main sequence, and the main sequence's logits are bitwise identical with or without side branches.
+  - The main sequence can go on decoding while a side branch lives. Writing at or before the fork of a live branch is refused, because it would change that branch's prefix.
+  - Every write is checked before it runs, and recorded once it has run: no gap after the last token, nothing past the sequence's entries, nothing into a branch's shared prefix. `kv_store` also drops any row whose position is outside its sequence's own entries, so a side branch cannot change another sequence even if a check were missed.
+  - A side branch forks only from a main sequence, not from another side branch.
 - Phase timing with CUDA events: prefill, decode, probe, answer.
 
 ### 4.4 Determinism contract (ADR-0003)
@@ -161,22 +166,22 @@ Public headers are in `nanoinfer/include/nanoinfer/kernels/`. `kernel.h` states 
 | `rope`, `rope_inv_freq` | rotary embedding; frequencies, once per model | — (no reductions) |
 | `gemv` | linear layers (BF16 output) and the LM head (FP32 logits) | input size |
 | `mlp` | SiLU-gated MLP, from three `gemv` calls | input sizes |
-| `attention` | causal GQA over the KV cache, for prefill and decode | the row's position, head dimension |
-| `kv_store` | writes keys or values into the KV cache | — (exact copy) |
+| `attention` | causal GQA over the KV cache, for prefill and decode | the row's position, head dimension (not where tokens are stored) |
+| `kv_store` | writes keys or values into a sequence's own entries of the KV cache | — (exact copy) |
 | `residual_add` | residual connection | — (no reductions) |
 | `argmax` | greedy token; a tie goes to the lowest ID | — (exact comparisons) |
 | `softmax_entropy` | log-sum-exp and entropy in one pass over the logits | vocabulary size |
 
 - **Rows.** A row is one (sequence, position) pair. `gemv`, `mlp`, and `attention` take up to 16 rows per call (`kMaxRows`); the others take any number. Decode passes one row per sequence of the static batch, prefill passes consecutive positions of one prompt. A row's result never depends on the other rows.
 - **Value types.** Activations between kernels are BF16, and arithmetic is FP32. Logits are FP32. `softmax_entropy` sums in FP64.
-- **KV cache layout.** `[slots, capacity, kv_heads, head_dim]`, keys already rotated. `attention` takes an upper bound on the sequence length, which sets only the grid size, so captured graphs can use length buckets. Positions are read on the device.
+- **KV cache layout.** One entry per token, `[entries, kv_heads, head_dim]` per layer, keys already rotated. Each row of a kernel call names its sequence's `KvSequence` (`kv_layout.h`): a sequence reads positions before `shared` from another sequence's entries, and keeps later positions in its own entries. `attention` takes an upper bound on the sequence length, which sets only the grid size, so captured graphs can use length buckets. Positions and `KvSequence` are read on the device.
 - **Reduction constants.** The softmax chunks (64 tokens in `attention`, 1024 logits in `softmax_entropy`), the load groups, and the thread counts of reductions are compile-time constants. Changing one changes every trace.
 - **Compiler flags.** CUDA code compiles with `-fmad=false`, and kernels call `fmaf()` where they want a fused multiply-add. Otherwise the compiler could fuse differently in the instantiations for different row counts.
-- **Bad input is loud.** A token ID outside the vocabulary, or a position at or beyond the length bound, gives a row of NaN. `argmax` gives -1 for a row with a NaN logit. `kv_store` drops a row whose position is outside the cache, and `attention` then gives NaN for it.
+- **Bad input is loud.** A token ID outside the vocabulary, or a position at or beyond the length bound, gives a row of NaN. `argmax` gives -1 for a row with a NaN logit. `kv_store` drops a row whose position is outside its sequence's own entries. `attention` gives NaN for a position past its sequence's entries.
 
 ### 4.8 Qwen2 graph
 
-`nanoinfer/model/qwen2.h` runs one sequence at BF16. `forward()` takes 1 to 16 consecutive tokens, so prefill and decode are the same call. The KV cache and every buffer are allocated once, for a given maximum length, and a length that does not fit in device memory is refused with the sizes. The LM head runs separately, on the rows the caller asks for. The KV cache moves to `runtime/` when side branches need it (#9).
+`nanoinfer/model/qwen2.h` runs one sequence at BF16. `forward()` takes 1 to 16 consecutive tokens of a main sequence or side branch in a `runtime::KvCache` (§4.3), so prefill and decode are the same call. Every buffer is allocated once, for a given maximum length. The weights, the KV cache, and the buffers each check free device memory before allocating, and a size that does not fit is refused with the sizes. `nanoinfer generate` checks their sum before it uploads the weights, so a run that cannot fit fails at once, and logs each size. The LM head runs separately, on the rows the caller asks for.
 
 ---
 
