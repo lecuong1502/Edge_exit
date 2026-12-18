@@ -67,7 +67,7 @@ The answer the model produces after a method exits at a given checkpoint.
 _Avoid_: Trial answer (unless it is DEER's in-flight trial answer)
 
 **Side branch**:
-A short continuation forked from a prefix of a trace (a trial answer, a probe's decoding, or an exit answer) that reuses the prefix's KV cache and never changes the main sequence. Each side branch has its own sampler stream, identified by its branch ID (ADR-0009).
+A short continuation forked from a prefix of a trace (a trial answer, a probe's decoding, or an exit answer) that reuses the prefix's KV cache and never changes the main sequence. Each side branch has its own sampler stream, identified by its branch ID (ADR-0009). It reads the prefix's KV entries in place (ADR-0010).
 _Avoid_: Rollout, sub-generation
 
 **Trial answer**:
