@@ -6,6 +6,7 @@
 #include <filesystem>
 #include <fstream>
 #include <limits>
+#include <optional>
 #include <sstream>
 #include <stdexcept>
 #include <string>
@@ -55,7 +56,7 @@ class Generate : public ::testing::Test {
 
 // Each record must equal decode() with the same settings and key, logprobs bit for bit.
 void expect_records_equal_decode(const GenerateOptions& o, const DecodeOptions& settings,
-                                 std::uint64_t seed) {
+                                 std::optional<std::uint64_t> seed) {
   const auto out = Generate::lines(o.out_dir / "outputs.jsonl");
   ASSERT_EQ(out.size(), 2u);
   nanoinfer::model::Qwen2 model(nanoinfer::model::load_qwen2(o.model_dir), 64);
@@ -66,11 +67,15 @@ void expect_records_equal_decode(const GenerateOptions& o, const DecodeOptions& 
     const JsonDocument doc = JsonDocument::parse(out[i]);
     const std::uint32_t query_id = i == 0 ? 0 : 4;
     DecodeOptions key = settings;
-    key.seed = seed;
+    key.seed = seed.value_or(0);
     key.query_id = query_id;
     const auto want = decode(model, cache, cache.main(0), prompts[i], eos, 10, key);
     EXPECT_EQ(doc.root().at("query_id").as_int64(), query_id);
-    EXPECT_EQ(doc.root().at("seed").as_uint64(), seed);
+    if (seed) {
+      EXPECT_EQ(doc.root().at("seed").as_uint64(), *seed);
+    } else {
+      EXPECT_TRUE(doc.root().at("seed").is_null());  // Greedy: no seed to record.
+    }
     std::vector<std::int32_t> ids;
     for (const auto& v : doc.root().at("output_ids").elements()) {
       ids.push_back(static_cast<std::int32_t>(v.as_int64()));
@@ -89,7 +94,7 @@ TEST_F(Generate, WritesOneRecordPerQueryEqualToGreedyDecoding) {
   GenerateOptions o = options();
   o.max_new_tokens = 10;
   generate(o, log_);
-  expect_records_equal_decode(o, {}, 0);
+  expect_records_equal_decode(o, {}, std::nullopt);
 }
 
 TEST_F(Generate, SamplesWithTheRunSpecsSettingsAndTheSeed) {

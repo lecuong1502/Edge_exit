@@ -120,8 +120,8 @@ The LM head precision follows whatever the checkpoint builder produces. The buil
   - z' = z / T. Top-k keeps every token with z' at least the k-th largest z', so a tie at the k-th place is kept whole. Top-p then keeps the fewest most likely tokens whose probability is at least top_p of what top-k kept.
   - The draw takes the first kept token, in token-ID order, at which the cumulative kept weight exceeds u × the total kept weight.
   - Deviation from HF: a tie at the top-p boundary is kept whole. HF sorts, so which tied tokens it keeps depends on its sort.
-  - Greedy (temperature 0) is the argmax, and a tie goes to the lowest ID. Temperature 0, or top_p 1 with top_k 0 or 1, never draws.
-  - A row whose logits contain a NaN, or have no finite value, gives token -1.
+  - Greedy (temperature 0) is the argmax, and a tie goes to the lowest ID. A temperature so small that the largest z' overflows FP32 is greedy too, its limit.
+  - A -inf logit is never kept. A row whose logits contain a NaN or +inf, or have no finite value, gives token -1.
 - KV fork for side branches (DEER trial answers, Dynasor probes, exit answers): the side branch reuses the prefix KV and never writes into the main sequence's cache. `nanoinfer/runtime/kv_cache.h` implements it (ADR-0010):
   - The cache has entries (one per token) for each main sequence, and scratch entries for a fixed number of side branches, all allocated once. A side branch reads positions up to its fork from its main sequence's entries, without copying them, and writes its own tokens to scratch entries. Discarding it returns the scratch entries.
   - Only the address of a token changes, never the order of a sum. So a side branch gives the bits that the same tokens give when appended to the main sequence, and the main sequence's logits are bitwise identical with or without side branches.
@@ -185,7 +185,7 @@ Public headers are in `nanoinfer/include/nanoinfer/kernels/`. `kernel.h` states 
 - **KV cache layout.** One entry per token, `[entries, kv_heads, head_dim]` per layer, keys already rotated. Each row of a kernel call names its sequence's `KvSequence` (`kv_layout.h`): a sequence reads positions before `shared` from another sequence's entries, and keeps later positions in its own entries. `attention` takes an upper bound on the sequence length, which sets only the grid size, so captured graphs can use length buckets. Positions and `KvSequence` are read on the device.
 - **Reduction constants.** The softmax chunks (64 tokens in `attention`, 1024 logits in `softmax_entropy`), the load groups, the thread counts of reductions, and the 16-way threshold search in `sample` are compile-time constants. Changing one changes every trace.
 - **Compiler flags.** CUDA code compiles with `-fmad=false`, and kernels call `fmaf()` where they want a fused multiply-add. Otherwise the compiler could fuse differently in the instantiations for different row counts.
-- **Bad input is loud.** A token ID outside the vocabulary, or a position at or beyond the length bound, gives a row of NaN. `argmax` and `sample` give -1 for a row with a NaN logit. `kv_store` drops a row whose position is outside its sequence's own entries. `attention` gives NaN for a position past its sequence's entries.
+- **Bad input is loud.** A token ID outside the vocabulary, or a position at or beyond the length bound, gives a row of NaN. `argmax` gives -1 for a row with a NaN logit, and `sample` for one with a NaN or +inf logit. `kv_store` drops a row whose position is outside its sequence's own entries. `attention` gives NaN for a position past its sequence's entries.
 
 ### 4.8 Qwen2 graph
 
@@ -209,7 +209,7 @@ All CLIs take a config file plus overrides, and write outputs together with a ma
 | `python -m edgeexit.oracle.greedy --spec <runspec> --outputs <file> --out <file> [--threads <n>] [--bf16-device cpu\|cuda]` | run spec, `outputs.jsonl` | JSON report; fails on an unexplained mismatch (§6.9) |
 | `python -m edgeexit.quant`, `.probes`, `.fidelity`, `.eval`, `.analysis` | — | offline-tier entry points |
 
-**`nanoinfer generate` today** (#8, #10): `nanoinfer generate --spec <dir> --model <dir> --out <dir> [--seed <n>] [--greedy] [--max-new-tokens <n>] [--max-queries <n>]`. It decodes the main sequence of each query at batch 1 and BF16. It samples with the run spec's main settings and the key (seed, query_id, 0, position) (§4.3), or decodes greedily if the temperature is 0 or `--greedy` is given. It writes `outputs.jsonl`, one record per query: `query_id`, `seed` (0 when there is none), `output_ids` (ending with the EOS token if there was one), `sampled_logprobs` (§6.3), and `finish_reason`. This file is not a trace: it has no manifest. The command refuses:
+**`nanoinfer generate` today** (#8, #10): `nanoinfer generate --spec <dir> --model <dir> --out <dir> [--seed <n>] [--greedy] [--max-new-tokens <n>] [--max-queries <n>]`. It decodes the main sequence of each query at batch 1 and BF16. It samples with the run spec's main settings and the key (seed, query_id, 0, position) (§4.3), or decodes greedily if the temperature is 0 or `--greedy` is given. It writes `outputs.jsonl`, one record per query: `query_id`, `seed` (null when there is none), `output_ids` (ending with the EOS token if there was one), `sampled_logprobs` (§6.3), and `finish_reason`. This file is not a trace: it has no manifest. The command refuses:
 - a run spec whose main sampling temperature is not 0, unless `--seed` or `--greedy` is given;
 - a Hugging Face cache snapshot whose revision is not the run spec's. For any other model directory it warns that it cannot check;
 - an output directory that already holds `outputs.jsonl`. While it runs, the file is named `outputs.jsonl.partial`, so an interrupted run never looks complete.
@@ -305,7 +305,7 @@ uv run --group ml python -m edgeexit.oracle --model deepseek-ai/DeepSeek-R1-Dist
 **Inputs and cases.**
 - Op-case inputs are seeded draws rounded to BF16, so a kernel sees exactly what the reference saw. The logits fed to `softmax_entropy` and `sample` are FP32.
 - Op cases use the layer-0 weights of the real checkpoint.
-- The op cases are `embedding`, `rmsnorm`, `rope` (positions from 0), `rope_long` (positions up to 32767), `attention_prefill`, `attention_decode` (causal GQA), `residual_add`, `q_proj` (a linear layer with a bias), `mlp` (SwiGLU), `lm_head` (full vocabulary), `softmax_entropy` (log-sum-exp, and entropy in nats), and `sample` (the Philox words, the kept-token count, and the token, for rows of sampling settings and keys).
+- The op cases are `embedding`, `rmsnorm`, `rope` (positions from 0), `rope_long` (positions up to 32767), `attention_prefill`, `attention_decode` (causal GQA), `residual_add`, `q_proj` (a linear layer with a bias), `mlp` (SwiGLU), `lm_head` (full vocabulary), `softmax_entropy` (log-sum-exp, and entropy in nats), and `sample` (the Philox words, the kept-token count (tokens HF leaves finite), and the token, for rows of sampling settings and keys).
 - Activations use the layout `[tokens, heads, head_dim]` or `[tokens, hidden]`, with batch 1.
 - There is one model case per fixed prompt, `model/<prompt>`. It stores the prompt `ids`, all-position `logits`, and `hidden`, the last layer after the final norm.
 

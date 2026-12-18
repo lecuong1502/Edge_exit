@@ -62,7 +62,7 @@ Generation decode(model::Qwen2& model, KvCache& cache, KvCache::Sequence s,
                "reading its logprob");
     if (id < 0) {
       throw std::runtime_error("the logits for position " + std::to_string(position) +
-                               " contain a NaN");
+                               " contain a NaN or +inf, or no finite value");
     }
     out.output_ids.push_back(id);
     out.sampled_logprobs.push_back(lp);

@@ -39,7 +39,8 @@ struct Generation {
 // Runs the prompt on main sequence `s` from position 0, replacing whatever it held, then appends
 // one token at a time until one of `eos_ids` or `max_new_tokens` tokens. Throws
 // std::invalid_argument if the prompt is empty, max_new_tokens < 1, or the two together exceed the
-// sequence's capacity or the model's length, and std::runtime_error if the logits contain a NaN.
+// sequence's capacity or the model's length, and std::runtime_error if the logits contain a NaN or
+// +inf, or no finite value.
 Generation decode(model::Qwen2& model, KvCache& cache, KvCache::Sequence s,
                   std::span<const std::int32_t> prompt_ids, std::span<const std::int32_t> eos_ids,
                   std::int64_t max_new_tokens, const DecodeOptions& options = {});

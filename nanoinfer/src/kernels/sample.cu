@@ -13,17 +13,6 @@ namespace {
 constexpr int kWarps = 32;
 constexpr int kThreads = kWarps * kLanes;  // Part of the summation order: do not change.
 
-struct Best {
-  float logit;
-  int id;  // INT_MAX for "no logit seen", -1 for "saw a NaN".
-};
-
-__device__ __forceinline__ Best better(Best a, Best b) {
-  if (a.id < 0 || b.id < 0) return {0.0f, -1};
-  if (a.logit != b.logit) return a.logit > b.logit ? a : b;
-  return a.id < b.id ? a : b;
-}
-
 // An unsigned key in the order of the floats (NaN excluded), with -0 and +0 equal.
 __device__ __forceinline__ std::uint32_t order_key(float x) {
   const std::uint32_t b = __float_as_uint(x + 0.0f);  // -0 + 0 = +0.
@@ -33,10 +22,10 @@ __device__ __forceinline__ std::uint32_t order_key(float x) {
 constexpr int kBuckets = 16;  // Thresholds tried per pass of the threshold search.
 
 // Shared state of one block, which handles one row.
-struct Block {
+struct SharedState {
   float warp_float[kWarps];
   int warp_int[kWarps];
-  Best warp_best[kWarps];
+  Best warp_bests[kWarps];
   float bucket_float[kWarps][kBuckets];
   int bucket_int[kWarps][kBuckets];
   double warp_mass[kWarps];        // The CDF: each warp's sum of kept weights over its range.
@@ -57,21 +46,13 @@ __device__ T block_sum(T v, T* warp_vals) {
 }
 static_assert(kWarps == kLanes, "block_sum reads one warp value per lane");
 
-__device__ Best block_best(Best b, Best* warp_best) {
+__device__ Best block_best(Best b, Best* warp_bests) {
   const int tid = threadIdx.x;
-  for (int offset = kLanes / 2; offset > 0; offset /= 2) {
-    b = better(b, {__shfl_xor_sync(0xFFFFFFFFu, b.logit, offset),
-                   __shfl_xor_sync(0xFFFFFFFFu, b.id, offset)});
-  }
+  b = warp_best(b);
   __syncthreads();
-  if (tid % kLanes == 0) warp_best[tid / kLanes] = b;
+  if (tid % kLanes == 0) warp_bests[tid / kLanes] = b;
   __syncthreads();
-  b = warp_best[tid % kLanes];
-  for (int offset = kLanes / 2; offset > 0; offset /= 2) {
-    b = better(b, {__shfl_xor_sync(0xFFFFFFFFu, b.logit, offset),
-                   __shfl_xor_sync(0xFFFFFFFFu, b.id, offset)});
-  }
-  return b;
+  return warp_best(warp_bests[tid % kLanes]);
 }
 
 // Per-bucket totals over the block: thread t adds its values in order, then each bucket's warp
@@ -143,19 +124,20 @@ __global__ void __launch_bounds__(kThreads)
                   const SamplingParams* __restrict__ params, const SamplerKey* __restrict__ keys,
                   const float* __restrict__ logsumexp, float* __restrict__ scratch,
                   SampleOutputs out) {
-  __shared__ Block sh;
+  __shared__ SharedState sh;
   const int row = blockIdx.x, tid = threadIdx.x, warp = tid / kLanes, lane = tid % kLanes;
   const float* z = logits + static_cast<std::size_t>(row) * vocab;
   // Scratch: the weights, then the order keys of z', of every row.
-  float* e = scratch + static_cast<std::size_t>(row) * vocab;
+  float* weights = scratch + static_cast<std::size_t>(row) * vocab;
   std::uint32_t* key =
       reinterpret_cast<std::uint32_t*>(scratch + static_cast<std::size_t>(gridDim.x) * vocab) +
       static_cast<std::size_t>(row) * vocab;
   const SamplingParams p = params[row];
 
   Best best{-INFINITY, INT_MAX};
-  for (int i = tid; i < vocab; i += kThreads) best = better(best, {z[i], isnan(z[i]) ? -1 : i});
-  best = block_best(best, sh.warp_best);
+  for (int i = tid; i < vocab; i += kThreads)
+    best = best_or_nan(best, {z[i], isnan(z[i]) ? -1 : i});
+  best = block_best(best, sh.warp_bests);
 
   auto finish = [&](int token, int kept) {
     if (tid != 0) return;
@@ -163,15 +145,18 @@ __global__ void __launch_bounds__(kThreads)
     if (out.kept != nullptr) out.kept[row] = kept;
     if (out.logprobs != nullptr) out.logprobs[row] = token < 0 ? NAN : z[token] - logsumexp[row];
   };
-  if (best.id < 0 || best.logit == -INFINITY) return finish(-1, 0);
-  if (p.temperature == 0.0f) return finish(best.id, 1);
+  // A NaN, +inf, or no finite logit: bad input, so the row says so.
+  if (best.id < 0 || !isfinite(best.logit)) return finish(-1, 0);
+  // Temperature 0 is greedy, and so is one small enough that the largest z' overflows (the limit
+  // as T -> 0).
+  const float top = best.logit / p.temperature;
+  if (p.temperature == 0.0f || !isfinite(top)) return finish(best.id, 1);
 
   // Scaled logits z' = z / T, and weights exp(z' - max z'). Division is monotone, so the largest
   // z' is the largest z divided by T.
-  const float top = best.logit / p.temperature;
   for (int i = tid; i < vocab; i += kThreads) {
     const float scaled = z[i] / p.temperature;
-    e[i] = expf(scaled - top);
+    weights[i] = expf(scaled - top);
     key[i] = order_key(scaled);
   }
   __syncthreads();
@@ -188,15 +173,17 @@ __global__ void __launch_bounds__(kThreads)
   if (p.top_p < 1.0f) {
     float mass = 0.0f;
     for (int i = tid; i < vocab; i += kThreads) {
-      if (key[i] >= threshold) mass += e[i];
+      if (key[i] >= threshold) mass += weights[i];
     }
     const float need = p.top_p * block_sum(mass, sh.warp_float);
     threshold = search<float>(
-        threshold, top_key, key, vocab, [&](int i) { return e[i]; },
+        threshold, top_key, key, vocab, [&](int i) { return weights[i]; },
         [&](float at_least) { return at_least >= need; }, sh.bucket_float);
   }
+  // HF's count of kept tokens: those left finite. A -inf logit has the lowest key but is never
+  // kept.
   int kept = 0;
-  for (int i = tid; i < vocab; i += kThreads) kept += key[i] >= threshold;
+  for (int i = tid; i < vocab; i += kThreads) kept += key[i] >= threshold && z[i] != -INFINITY;
   kept = block_sum(kept, sh.warp_int);
 
   // The inverse CDF in token-ID order, in FP64. Warp w owns a contiguous range of the row, read
@@ -207,7 +194,7 @@ __global__ void __launch_bounds__(kThreads)
   const int begin = min(vocab, warp * per_warp), end = min(vocab, begin + per_warp);
   auto group_weight = [&](int first) {  // This lane's kept weight in the group of 32 at `first`.
     const int i = first + lane;
-    return (i < end && key[i] >= threshold) ? double{e[i]} : 0.0;
+    return (i < end && key[i] >= threshold) ? double{weights[i]} : 0.0;
   };
   double mass = 0.0;
   int last_kept = -1;
@@ -217,9 +204,7 @@ __global__ void __launch_bounds__(kThreads)
     if (w > 0.0) last_kept = first + lane;
   }
   mass = warp_sum(mass);
-  for (int offset = kLanes / 2; offset > 0; offset /= 2) {
-    last_kept = max(last_kept, __shfl_xor_sync(0xFFFFFFFFu, last_kept, offset));
-  }
+  last_kept = warp_max(last_kept);
   if (lane == 0) {
     sh.warp_mass[warp] = mass;
     sh.warp_last[warp] = last_kept;
@@ -242,22 +227,23 @@ __global__ void __launch_bounds__(kThreads)
       target < sh.warp_before[warp + 1]) {
     // Only one warp's range holds the draw. Find its group of 32, then its lane.
     double acc = sh.warp_before[warp];
-    int token = last_kept;  // If rounding leaves the draw past this range's last weight.
+    int token = last_kept;  // If rounding leaves the draw past every group of this range.
     for (int first = begin; first < end; first += kLanes) {
       const double w = group_weight(first);
       const double group = warp_sum(w);
       if (acc + group > target) {
         // Lane by lane, in order: lane 0 holds every weight after the shuffles below.
+        // If rounding leaves the draw past the group's last weight, it takes that token.
         double run = acc;
         int found = -1;
         for (int l = 0; l < kLanes; ++l) {
           const double wl = __shfl_sync(0xFFFFFFFFu, w, l);
           if (found < 0 && wl > 0.0) {
             run += wl;
-            if (run > target) found = first + l;
+            token = first + l;
+            if (run > target) found = token;
           }
         }
-        if (found >= 0) token = found;
         break;
       }
       acc += group;

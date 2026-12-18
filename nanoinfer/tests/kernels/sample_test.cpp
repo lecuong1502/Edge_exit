@@ -200,18 +200,43 @@ TEST(Sample, DrawsFollowTheKeptDistribution) {
   }
 }
 
-TEST(Sample, ARowWithANanOrNoFiniteLogitGivesMinusOne) {
+TEST(Sample, ARowWithANanAnInfinityOrNoFiniteLogitGivesMinusOne) {
   constexpr int kVocab = 2000;
-  std::vector<float> z(3 * kVocab, 0.5f);
+  constexpr float kInf = std::numeric_limits<float>::infinity();
+  std::vector<float> z(6 * kVocab, 0.5f);
   z[100] = std::numeric_limits<float>::quiet_NaN();
-  std::fill(z.begin() + kVocab, z.begin() + 2 * kVocab, -std::numeric_limits<float>::infinity());
-  const std::vector<SamplingParams> p = {{0.7f, 0.9f, 0}, {0.7f, 0.9f, 0}, {0.0f, 1.0f, 0}};
-  const Result got = run(z, kVocab, p, std::vector(3, SamplerKey{}));
-  EXPECT_EQ(got.ids[0], -1);
-  EXPECT_EQ(got.ids[1], -1);
-  EXPECT_EQ(got.ids[2], 0);  // All tied: the lowest ID.
+  std::fill(z.begin() + kVocab, z.begin() + 2 * kVocab, -kInf);
+  z[3 * kVocab + 7] = kInf;
+  z[4 * kVocab + 7] = kInf;
+  const std::vector<SamplingParams> p = {{0.7f, 0.9f, 0}, {0.7f, 0.9f, 0}, {0.0f, 1.0f, 0},
+                                         {0.7f, 1.0f, 0}, {0.0f, 1.0f, 0}, {0.0f, 1.0f, 0}};
+  const Result got = run(z, kVocab, p, std::vector(6, SamplerKey{}));
+  EXPECT_EQ(got.ids, (std::vector<std::int32_t>{-1, -1, 0, -1, -1, 0}));  // Row 2: the lowest ID.
   EXPECT_EQ(got.kept[0], 0);
+  EXPECT_EQ(got.kept[3], 0);
   EXPECT_TRUE(std::isnan(got.logprobs[0]));
+  EXPECT_TRUE(std::isnan(got.logprobs[3]));
+}
+
+// The kept count is the number of tokens HF leaves finite: a -inf logit is never kept.
+TEST(Sample, TheKeptCountLeavesOutMinusInfinity) {
+  std::vector<float> z(1000, 0.0f);
+  for (int i = 0; i < 1000; i += 3) z[i] = -std::numeric_limits<float>::infinity();
+  z[5] = 2.0f;
+  z.insert(z.end(), z.begin(), z.end());  // Two rows.
+  const std::vector<SamplingParams> p = {{1.0f, 1.0f, 0}, {1.0f, 1.0f, 900}};
+  const Result got = run(z, 1000, p, std::vector(2, SamplerKey{}));
+  EXPECT_EQ(got.kept, (std::vector<std::int32_t>{666, 666}));
+  for (const std::int32_t id : got.ids) EXPECT_NE(id % 3, 0) << id;
+}
+
+// A temperature so small that z / T overflows is the limit T -> 0: greedy.
+TEST(Sample, ATinyTemperatureIsGreedy) {
+  std::vector<float> z(1000, 30.0f);
+  z[17] = 31.0f;
+  const Result got = run(z, 1000, {{1e-38f, 1.0f, 0}}, {SamplerKey{}});
+  EXPECT_EQ(got.ids[0], 17);
+  EXPECT_EQ(got.kept[0], 1);
 }
 
 TEST(SampleArgs, RefusesABadShape) {

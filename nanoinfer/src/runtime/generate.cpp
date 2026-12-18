@@ -109,7 +109,12 @@ void generate(const GenerateOptions& options, std::ostream& log) {
     const Generation g =
         decode(model, cache, cache.main(0), q.prompt_ids, spec.eos_ids, max_new, settings);
     io::JsonWriter w;
-    w.begin_object().key("query_id").value(q.query_id).key("seed").value(settings.seed);
+    w.begin_object().key("query_id").value(q.query_id).key("seed");
+    if (options.seed) {
+      w.value(*options.seed);
+    } else {
+      w.null();
+    }
     w.key("output_ids").array(g.output_ids).key("sampled_logprobs").array(g.sampled_logprobs);
     w.key("finish_reason").value(finish_reason_name(g.finish_reason)).end_object();
     out << w.finish() << "\n" << std::flush;
