@@ -19,6 +19,8 @@ struct FakeRunSpec {
   int vocab_size = 100;
   int eos_id = 9;  // Beside 7.
   double temperature = 0.6;
+  double top_p = 0.95;
+  int top_k = 20;
   int max_new_tokens = 64;
   int query_count = 2;
   bool list_queries = true;  // In the manifest's "files".
@@ -35,8 +37,8 @@ inline std::filesystem::path write_run_spec(const std::string& name, const FakeR
       R"("}, "benchmark": {"name": "bench"}, "vocab_size": )" + std::to_string(f.vocab_size) +
       R"(, "eos_ids": [7, )" + std::to_string(f.eos_id) +
       R"(], "sampling": {"main": {"temperature": )" + std::to_string(f.temperature) +
-      R"(, "top_p": 0.95, "top_k": 20, "max_new_tokens": )" + std::to_string(f.max_new_tokens) +
-      "}}}\n";
+      R"(, "top_p": )" + std::to_string(f.top_p) + R"(, "top_k": )" + std::to_string(f.top_k) +
+      R"(, "max_new_tokens": )" + std::to_string(f.max_new_tokens) + "}}}\n";
   auto hash = [](const std::string& s) { return io::sha256_hex(std::as_bytes(std::span(s))); };
   std::string files = R"("runspec.json": ")" + hash(spec) + "\"";
   if (f.list_queries) files += R"(, "queries.jsonl": ")" + hash(f.queries) + "\"";

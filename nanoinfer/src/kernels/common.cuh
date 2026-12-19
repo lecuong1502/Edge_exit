@@ -61,4 +61,33 @@ __device__ __forceinline__ float warp_max(float v) {
   return v;
 }
 
+__device__ __forceinline__ int warp_max(int v) {
+  for (int offset = kLanes / 2; offset > 0; offset /= 2) {
+    v = max(v, __shfl_xor_sync(0xFFFFFFFFu, v, offset));
+  }
+  return v;
+}
+
+// The greedy token of a row: its largest logit and that logit's lowest ID.
+struct Best {
+  float logit;
+  int id;  // INT_MAX for "no logit seen", -1 for "saw a NaN".
+};
+
+// The larger logit, or on a tie the lower ID; a NaN (id -1) beats everything, so it is never lost.
+__device__ __forceinline__ Best best_or_nan(Best a, Best b) {
+  if (a.id < 0 || b.id < 0) return {0.0f, -1};
+  if (a.logit != b.logit) return a.logit > b.logit ? a : b;
+  return a.id < b.id ? a : b;
+}
+
+// best_or_nan() over the lanes; every lane gets the result.
+__device__ __forceinline__ Best warp_best(Best b) {
+  for (int offset = kLanes / 2; offset > 0; offset /= 2) {
+    b = best_or_nan(b, {__shfl_xor_sync(0xFFFFFFFFu, b.logit, offset),
+                        __shfl_xor_sync(0xFFFFFFFFu, b.id, offset)});
+  }
+  return b;
+}
+
 }  // namespace nanoinfer::kernels

@@ -5,7 +5,8 @@ The reference is HF's own module code, run on the CPU in FP32 on the BF16 checkp
 is also computed by the same HF code in BF16; the largest gap between the two paths, times
 ``TOLERANCE_SAFETY``, becomes the output's ``atol``. That is the error budget of a BF16 kernel
 that is about as accurate as HF's BF16 path. ``softmax_entropy`` is the exception: its reference
-is FP64, and its tolerance comes from two FP32 summation orders.
+is FP64, and its tolerance comes from two FP32 summation orders. ``sample`` has exact expected
+outputs (sampled tokens), from HF's warpers and ``edgeexit.oracle.sampling``.
 
 Op-case inputs are seeded NumPy draws, rounded to BF16, so a kernel sees exactly the values the
 reference saw. Op cases use the layer-0 weights of the real checkpoint.
@@ -31,6 +32,7 @@ import numpy as np
 import torch
 from transformers.models.qwen2.modeling_qwen2 import apply_rotary_pos_emb, eager_attention_forward
 
+from edgeexit.oracle import sampling
 from edgeexit.oracle.golden import DTYPES, GoldenTensor, Role, write_tensor
 from edgeexit.paths import DATA_DIR
 
@@ -54,6 +56,7 @@ OP_CASES = (
     "mlp",
     "lm_head",
     "softmax_entropy",
+    "sample",
 )
 
 _CONFIG_FIELDS = (
@@ -332,6 +335,7 @@ def _op_cases(m16, m32, param_name: Callable[[torch.nn.Parameter], str]) -> list
     )
 
     cases.append(_softmax_entropy_case(m32, hidden, vocab))
+    cases.append(_sample_case(m32, hidden, vocab))
     return cases
 
 
@@ -373,6 +377,111 @@ def _softmax_entropy_case(m32, hidden: int, vocab: int) -> _Case:
             "logits": GoldenTensor(dtype="f32", role=Role.INPUT, data=_f32(z)),
             "logsumexp": _Expected(ref=_f32(lse_ref), lowp=_f32(lse_b), lowp_ref=_f32(lse)),
             "entropy": _Expected(ref=_f32(ent_ref), lowp=_f32(ent_b), lowp_ref=_f32(ent)),
+        },
+    )
+
+
+# (temperature, top_p, top_k, seed, query_id, branch_id, first position to try), one row each:
+# greedy, the R1-Distill and Qwen3 main settings, plain sampling, top-1, a tiny nucleus, both
+# truncations, and side branches with every key field at its largest.
+_SAMPLE_ROWS = (
+    (0.0, 1.0, 0, 0, 0, 0, 0),
+    (0.6, 0.95, 0, 42, 7, 0, 100),
+    (0.6, 0.95, 20, 42, 7, 0, 100),
+    (1.0, 1.0, 0, 1, 0, 0, 5),
+    (0.7, 1.0, 1, 3, 1, 0, 1),
+    (1.0, 1e-4, 0, 5, 2, 0, 9),
+    (1.3, 0.5, 50, 6, 3, 0, 2000),
+    (
+        0.6,
+        0.95,
+        0,
+        2**64 - 1,
+        2**32 - 1,
+        sampling.side_branch_id(kind=2, variant=3, replica=1, fork_pos=999),
+        1000,
+    ),
+    (
+        0.6,
+        0.95,
+        0,
+        12345,
+        499,
+        sampling.side_branch_id(kind=127, variant=255, replica=65535, fork_pos=2**32 - 2),
+        2**32 - 8,
+    ),
+)
+# Least distance from u to a CDF boundary, and from top_p to changing the kept set, both in
+# probability: far wider than FP32 rounding in a sum over the kept tokens.
+SAMPLE_MARGIN = 1e-5
+SAMPLE_ATTEMPTS = 200
+
+
+def _sample_case(m32, hidden: int, vocab: int) -> _Case:
+    """Sampled tokens: HF's temperature, top-k, and top-p warpers, then an inverse CDF.
+
+    Logits come from the LM head on random hidden states after the final norm, so the nucleus is
+    a few hundred tokens, as in real decoding. The expected outputs are exact: a row's logits are
+    redrawn until top_p is at least SAMPLE_MARGIN from changing the kept set, and its key moves to
+    later positions until the draw is at least SAMPLE_MARGIN from every CDF boundary. A kernel
+    with sums accurate to well under the margin then keeps the same tokens and draws the same one.
+    """
+    rng = _rng("sample")
+
+    def attempts(what: str):
+        yield from range(SAMPLE_ATTEMPTS)
+        raise RuntimeError(f"sample case: no {what} within {SAMPLE_ATTEMPTS} attempts")
+
+    z_rows, rows = [], []
+    for temp, top_p, top_k, seed, query_id, branch_id, position in _SAMPLE_ROWS:
+        top_p = float(np.float32(top_p))  # What a kernel reads.
+        params = sampling.SamplingParams(temp, top_p, top_k)
+        for _ in attempts("logits with a clear nucleus"):
+            with torch.no_grad():
+                h = torch.from_numpy(rng.standard_normal((1, hidden), np.float32))
+                z = m32.lm_head(m32.model.norm(h))[0]
+            if sampling.nucleus_margin(z, params) >= SAMPLE_MARGIN:
+                break
+        for _ in attempts("position whose draw is clear of the CDF boundaries"):
+            key = {"seed": seed, "query_id": query_id, "branch_id": branch_id, "position": position}
+            s = sampling.sample(z, params, **key)
+            if s.margin >= SAMPLE_MARGIN:
+                break
+            position += 1
+        z_rows.append(z)
+        rows.append((temp, top_p, top_k, key, s))
+
+    def column(values, dtype: str) -> GoldenTensor:
+        data = np.asarray(values, np.uint64).view(np.int64) if dtype == "u64" else values
+        name = "i64" if dtype == "u64" else dtype
+        return GoldenTensor(dtype=name, role=Role.INPUT, data=np.asarray(data, DTYPES[name][1]))
+
+    def expected(values, dtype: str) -> GoldenTensor:
+        return GoldenTensor(
+            dtype=dtype, role=Role.EXPECTED, data=np.asarray(values, DTYPES[dtype][1])
+        )
+
+    keys = [r[3] for r in rows]
+    return _Case(
+        "sample",
+        "sample",
+        "exact",
+        attrs={
+            "reference": "transformers warpers (FP32), inverse CDF in token-ID order (FP64)",
+            "margin": SAMPLE_MARGIN,
+        },
+        tensors={
+            "logits": GoldenTensor(dtype="f32", role=Role.INPUT, data=_f32(torch.stack(z_rows))),
+            "temperature": column([r[0] for r in rows], "f32"),
+            "top_p": column([r[1] for r in rows], "f32"),
+            "top_k": column([r[2] for r in rows], "i32"),
+            **{
+                k: column([key[k] for key in keys], "u64")
+                for k in ("seed", "query_id", "branch_id", "position")
+            },
+            "philox": expected([sampling.philox_words(**key) for key in keys], "i64"),
+            "token": expected([r[4].token for r in rows], "i32"),
+            "kept": expected([r[4].kept for r in rows], "i32"),
         },
     )
 

@@ -59,8 +59,17 @@ std::vector<std::int32_t> token_ids(const JsonValue& array, std::int64_t vocab_s
 }
 
 Sampling sampling(const JsonValue& v) {
-  return {.temperature = v.at("temperature").as_double(),
-          .max_new_tokens = v.at("max_new_tokens").as_int64()};
+  const Sampling s{.temperature = v.at("temperature").as_double(),
+                   .top_p = v.at("top_p").as_double(),
+                   .top_k = v.at("top_k").as_int64(),
+                   .max_new_tokens = v.at("max_new_tokens").as_int64()};
+  if (!(s.temperature >= 0.0) || !(s.top_p > 0.0 && s.top_p <= 1.0) || s.top_k < 0 ||
+      s.top_k > std::numeric_limits<std::int32_t>::max()) {
+    throw std::runtime_error(v.path() +
+                             ": temperature must be >= 0, top_p in (0, 1], and top_k "
+                             ">= 0 (and fit in 32 bits)");
+  }
+  return s;
 }
 
 Query query(const JsonValue& v, std::int64_t vocab_size) {

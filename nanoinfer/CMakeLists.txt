@@ -19,6 +19,7 @@ if(BUILD_TESTING)
     tests/bf16_test.cpp
     tests/json_test.cpp
     tests/model_config_test.cpp
+    tests/philox_test.cpp
     tests/qwen2_weights_test.cpp
     tests/run_spec_test.cpp
     tests/safetensors_test.cpp
@@ -55,11 +56,12 @@ add_library(nanoinfer
   src/kernels/residual_add.cu
   src/kernels/rmsnorm.cu
   src/kernels/rope.cu
+  src/kernels/sample.cu
   src/kernels/softmax_entropy.cu
   src/model/device_weights.cpp
   src/model/qwen2.cpp
   src/runtime/generate.cpp
-  src/runtime/greedy.cpp
+  src/runtime/decode.cpp
   src/runtime/kv_cache.cpp
   src/version.cpp
 )
@@ -86,7 +88,7 @@ if(BUILD_TESTING)
     tests/device_query_test.cpp
     tests/device_weights_test.cpp
     tests/generate_test.cpp
-    tests/greedy_test.cpp
+    tests/decode_test.cpp
     tests/kv_cache_test.cpp
     tests/kv_fork_test.cpp
   )
@@ -108,6 +110,7 @@ if(BUILD_TESTING)
     tests/kernels/residual_add_test.cpp
     tests/kernels/rmsnorm_test.cpp
     tests/kernels/rope_test.cpp
+    tests/kernels/sample_test.cpp
     tests/kernels/softmax_entropy_test.cpp
   )
   target_include_directories(nanoinfer_kernel_tests PRIVATE tests)
@@ -141,4 +144,7 @@ if(BUILD_TESTING)
   add_test(NAME nanoinfer_cli.generate_unknown_option COMMAND nanoinfer_cli generate --sped x)
   set_tests_properties(nanoinfer_cli.generate_unknown_option PROPERTIES
     PASS_REGULAR_EXPRESSION "unknown option '--sped'")
+  add_test(NAME nanoinfer_cli.generate_bad_seed COMMAND nanoinfer_cli generate --seed -1)
+  set_tests_properties(nanoinfer_cli.generate_bad_seed PROPERTIES
+    PASS_REGULAR_EXPRESSION "--seed needs an unsigned 64-bit integer, not '-1'")
 endif()

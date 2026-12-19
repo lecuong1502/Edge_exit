@@ -284,8 +284,8 @@ def test_tolerances_come_from_measured_low_precision_error(golden):
     safety = index["reference"]["tolerance_safety"]
     for c in index["cases"]:
         for entry in c["tensors"]:
-            if entry["role"] != "expected":
-                continue
+            if entry["role"] != "expected" or c["tolerance_basis"] == "exact":
+                continue  # Exact outputs (sampled tokens) are checked in their own test.
             max_err, mean_err = entry["lowp_max_abs_err"], entry["lowp_mean_abs_err"]
             assert 0 <= mean_err <= max_err
             if c["tolerance_basis"] == "fp32-reorder":
@@ -342,3 +342,38 @@ def test_replace_keeps_the_old_set_when_generation_fails(tmp_path):
         replace_golden(tiny_model(), PROMPTS, out, provenance={}, threads=2)
     assert (out / "stale.bin").read_bytes() == b"old"
     assert sorted(p.name for p in tmp_path.iterdir()) == ["set"]
+
+
+def test_sample_case_is_the_reference_sampler_on_its_own_inputs(golden):
+    from edgeexit.oracle.generate import SAMPLE_MARGIN
+    from edgeexit.oracle.sampling import SamplingParams, nucleus_margin, philox_words, sample
+
+    out, index = golden
+    get = {
+        t["name"]: load(out, index, "sample", t["name"]) for t in case(index, "sample")["tensors"]
+    }
+    z = get["logits"][0].astype(np.float32)
+    temperature, top_p = (
+        get["temperature"][0].astype(np.float32),
+        get["top_p"][0].astype(np.float32),
+    )
+    top_k = get["top_k"][0]
+    as_u64 = {
+        k: get[k][0].astype(np.int64).view(np.uint64)
+        for k in ("seed", "query_id", "branch_id", "position")
+    }
+    for name in ("philox", "token", "kept"):
+        t = get[name][1]
+        assert (t.role, t.atol, t.mean_atol) == (Role.EXPECTED, 0.0, 0.0)
+    assert case(index, "sample")["tolerance_basis"] == "exact"
+    assert get["branch_id"][0].astype(np.int64).view(np.uint64).max() >= 1 << 63  # A side branch.
+    assert {float(t) for t in temperature} >= {0.0, float(np.float32(0.6))}
+    for r in range(len(z)):
+        key = {k: int(v[r]) for k, v in as_u64.items()}
+        params = SamplingParams(float(temperature[r]), float(top_p[r]), int(top_k[r]))
+        s = sample(torch.from_numpy(z[r]), params, **key)
+        assert get["token"][0][r] == s.token
+        assert get["kept"][0][r] == s.kept
+        assert list(get["philox"][0][r]) == list(philox_words(**key))
+        assert s.margin >= SAMPLE_MARGIN  # Clear of a CDF boundary and of the nucleus edge.
+        assert nucleus_margin(torch.from_numpy(z[r]), params) >= SAMPLE_MARGIN

@@ -37,6 +37,8 @@ TEST(RunSpec, ReadsWhatTheEngineNeeds) {
   EXPECT_EQ(s.vocab_size, 100);
   EXPECT_EQ(s.eos_ids, (std::vector<std::int32_t>{7, 9}));
   EXPECT_EQ(s.main_sampling.temperature, 0.6);
+  EXPECT_EQ(s.main_sampling.top_p, 0.95);
+  EXPECT_EQ(s.main_sampling.top_k, 20);
   EXPECT_EQ(s.main_sampling.max_new_tokens, 64);
   ASSERT_EQ(s.queries.size(), 2u);
   EXPECT_EQ(s.queries[0].query_id, 0u);
@@ -83,6 +85,19 @@ TEST(RunSpec, RefusesContentsThatDisagree) {
   f = {};
   f.queries = "{\"query_id\": 4, \"prompt_ids\": [1]}\n{\"query_id\": 4, \"prompt_ids\": [1]}\n";
   EXPECT_ERROR(write_run_spec("rs_twice", f), "query_id 4");
+}
+
+TEST(RunSpec, RefusesSamplingSettingsOutsideTheirRange) {
+  for (const auto& [temperature, top_p, top_k] :
+       {std::tuple{-0.1, 0.9, 0}, std::tuple{0.6, 0.0, 0}, std::tuple{0.6, 1.5, 0},
+        std::tuple{0.6, 0.9, -1}}) {
+    FakeRunSpec f;
+    f.temperature = temperature;
+    f.top_p = top_p;
+    f.top_k = top_k;
+    EXPECT_THROW(read_run_spec(write_run_spec("rs_sampling", f)), RunSpecError)
+        << temperature << " " << top_p << " " << top_k;
+  }
 }
 
 TEST(RunSpec, RefusesPromptsTheModelCannotRun) {
