@@ -32,6 +32,24 @@ std::vector<float> random_logits(std::size_t n, unsigned seed) {
   return z;
 }
 
+// T1: the kernel and the host function against an independent NumPy implementation.
+class LogitHashGolden : public GoldenKernel {};
+
+TEST_F(LogitHashGolden, T1HashesAreExact) {
+  const auto z = load("logit_hash/logits");
+  const std::vector<float> logits = z.to_float();
+  const int vocab = static_cast<int>(z.shape[1]);
+  const auto want = load("logit_hash/hash").to_int64();
+  const auto got = device_hashes(logits, vocab);
+  ASSERT_EQ(got.size(), want.size());
+  for (std::size_t r = 0; r < want.size(); ++r) {
+    EXPECT_EQ(got[r], static_cast<std::uint64_t>(want[r])) << "row " << r;
+    EXPECT_EQ(logit_hash(std::span(logits).subspan(r * vocab, vocab)),
+              static_cast<std::uint64_t>(want[r]))
+        << "row " << r;
+  }
+}
+
 TEST(LogitHash, TheKernelGivesTheReferenceHashOfEachRow) {
   for (const int vocab : {1, 31, 1000, 151936}) {
     const std::vector<float> z = random_logits(3 * static_cast<std::size_t>(vocab), vocab);

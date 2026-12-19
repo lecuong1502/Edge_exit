@@ -183,7 +183,7 @@ Public headers are in `nanoinfer/include/nanoinfer/kernels/`. `kernel.h` states 
 | `argmax` | greedy token; a tie goes to the lowest ID | — (exact comparisons) |
 | `softmax_entropy` | log-sum-exp and entropy in one pass over the logits | vocabulary size |
 | `sample` | token from temperature, top-k, top-p, and the Philox draw; its logprob | vocabulary size |
-| `logit_hash` | 64-bit hash of a row of logits, for bitwise comparison (T3, T4); not on the decode path | — (exact integer sum) |
+| `logit_hash` | 64-bit hash of a row of logits, for bitwise comparison (T3, T4); runs only when asked for, never on a measured path | — (exact integer sum) |
 
 - **Rows.** A row is one (sequence, position) pair. `gemv`, `mlp`, and `attention` take up to 16 rows per call (`kMaxRows`); the others take any number. Decode passes one row per sequence of the static batch, prefill passes consecutive positions of one prompt. A row's result never depends on the other rows.
 - **Value types.** Activations between kernels are BF16, and arithmetic is FP32. Logits are FP32. `softmax_entropy` sums in FP64. `sample` finds the top-p threshold with FP32 masses and draws with an FP64 cumulative sum.
@@ -310,7 +310,7 @@ uv run --group ml python -m edgeexit.oracle --model deepseek-ai/DeepSeek-R1-Dist
 **Inputs and cases.**
 - Op-case inputs are seeded draws rounded to BF16, so a kernel sees exactly what the reference saw. The logits fed to `softmax_entropy` and `sample` are FP32.
 - Op cases use the layer-0 weights of the real checkpoint.
-- The op cases are `embedding`, `rmsnorm`, `rope` (positions from 0), `rope_long` (positions up to 32767), `attention_prefill`, `attention_decode` (causal GQA), `residual_add`, `q_proj` (a linear layer with a bias), `mlp` (SwiGLU), `lm_head` (full vocabulary), `softmax_entropy` (log-sum-exp, and entropy in nats), and `sample` (the Philox words, the kept-token count (tokens HF leaves finite), and the token, for rows of sampling settings and keys).
+- The op cases are `embedding`, `rmsnorm`, `rope` (positions from 0), `rope_long` (positions up to 32767), `attention_prefill`, `attention_decode` (causal GQA), `residual_add`, `q_proj` (a linear layer with a bias), `mlp` (SwiGLU), `lm_head` (full vocabulary), `softmax_entropy` (log-sum-exp, and entropy in nats), `sample` (the Philox words, the kept-token count (tokens HF leaves finite), and the token, for rows of sampling settings and keys), and `logit_hash` (the hash of rows of logits, special values included).
 - Activations use the layout `[tokens, heads, head_dim]` or `[tokens, hidden]`, with batch 1.
 - There is one model case per fixed prompt, `model/<prompt>`. It stores the prompt `ids`, all-position `logits`, and `hidden`, the last layer after the final norm.
 
@@ -322,6 +322,7 @@ uv run --group ml python -m edgeexit.oracle --model deepseek-ai/DeepSeek-R1-Dist
 - An output matches if two things hold: `|actual − expected| ≤ atol + rtol·|expected|` for every element, and the mean of `|actual − expected|` is at most `mean_atol`. A NaN never matches.
 - The two bounds catch different bugs. For model cases, BF16 drift across all layers makes the largest gap far bigger than the mean gap; compare `lowp_max_abs_err` with `lowp_mean_abs_err` in the index. So the per-element bound is loose, and the mean bound catches a small systematic error that the per-element bound would let through.
 - The embedding gather is exact, so its tolerances are 0.
+- `logit_hash` is exact (`tolerance_basis: exact`). Its reference is `edgeexit/oracle/logit_hash.py`, written from the definition in `kernels/logit_hash.h`, independently of the C++ code.
 - `sample` is exact too (`tolerance_basis: exact`). Its logits come from the LM head on random hidden states after the final norm, so the kept set is a few hundred tokens, as in real decoding. Its reference is HF's warpers in FP32 and an FP64 draw. Each row's logits are redrawn until top_p is at least `margin` (1e-5) in probability from changing the kept set, and each row's position is moved on until u is at least `margin` from every cumulative boundary. The margin is far wider than FP32 rounding in a sum over the kept tokens, so any accurate kernel gets the same tokens.
 
 **Tensor file** (`*.bin`, one tensor per file, little-endian, no padding):
@@ -430,7 +431,9 @@ Methods without reference code are marked "reimplemented from paper", with every
   - `DecodeBatch.*`: on a tiny random model, each slot of a static batch gets its tokens, logprobs, and logit hashes alone, with mixed prompt lengths, sampling settings, early EOS, and groupings.
   - `Generate.ABatchWritesWhatBatchOneWrites`: `--batch 1`, `2`, and `4` write the same bytes.
 - On the real model, run `nanoinfer generate --seed <n> --logit-hashes` over the same queries at `--batch 1`, `--batch 4`, and `--batch 3` (so each query has different neighbours), and compare the three `outputs.jsonl` files byte for byte with `cmp`. Equal files mean equal tokens, logprobs, and logit hashes at every generated position.
-- On the 6 GB measurement GPU, the KV cache for 4 × (prompt + 32768) tokens does not fit beside the BF16 weights. A batch-4 run therefore needs a smaller `--max-new-tokens`, the same in all three runs. On the RTX 4050 laptop with R1-Distill-Qwen-1.5B, `nanoinfer generate`'s own memory check (2026-12-19) accepts 12288 at batch 4 and 16384 at batch 3, and refuses 16384 at batch 4 and 32768 at batch 2. Free memory varies with the desktop's use of the GPU.
+- `logit_hashes` cover every generated position, the first token's included (from the last prompt row's logits). Prompt positions are not hashed, but every generated position's logits depend on them through the KV cache.
+- On the 6 GB measurement GPU, the KV cache for 4 × (prompt + 32768) tokens does not fit beside the BF16 weights, and `nanoinfer generate` refuses it before loading anything. A batch-4 run therefore needs a smaller `--max-new-tokens`, the same in all three runs; the memory check names the sizes, so try a limit and lower it until it is accepted.
+- Not covered yet: sampled tokens on side branches, which have no runtime until exit-answer generation (#24), and CUDA graphs (#12). T3 must be extended, and rerun, when each of them lands.
 
 ---
 

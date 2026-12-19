@@ -377,3 +377,17 @@ def test_sample_case_is_the_reference_sampler_on_its_own_inputs(golden):
         assert list(get["philox"][0][r]) == list(philox_words(**key))
         assert s.margin >= SAMPLE_MARGIN  # Clear of a CDF boundary and of the nucleus edge.
         assert nucleus_margin(torch.from_numpy(z[r]), params) >= SAMPLE_MARGIN
+
+
+def test_logit_hash_case_is_the_reference_hash_of_its_rows(golden):
+    from edgeexit.oracle.logit_hash import logit_hash
+
+    out, index = golden
+    z = load(out, index, "logit_hash", "logits")[0].astype(np.float32)
+    h, meta = load(out, index, "logit_hash", "hash")
+    assert (meta.role, meta.atol, meta.mean_atol) == (Role.EXPECTED, 0.0, 0.0)
+    assert case(index, "logit_hash")["tolerance_basis"] == "exact"
+    assert np.isnan(z).any() and np.isinf(z).any()
+    hashes = h.astype(np.int64).view(np.uint64)
+    assert [int(x) for x in hashes] == [logit_hash(r) for r in z]
+    assert len(set(hashes.tolist())) == len(z)

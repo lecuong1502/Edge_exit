@@ -75,7 +75,8 @@ class Chooser {
         "reading their logprobs");
     for (int r = 0; r < rows; ++r) {
       if (ids[r] < 0) {
-        throw std::runtime_error("the logits for position " + std::to_string(keys[r].position) +
+        throw std::runtime_error("the logits of query " + std::to_string(keys[r].query_id) +
+                                 " for position " + std::to_string(keys[r].position) +
                                  " contain a NaN or +inf, or no finite value");
       }
       choices_[r] = {ids[r], logprobs[r], hashes[r]};
@@ -115,6 +116,12 @@ std::vector<Generation> decode_batch(model::Qwen2& model, KvCache& cache,
             "a prompt of " + std::to_string(prompt) + " tokens and " +
                 std::to_string(max_new_tokens) + " new tokens do not fit a capacity of " +
                 std::to_string(capacity));
+    try {  // The first prefill call's write, so that no slot runs if one cannot.
+      (void)cache.check_write(slot.sequence, 0,
+                              static_cast<int>(std::min<std::int64_t>(prompt, kernels::kMaxRows)));
+    } catch (const std::invalid_argument& e) {
+      throw std::invalid_argument("decode: slot " + std::to_string(i) + ": " + e.what());
+    }
   }
 
   const int n = static_cast<int>(slots.size());

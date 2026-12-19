@@ -1,6 +1,7 @@
 // nanoinfer: command-line entry point of the engine (docs/SPEC.md §5).
 // Subcommands signals, answers, and run are added by later milestones.
 #include "nanoinfer/device.h"
+#include "nanoinfer/kernels/kernel.h"
 #include "nanoinfer/runtime/generate.h"
 #include "nanoinfer/version.h"
 
@@ -81,8 +82,10 @@ int cmd_generate(std::span<char*> args) {
       o.max_queries = parse_int(option, value());
     } else if (option == "--batch") {
       const std::int64_t batch = parse_int(option, value());
-      if (batch < 1 || batch > 16)
-        throw UsageError("--batch needs 1 to 16, not " + std::to_string(batch));
+      if (batch < 1 || batch > nanoinfer::kernels::kMaxRows) {
+        throw UsageError("--batch needs 1 to " + std::to_string(nanoinfer::kernels::kMaxRows) +
+                         ", not " + std::to_string(batch));
+      }
       o.batch = static_cast<int>(batch);
     } else if (option == "--logit-hashes") {
       o.logit_hashes = true;

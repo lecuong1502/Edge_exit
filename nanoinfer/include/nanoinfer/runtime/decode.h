@@ -50,8 +50,10 @@ struct Slot {
 // Runs each slot's prompt on its sequence from position 0, then decodes all of them together, one
 // token per slot per step, each slot until one of `eos_ids` or `max_new_tokens` tokens. Returns
 // one Generation per slot, in order. Throws std::invalid_argument if there are no slots or more
-// than kMaxRows, two slots share a sequence, a prompt is empty, max_new_tokens < 1, or a prompt
-// and max_new_tokens together exceed its sequence's capacity or the model's length; and
+// than kMaxRows, two slots share a sequence, a slot's sequence cannot be written from position 0
+// (a side branch, or a main sequence with a live branch), a prompt is empty, max_new_tokens < 1,
+// or a prompt and max_new_tokens together exceed its sequence's capacity or the model's length;
+// all before running any slot; and
 // std::runtime_error if logits contain a NaN or +inf, or no finite value.
 std::vector<Generation> decode_batch(model::Qwen2& model, KvCache& cache,
                                      std::span<const Slot> slots,

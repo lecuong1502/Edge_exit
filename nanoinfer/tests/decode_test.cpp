@@ -292,4 +292,20 @@ TEST_F(DecodeBatch, RefusesSlotsItCannotRun) {
   EXPECT_EQ(run({{cache.main(1), p, {}}, {cache.main(0), p, {}}}).size(), 2u);
 }
 
+// A slot that cannot be prefilled is refused before any slot runs.
+TEST_F(DecodeBatch, RefusesABadSlotBeforeRunningAny) {
+  KvCache cache(model_.config(),
+                {.sequences = 2, .capacity = kCapacity, .branches = 1, .branch_capacity = 16});
+  const auto p = prompt(1);
+  decode_batch(model_, cache, std::vector<Slot>{{cache.main(1), p, {}}}, {}, 2, false);
+  const int before = cache.length(cache.main(1));
+  const auto branch = cache.fork(cache.main(1), 3);
+  for (const KvCache::Sequence bad : {branch, cache.main(1)}) {  // A branch; a forked parent.
+    const std::vector<Slot> slots = {{cache.main(0), p, {}}, {bad, p, {}}};
+    EXPECT_THROW(decode_batch(model_, cache, slots, {}, 2, false), std::invalid_argument);
+    EXPECT_EQ(cache.length(cache.main(0)), 0);  // Slot 0 was not prefilled.
+  }
+  EXPECT_EQ(cache.length(cache.main(1)), before);
+}
+
 }  // namespace
