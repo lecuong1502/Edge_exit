@@ -2,8 +2,8 @@
 
 // `nanoinfer generate`: runs the queries of a run spec (docs/SPEC.md §5).
 //
-// This is the minimal version: batch 1, BF16, Qwen2, main sequences only. Traces with a manifest
-// (SPEC §6.3) come with #14.
+// This is the minimal version: BF16, Qwen2, main sequences only, at batch 1 or as static batches.
+// Traces with a manifest (SPEC §6.3) come with #14.
 
 #include <cstdint>
 #include <filesystem>
@@ -21,11 +21,15 @@ struct GenerateOptions {
       std::nullopt;  // Needed to sample; recorded as null if absent.
   std::optional<std::int64_t> max_new_tokens = std::nullopt;  // Default: the run spec's.
   std::optional<std::int64_t> max_queries = std::nullopt;     // Default: all. Takes the first ones.
+  int batch = 1;  // Queries per static batch, 1 to 16, in run-spec order. Changes no output bit.
+  bool logit_hashes = false;  // Also write each output token's logit hash.
 };
 
 // Writes <out_dir>/outputs.jsonl, one line per query:
 //   {"query_id": 0, "seed": 7 | null, "output_ids": [...], "sampled_logprobs": [...],
-//    "finish_reason": "eos" | "max_tokens"}
+//    ["logit_hashes": ["0123456789abcdef", ...],] "finish_reason": "eos" | "max_tokens"}
+// Queries run in static batches of `batch`, each batch until its last query finishes, and the
+// records keep run-spec order.
 // The main sequence is sampled with the run spec's main settings and the key (seed, query_id,
 // branch 0, position), or decoded greedily. sampled_logprobs are under the model's own
 // distribution (docs/SPEC.md §6.3).

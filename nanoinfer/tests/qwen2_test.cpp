@@ -29,8 +29,9 @@ class Qwen2Golden : public GoldenKernel {
     const auto dir = real_model_dir(index());
     if (!dir) GTEST_SKIP() << "weights not in the HF cache; set EDGEEXIT_MODEL_DIR";
     model_.emplace(nanoinfer::model::load_qwen2(*dir), /*max_length=*/320);
-    cache_.emplace(model_->config(),
-                   KvCacheSize{.capacity = 256, .branches = 1, .branch_capacity = 64});
+    cache_.emplace(
+        model_->config(),
+        KvCacheSize{.sequences = 4, .capacity = 256, .branches = 1, .branch_capacity = 64});
   }
 
   struct Output {
@@ -110,6 +111,77 @@ TEST_F(Qwen2Golden, ASideBranchMatchesTheMainSequenceAndLeavesItUnchanged) {
   cache_->discard(branch);
   EXPECT_TRUE(same_bits(run(main, all.subspan(fork + 11), kMaxRows, fork + 11).logits,
                         std::vector<float>(after.begin() + 10 * vocab, after.end())));
+}
+
+// T3 at the model level (issue #11): one forward() over tokens of several sequences, each at its
+// own position, gives every row the bits it gets alone, whatever the other rows are, in any order,
+// and when a sequence leaves the batch early.
+TEST_F(Qwen2Golden, RowsOfSeveralSequencesGiveTheBitsEachGivesAlone) {
+  const auto ids = i32(load("model/chat_long/ids"));
+  const std::span<const std::int32_t> all(ids);
+  const std::size_t vocab = model_->config().vocab_size;
+  constexpr int kSteps = 12;
+  struct Lane {
+    KvCache::Sequence s;
+    std::span<const std::int32_t> next;  // One token per step.
+    int start;                           // The position of next[0].
+    int steps;                           // Lane 2 leaves the batch early.
+    std::vector<float> alone;            // [steps, vocab]
+  };
+  std::vector<Lane> lanes;
+  const int longest = std::min<int>(static_cast<int>(all.size()) - 3 * 3 - kSteps, 200);
+  ASSERT_GE(longest - 9 * 3, 1);
+  for (int i = 0; i < 4; ++i) {
+    const int n = longest - 9 * i;  // A different prompt length per sequence.
+    const auto tokens = all.subspan(3 * i, n + kSteps);
+    run(cache_->main(i), tokens.first(n), kMaxRows);
+    lanes.push_back({cache_->main(i), tokens.subspan(n), n, i == 2 ? kSteps / 2 : kSteps, {}});
+  }
+  const int fork = lanes[0].start - 1;
+  lanes.push_back(
+      {cache_->fork(cache_->main(0), fork), all.subspan(40, kSteps), fork + 1, kSteps, {}});
+  for (Lane& lane : lanes) lane.alone = run(lane.s, lane.next, 1, lane.start).logits;
+
+  for (int step = 0; step < kSteps; ++step) {
+    std::vector<int> order;
+    for (int l = 0; l < static_cast<int>(lanes.size()); ++l) {
+      if (step < lanes[l].steps) order.push_back(l);
+    }
+    if (step % 2 == 1) std::reverse(order.begin(), order.end());
+    std::vector<Qwen2::Token> tokens;
+    for (const int l : order) {
+      tokens.push_back({lanes[l].s, lanes[l].next[step], lanes[l].start + step});
+    }
+    model_->forward(*cache_, tokens);
+    const float* logits = model_->logits(0, static_cast<int>(tokens.size()));
+    for (std::size_t r = 0; r < order.size(); ++r) {
+      std::vector<float> got(vocab);
+      cuda_ok(cudaMemcpy(got.data(), logits + r * vocab, vocab * sizeof(float),
+                         cudaMemcpyDeviceToHost));
+      const auto& alone = lanes[order[r]].alone;
+      EXPECT_TRUE(same_bits(got, std::vector<float>(alone.begin() + step * vocab,
+                                                    alone.begin() + (step + 1) * vocab)))
+          << "lane " << order[r] << " step " << step;
+    }
+  }
+}
+
+TEST_F(Qwen2Golden, RefusesTokensOfOneSequenceThatAreNotOneRunOfPositions) {
+  const std::vector<std::int32_t> two = {1, 2};
+  run(cache_->main(0), two, kMaxRows);
+  run(cache_->main(1), two, kMaxRows);
+  const auto a = cache_->main(0), b = cache_->main(1);
+  using T = Qwen2::Token;
+  auto forward = [&](std::vector<T> tokens) { model_->forward(*cache_, tokens); };
+  EXPECT_THROW(forward({}), std::invalid_argument);
+  EXPECT_THROW(forward(std::vector<T>(kMaxRows + 1, T{a, 1, 2})), std::invalid_argument);
+  EXPECT_THROW(forward({T{a, 1, 2}, T{b, 1, 2}, T{a, 1, 3}}), std::invalid_argument);  // Split.
+  EXPECT_THROW(forward({T{a, 1, 2}, T{a, 1, 4}}), std::invalid_argument);              // A gap.
+  EXPECT_THROW(forward({T{a, 1, 3}, T{a, 1, 2}}), std::invalid_argument);              // Backwards.
+  EXPECT_THROW(forward({T{a, 1, 2}, T{b, -1, 2}}), std::invalid_argument);
+  forward({T{a, 1, 2}, T{a, 1, 3}, T{b, 1, 2}});
+  EXPECT_EQ(cache_->length(a), 4);
+  EXPECT_EQ(cache_->length(b), 3);
 }
 
 TEST_F(Qwen2Golden, RefusesTokensAndPositionsItCannotTake) {

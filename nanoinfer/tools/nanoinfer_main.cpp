@@ -30,7 +30,9 @@ constexpr std::string_view kUsage =
     "  --seed <n>              sampler seed (an unsigned 64-bit integer); needed to sample\n"
     "  --greedy                decode greedily, whatever sampling the run spec sets\n"
     "  --max-new-tokens <n>    token limit per query (default: the run spec's)\n"
-    "  --max-queries <n>       run only the first n queries\n";
+    "  --max-queries <n>       run only the first n queries\n"
+    "  --batch <n>             queries per static batch, 1 to 16 (default 1); changes no output\n"
+    "  --logit-hashes          also write a hash of the logits behind each output token\n";
 
 class UsageError : public std::runtime_error {
  public:
@@ -77,6 +79,13 @@ int cmd_generate(std::span<char*> args) {
       o.max_new_tokens = parse_int(option, value());
     } else if (option == "--max-queries") {
       o.max_queries = parse_int(option, value());
+    } else if (option == "--batch") {
+      const std::int64_t batch = parse_int(option, value());
+      if (batch < 1 || batch > 16)
+        throw UsageError("--batch needs 1 to 16, not " + std::to_string(batch));
+      o.batch = static_cast<int>(batch);
+    } else if (option == "--logit-hashes") {
+      o.logit_hashes = true;
     } else {
       throw UsageError("unknown option '" + std::string(option) + "'");
     }

@@ -110,6 +110,10 @@ The LM head precision follows whatever the checkpoint builder produces. The buil
 ### 4.3 Runtime
 
 - Batch-1 decode with CUDA graphs captured per context-length bucket, and a static batch mode (B ≤ 16) for trace generation.
+- Static batch (`nanoinfer/runtime/decode.h`, #11): a fixed set of up to 16 main sequences, each with its own prompt, sampling settings, and sampler key, runs until its last sequence finishes.
+  - Each prompt is prefilled on its own, in calls of up to 16 positions.
+  - Each decode step then runs one token of every sequence still going, each at its own position, as the rows of one forward pass. A sequence that finishes leaves the rows, and the batch does not refill its slot (no continuous batching).
+  - Batch 1 is the same code with one slot, so a sequence gets the same logits, tokens, and logprobs whatever its batch (T3).
 - A static, preallocated KV cache sized from the run spec's maximum length (32K tokens by default).
 - Sampling uses temperature, top-p, and top-k (0 = off; Qwen3's card sets 20) from the run spec, set per branch kind. Temperature 0 means greedy. Random draws come from Philox-4x32-10 keyed by (seed, query_id, branch_id, position) (ADR-0003, ADR-0009):
   - Philox key = the 64-bit seed. Counter = (query_id: u32, position: u32, branch_id: u64), where `query_id` is the run spec's unsigned 32-bit query index and `position` is the absolute sequence position.
@@ -179,6 +183,7 @@ Public headers are in `nanoinfer/include/nanoinfer/kernels/`. `kernel.h` states 
 | `argmax` | greedy token; a tie goes to the lowest ID | — (exact comparisons) |
 | `softmax_entropy` | log-sum-exp and entropy in one pass over the logits | vocabulary size |
 | `sample` | token from temperature, top-k, top-p, and the Philox draw; its logprob | vocabulary size |
+| `logit_hash` | 64-bit hash of a row of logits, for bitwise comparison (T3, T4); not on the decode path | — (exact integer sum) |
 
 - **Rows.** A row is one (sequence, position) pair. `gemv`, `mlp`, and `attention` take up to 16 rows per call (`kMaxRows`); the others take any number. Decode passes one row per sequence of the static batch, prefill passes consecutive positions of one prompt. A row's result never depends on the other rows.
 - **Value types.** Activations between kernels are BF16, and arithmetic is FP32. Logits are FP32. `softmax_entropy` sums in FP64. `sample` finds the top-p threshold with FP32 masses and draws with an FP64 cumulative sum.
@@ -189,7 +194,7 @@ Public headers are in `nanoinfer/include/nanoinfer/kernels/`. `kernel.h` states 
 
 ### 4.8 Qwen2 graph
 
-`nanoinfer/model/qwen2.h` runs one sequence at BF16. `forward()` takes 1 to 16 consecutive tokens of a main sequence or side branch in a `runtime::KvCache` (§4.3), so prefill and decode are the same call. Every buffer is allocated once, for a given maximum length. The weights, the KV cache, and the buffers each check free device memory before allocating, and a size that does not fit is refused with the sizes. `nanoinfer generate` checks their sum before it uploads the weights, so a run that cannot fit fails at once, and logs each size. The LM head runs separately, on the rows the caller asks for.
+`nanoinfer/model/qwen2.h` runs the Qwen2 graph at BF16. `forward()` takes 1 to 16 tokens, each a row, of main sequences or side branches in a `runtime::KvCache` (§4.3). The tokens of one sequence must be one run of consecutive positions. So prefill (16 positions of one sequence) and a static-batch decode step (one position of each sequence) are the same call. Every buffer is allocated once, for a given maximum length. The weights, the KV cache, and the buffers each check free device memory before allocating, and a size that does not fit is refused with the sizes. `nanoinfer generate` checks their sum before it uploads the weights, so a run that cannot fit fails at once, and logs each size. The LM head runs separately, on the rows the caller asks for.
 
 ---
 
@@ -209,7 +214,7 @@ All CLIs take a config file plus overrides, and write outputs together with a ma
 | `python -m edgeexit.oracle.greedy --spec <runspec> --outputs <file> --out <file> [--threads <n>] [--bf16-device cpu\|cuda]` | run spec, `outputs.jsonl` | JSON report; fails on an unexplained mismatch (§6.9) |
 | `python -m edgeexit.quant`, `.probes`, `.fidelity`, `.eval`, `.analysis` | — | offline-tier entry points |
 
-**`nanoinfer generate` today** (#8, #10): `nanoinfer generate --spec <dir> --model <dir> --out <dir> [--seed <n>] [--greedy] [--max-new-tokens <n>] [--max-queries <n>]`. It decodes the main sequence of each query at batch 1 and BF16. It samples with the run spec's main settings and the key (seed, query_id, 0, position) (§4.3), or decodes greedily if the temperature is 0 or `--greedy` is given. It writes `outputs.jsonl`, one record per query: `query_id`, `seed` (null when there is none), `output_ids` (ending with the EOS token if there was one), `sampled_logprobs` (§6.3), and `finish_reason`. This file is not a trace: it has no manifest. The command refuses:
+**`nanoinfer generate` today** (#8, #10, #11): `nanoinfer generate --spec <dir> --model <dir> --out <dir> [--seed <n>] [--greedy] [--max-new-tokens <n>] [--max-queries <n>] [--batch <n>] [--logit-hashes]`. It decodes the main sequence of each query at BF16, in static batches of `--batch` queries (1 to 16, default 1) taken in run-spec order. The batch size changes no output bit, only the time and the KV cache size: the cache holds `batch` × (longest prompt + token limit) tokens. It samples with the run spec's main settings and the key (seed, query_id, 0, position) (§4.3), or decodes greedily if the temperature is 0 or `--greedy` is given. It writes `outputs.jsonl`, one record per query: `query_id`, `seed` (null when there is none), `output_ids` (ending with the EOS token if there was one), `sampled_logprobs` (§6.3), and `finish_reason`. With `--logit-hashes`, a record also has `logit_hashes`: for each output token, the `logit_hash` of the logits it was chosen from, as 16 lowercase hexadecimal digits. This file is not a trace: it has no manifest. The command refuses:
 - a run spec whose main sampling temperature is not 0, unless `--seed` or `--greedy` is given;
 - a Hugging Face cache snapshot whose revision is not the run spec's. For any other model directory it warns that it cannot check;
 - an output directory that already holds `outputs.jsonl`. While it runs, the file is named `outputs.jsonl.partial`, so an interrupted run never looks complete.
@@ -411,13 +416,21 @@ Methods without reference code are marked "reimplemented from paper", with every
 |---|---|---|
 | T1 | Each kernel matches golden files within its tolerance (golden files made by `edgeexit.oracle` from HF/PyTorch) | Merge |
 | T2 | Full-model logits for fixed prompts match HF golden files within tolerance, per model and precision | N1 / N3 |
-| T3 | Bitwise identity of logits, and of sampled tokens on the main sequence and on side branches, at batch 1 vs batch 4 on the same device | N2 |
+| T3 | Bitwise identity of logits, and of sampled tokens on the main sequence and on side branches, at batch 1 vs batch 4 on the same device (see below) | N2 |
 | T4 | Bitwise identity between the RTX 4050 and a trace GPU (hash of logits for fixed sequences) | Before using any trace-GPU output |
 | T5 | Online exit decisions equal `edgeexit-replay` decisions on 100% of a ≥ 50-query × 2-config subset | B4 |
 | T6 | Run-spec IDs equal the IDs from HF tokenizer + chat template (`python -m edgeexit.runspec check`) | Merge |
 | T7 | `exitrules` unit tests on synthetic signal sequences | Merge |
 | T8 | BEP soundness: whenever BEP decides without fallback, the decision equals the full-head decision (including FP16/FP32 accumulation error) | B8 |
 | T9 | Energy measurement repeatability: run-to-run variation < ~5% on a fixed workload (target) | B6 |
+
+**T3 in practice** (#11).
+- Unit tests, label `gpu`:
+  - `Qwen2Golden.RowsOfSeveralSequencesGiveTheBitsEachGivesAlone`: on the real weights, one forward pass over four main sequences at different positions and a side branch, in either row order, and with one sequence leaving early. Every row's logits must be bitwise equal to that sequence's logits alone.
+  - `DecodeBatch.*`: on a tiny random model, each slot of a static batch gets its tokens, logprobs, and logit hashes alone, with mixed prompt lengths, sampling settings, early EOS, and groupings.
+  - `Generate.ABatchWritesWhatBatchOneWrites`: `--batch 1`, `2`, and `4` write the same bytes.
+- On the real model, run `nanoinfer generate --seed <n> --logit-hashes` over the same queries at `--batch 1`, `--batch 4`, and `--batch 3` (so each query has different neighbours), and compare the three `outputs.jsonl` files byte for byte with `cmp`. Equal files mean equal tokens, logprobs, and logit hashes at every generated position.
+- On the 6 GB measurement GPU, the KV cache for 4 × (prompt + 32768) tokens does not fit beside the BF16 weights. A batch-4 run therefore needs a smaller `--max-new-tokens`, the same in all three runs. On the RTX 4050 laptop with R1-Distill-Qwen-1.5B, `nanoinfer generate`'s own memory check (2026-12-19) accepts 12288 at batch 4 and 16384 at batch 3, and refuses 16384 at batch 4 and 32768 at batch 2. Free memory varies with the desktop's use of the GPU.
 
 ---
 

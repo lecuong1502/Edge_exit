@@ -6,10 +6,12 @@
 #include <algorithm>
 #include <bit>
 #include <stdexcept>
+#include <string>
 #include <utility>
 #include <vector>
 
 #include "nanoinfer/device_array.h"
+#include "nanoinfer/kernels/logit_hash.h"
 #include "nanoinfer/kernels/softmax_entropy.h"
 #include "nanoinfer/model/device_weights.h"
 #include "support/fake_qwen2.h"
@@ -19,10 +21,12 @@ namespace {
 using nanoinfer::model::load_qwen2;
 using nanoinfer::model::Qwen2;
 using nanoinfer::runtime::decode;
+using nanoinfer::runtime::decode_batch;
 using nanoinfer::runtime::DecodeOptions;
 using nanoinfer::runtime::FinishReason;
 using nanoinfer::runtime::Generation;
 using nanoinfer::runtime::KvCache;
+using nanoinfer::runtime::Slot;
 using nanoinfer::test_support::write_runnable_qwen2;
 
 class Decode : public ::testing::Test {
@@ -187,6 +191,105 @@ TEST_F(Decode, FillsTheCapacityButRefusesMore) {
   KvCache small(model_.config(), {.capacity = 50});  // Smaller than the model's length.
   EXPECT_THROW(decode(model_, small, small.main(0), prompt_, {}, 14), std::invalid_argument);
   EXPECT_EQ(decode(model_, small, small.main(0), prompt_, {}, 13).output_ids.size(), 13u);
+}
+
+// T3 at the runtime level (issue #11): in a static batch, each slot gets the tokens, logprobs, and
+// logit hashes it gets alone, whatever its neighbours, their prompt lengths, settings, and when
+// they finish.
+class DecodeBatch : public Decode {
+ protected:
+  // Slot i's prompt: a different length and different tokens per slot.
+  static std::vector<std::int32_t> prompt(int i) {
+    std::vector<std::int32_t> p;
+    for (int t = 0; t < 5 + 11 * i; ++t) p.push_back((t * 7 + i * 31) % 100);
+    return p;
+  }
+  static std::vector<DecodeOptions> settings() {
+    return {{},  // Greedy.
+            {.sampling = {0.9f, 0.95f, 20}, .seed = 11, .query_id = 0},
+            {.sampling = {1.3f, 1.0f, 0}, .seed = 11, .query_id = 1},
+            {.sampling = {0.6f, 0.5f, 3}, .seed = 0xFFFFFFFFFFFFFFFFull, .query_id = 7}};
+  }
+  // Runs the slots of `which` as one static batch on main sequences 0, 1, ... of a fresh cache.
+  std::vector<Generation> batch(const std::vector<int>& which, std::span<const std::int32_t> eos,
+                                std::int64_t max_new_tokens) {
+    KvCache cache(model_.config(), {.sequences = 4, .capacity = kCapacity});
+    std::vector<std::vector<std::int32_t>> prompts;
+    for (const int i : which) prompts.push_back(prompt(i));
+    std::vector<Slot> slots;
+    for (std::size_t k = 0; k < which.size(); ++k) {
+      slots.push_back({cache.main(static_cast<int>(k)), prompts[k], settings()[which[k]]});
+    }
+    return decode_batch(model_, cache, slots, eos, max_new_tokens, /*logit_hashes=*/true);
+  }
+  Generation alone(int i, std::span<const std::int32_t> eos, std::int64_t max_new_tokens) {
+    return batch({i}, eos, max_new_tokens)[0];
+  }
+  static void expect_same(const Generation& got, const Generation& want, const std::string& what) {
+    EXPECT_EQ(got.output_ids, want.output_ids) << what;
+    EXPECT_EQ(got.sampled_logprobs, want.sampled_logprobs) << what;
+    EXPECT_EQ(got.logit_hashes, want.logit_hashes) << what;
+    EXPECT_EQ(got.finish_reason, want.finish_reason) << what;
+  }
+};
+
+TEST_F(DecodeBatch, EachSlotGetsWhatItGetsAloneWhateverTheBatch) {
+  // Slot 1's sixth token ends it early; the others may meet it too.
+  const std::vector<std::int32_t> eos = {alone(1, {}, 6).output_ids[5]};
+  std::vector<Generation> want;
+  for (int i = 0; i < 4; ++i) want.push_back(alone(i, eos, 30));
+  EXPECT_EQ(want[1].finish_reason, FinishReason::kEos);
+  EXPECT_EQ(want[1].output_ids.size(), 6u);
+  for (const std::vector<int>& which : {std::vector<int>{0, 1, 2, 3}, std::vector<int>{3, 2, 1, 0},
+                                        std::vector<int>{2, 0, 3}, std::vector<int>{1, 3}}) {
+    const std::vector<Generation> got = batch(which, eos, 30);
+    for (std::size_t k = 0; k < which.size(); ++k) {
+      expect_same(got[k], want[which[k]],
+                  "slot " + std::to_string(which[k]) + " at " + std::to_string(k) + " of " +
+                      std::to_string(which.size()));
+    }
+  }
+}
+
+// decode() is a batch of one slot, so batch 1 and batch N share every line of the decode loop.
+TEST_F(DecodeBatch, ASlotAloneIsDecode) {
+  const auto p = prompt(2);
+  KvCache cache(model_.config(), {.capacity = kCapacity});
+  const Generation g = decode(model_, cache, cache.main(0), p, {}, 20, settings()[3]);
+  const Generation want = alone(3, {}, 20);  // Slot 3: its own prompt.
+  KvCache other(model_.config(), {.sequences = 2, .capacity = kCapacity});
+  const std::vector<Slot> slot = {{other.main(1), p, settings()[3]}};
+  const Generation batched = decode_batch(model_, other, slot, {}, 20, true)[0];
+  EXPECT_EQ(g.output_ids, batched.output_ids);
+  EXPECT_EQ(g.sampled_logprobs, batched.sampled_logprobs);
+  EXPECT_NE(g.output_ids, want.output_ids);  // The prompt matters.
+  EXPECT_TRUE(g.logit_hashes.empty());       // Only when asked.
+  EXPECT_EQ(batched.logit_hashes.size(), batched.output_ids.size());
+}
+
+TEST_F(DecodeBatch, EachHashIsTheHashOfTheLogitsItsTokenCameFrom) {
+  const Generation g = alone(1, {}, 6);
+  ASSERT_EQ(g.logit_hashes.size(), 6u);
+  std::vector<std::int32_t> ids = prompt(1);
+  for (std::size_t t = 0; t < g.output_ids.size(); ++t) {
+    EXPECT_EQ(g.logit_hashes[t], nanoinfer::kernels::logit_hash(fresh_logits(model_, ids))) << t;
+    ids.push_back(g.output_ids[t]);
+  }
+}
+
+TEST_F(DecodeBatch, RefusesSlotsItCannotRun) {
+  KvCache cache(model_.config(), {.sequences = 2, .capacity = kCapacity});
+  const auto p = prompt(0);
+  auto run = [&](std::vector<Slot> slots, std::int64_t max_new = 4) {
+    return decode_batch(model_, cache, slots, {}, max_new, false);
+  };
+  EXPECT_THROW(run({}), std::invalid_argument);
+  EXPECT_THROW(run({{cache.main(0), p, {}}, {cache.main(0), p, {}}}), std::invalid_argument);
+  EXPECT_THROW(run({{cache.main(0), p, {}}, {cache.main(1), {}, {}}}), std::invalid_argument);
+  EXPECT_THROW(run({{cache.main(1), p, {}}}, kCapacity), std::invalid_argument);
+  EXPECT_THROW(run(std::vector<Slot>(nanoinfer::kernels::kMaxRows + 1, {cache.main(0), p, {}})),
+               std::invalid_argument);
+  EXPECT_EQ(run({{cache.main(1), p, {}}, {cache.main(0), p, {}}}).size(), 2u);
 }
 
 }  // namespace

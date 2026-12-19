@@ -1,7 +1,9 @@
 #pragma once
 
-// Decoding of one sequence at batch 1: greedy, or sampled with the Philox sampler
-// (docs/SPEC.md §4.3).
+// Decoding of main sequences, alone or as a static batch: greedy, or sampled with the Philox
+// sampler (docs/SPEC.md §4.3). A static batch runs a fixed set of up to kMaxRows sequences until
+// the last one finishes; each step runs one token of every sequence still going, each at its own
+// position. A sequence gets the same bits whatever else is in its batch (ADR-0003, T3).
 
 #include <cstdint>
 #include <span>
@@ -33,14 +35,30 @@ struct Generation {
   // One per output token: its log probability under the model's own distribution (temperature 1,
   // no top-k or top-p), whatever the sampling settings (docs/SPEC.md §6.3).
   std::vector<float> sampled_logprobs;
+  // When asked for: one per output token, kernels::logit_hash() of the logits it was chosen from.
+  std::vector<std::uint64_t> logit_hashes;
   FinishReason finish_reason = FinishReason::kMaxTokens;
 };
 
-// Runs the prompt on main sequence `s` from position 0, replacing whatever it held, then appends
-// one token at a time until one of `eos_ids` or `max_new_tokens` tokens. Throws
-// std::invalid_argument if the prompt is empty, max_new_tokens < 1, or the two together exceed the
-// sequence's capacity or the model's length, and std::runtime_error if the logits contain a NaN or
-// +inf, or no finite value.
+// One sequence of a static batch.
+struct Slot {
+  KvCache::Sequence sequence;  // A main sequence; its old contents are replaced.
+  std::span<const std::int32_t> prompt_ids;
+  DecodeOptions options;
+};
+
+// Runs each slot's prompt on its sequence from position 0, then decodes all of them together, one
+// token per slot per step, each slot until one of `eos_ids` or `max_new_tokens` tokens. Returns
+// one Generation per slot, in order. Throws std::invalid_argument if there are no slots or more
+// than kMaxRows, two slots share a sequence, a prompt is empty, max_new_tokens < 1, or a prompt
+// and max_new_tokens together exceed its sequence's capacity or the model's length; and
+// std::runtime_error if logits contain a NaN or +inf, or no finite value.
+std::vector<Generation> decode_batch(model::Qwen2& model, KvCache& cache,
+                                     std::span<const Slot> slots,
+                                     std::span<const std::int32_t> eos_ids,
+                                     std::int64_t max_new_tokens, bool logit_hashes = false);
+
+// decode_batch() with the one slot {s, prompt_ids, options}, and no logit hashes.
 Generation decode(model::Qwen2& model, KvCache& cache, KvCache::Sequence s,
                   std::span<const std::int32_t> prompt_ids, std::span<const std::int32_t> eos_ids,
                   std::int64_t max_new_tokens, const DecodeOptions& options = {});

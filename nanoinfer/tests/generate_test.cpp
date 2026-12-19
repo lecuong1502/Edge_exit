@@ -5,6 +5,7 @@
 
 #include <filesystem>
 #include <fstream>
+#include <iterator>
 #include <limits>
 #include <optional>
 #include <sstream>
@@ -117,6 +118,55 @@ TEST_F(Generate, TakesTheTokenLimitFromTheRunSpecAndCanStopAfterSomeQueries) {
   const auto out = lines(o.out_dir / "outputs.jsonl");
   ASSERT_EQ(out.size(), 1u);
   EXPECT_LE(JsonDocument::parse(out[0]).root().at("output_ids").size(), 3u);
+}
+
+// T3 through the CLI path (issue #11): a static batch writes the bytes that batch 1 writes,
+// logit hashes included, whichever queries share a batch.
+TEST_F(Generate, ABatchWritesWhatBatchOneWrites) {
+  FakeRunSpec spec;
+  spec.query_count = 5;
+  spec.queries.clear();
+  for (int q = 0; q < 5; ++q) {
+    std::string ids;
+    for (int t = 0; t < 2 + 7 * q; ++t) ids += (t ? ", " : "") + std::to_string((t * 11 + q) % 100);
+    spec.queries += "{\"query_id\": " + std::to_string(q * 3) +
+                    R"(, "source_id": "s", "prompt_ids": [)" + ids + R"(], "meta": {}})" + "\n";
+  }
+  std::vector<std::string> files;
+  for (const int batch : {1, 4, 2}) {
+    GenerateOptions o = options(spec);
+    o.greedy = false;
+    o.seed = 5;
+    o.max_new_tokens = 24;
+    o.batch = batch;
+    o.logit_hashes = true;
+    generate(o, log_);
+    std::ifstream in(o.out_dir / "outputs.jsonl");
+    files.push_back(std::string(std::istreambuf_iterator<char>(in), {}));
+  }
+  EXPECT_EQ(files[1], files[0]);
+  EXPECT_EQ(files[2], files[0]);
+  const auto first = JsonDocument::parse(files[0].substr(0, files[0].find('\n')));
+  const auto& hashes = first.root().at("logit_hashes");
+  ASSERT_EQ(hashes.size(), first.root().at("output_ids").size());
+  EXPECT_EQ(hashes[0].as_string().size(), 16u);  // Hexadecimal, zero-padded.
+}
+
+TEST_F(Generate, WritesLogitHashesOnlyWhenAsked) {
+  GenerateOptions o = options();
+  o.max_new_tokens = 3;
+  generate(o, log_);
+  EXPECT_FALSE(
+      JsonDocument::parse(lines(o.out_dir / "outputs.jsonl")[0]).root().contains("logit_hashes"));
+}
+
+TEST_F(Generate, RefusesABatchSizeOutsideOneToSixteen) {
+  for (const int batch : {0, 17}) {
+    GenerateOptions o = options();
+    o.batch = batch;
+    EXPECT_NE(error_of(o).find("batch"), std::string::npos) << batch;
+    EXPECT_FALSE(fs::exists(o.out_dir)) << batch;
+  }
 }
 
 TEST_F(Generate, RefusesToSampleWithoutASeed) {
