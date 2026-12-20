@@ -11,6 +11,7 @@
 #include <vector>
 
 #include "nanoinfer/kernels/sample.h"
+#include "nanoinfer/measure/phase_timer.h"
 #include "nanoinfer/model/qwen2.h"
 #include "nanoinfer/runtime/kv_cache.h"
 
@@ -55,10 +56,13 @@ struct Slot {
 // or a prompt and max_new_tokens together exceed its sequence's capacity or the model's length;
 // all before running any slot; and
 // std::runtime_error if logits contain a NaN or +inf, or no finite value.
+// With a `timer` the caller has started, ends its prefill phase once every slot has its first
+// token, and its decode phase when the last slot is done.
 std::vector<Generation> decode_batch(model::Qwen2& model, KvCache& cache,
                                      std::span<const Slot> slots,
                                      std::span<const std::int32_t> eos_ids,
-                                     std::int64_t max_new_tokens, bool logit_hashes = false);
+                                     std::int64_t max_new_tokens, bool logit_hashes = false,
+                                     measure::PhaseTimer* timer = nullptr);
 
 // decode_batch() with the one slot {s, prompt_ids, options}, and no logit hashes.
 Generation decode(model::Qwen2& model, KvCache& cache, KvCache::Sequence s,

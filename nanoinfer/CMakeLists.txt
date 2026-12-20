@@ -8,6 +8,7 @@ add_library(nanoinfer_core
   src/io/run_spec.cpp
   src/io/safetensors.cpp
   src/io/sha256.cpp
+  src/measure/measurement.cpp
   src/model/config.cpp
   src/model/qwen2_weights.cpp
 )
@@ -18,6 +19,7 @@ if(BUILD_TESTING)
   add_executable(nanoinfer_core_tests
     tests/bf16_test.cpp
     tests/json_test.cpp
+    tests/measurement_test.cpp
     tests/model_config_test.cpp
     tests/philox_test.cpp
     tests/qwen2_weights_test.cpp
@@ -27,6 +29,8 @@ if(BUILD_TESTING)
   )
   target_include_directories(nanoinfer_core_tests PRIVATE tests)
   target_link_libraries(nanoinfer_core_tests PRIVATE nanoinfer_core GTest::gtest_main)
+  target_compile_definitions(nanoinfer_core_tests PRIVATE
+    EDGEEXIT_TEST_DATA_DIR="${CMAKE_CURRENT_SOURCE_DIR}/tests/data")
   gtest_discover_tests(nanoinfer_core_tests)
 
   # Loads the real R1-Distill-Qwen-1.5B weights from the HF cache and checks them against the
@@ -59,6 +63,9 @@ add_library(nanoinfer
   src/kernels/rope.cu
   src/kernels/sample.cu
   src/kernels/softmax_entropy.cu
+  src/measure/meter.cpp
+  src/measure/nvml.cpp
+  src/measure/phase_timer.cpp
   src/model/device_weights.cpp
   src/model/qwen2.cpp
   src/runtime/generate.cpp
@@ -68,7 +75,7 @@ add_library(nanoinfer
   src/version.cpp
 )
 target_include_directories(nanoinfer PUBLIC include)
-target_link_libraries(nanoinfer PUBLIC nanoinfer_core CUDA::cudart)
+target_link_libraries(nanoinfer PUBLIC nanoinfer_core CUDA::cudart PRIVATE CUDA::nvml)
 # Bitwise determinism (ADR-0003, docs/SPEC.md §4.7): the compiler must not decide where to fuse a
 # multiply and an add, because it could decide differently in two instantiations of one kernel (for
 # example for batch 1 and batch 4). Kernels write fmaf() where they want a fused operation.
@@ -94,11 +101,13 @@ if(BUILD_TESTING)
     tests/decode_test.cpp
     tests/kv_cache_test.cpp
     tests/kv_fork_test.cpp
+    tests/measure_test.cpp
   )
   target_include_directories(nanoinfer_gpu_tests PRIVATE tests)
   target_link_libraries(nanoinfer_gpu_tests PRIVATE nanoinfer GTest::gtest_main)
   target_compile_definitions(nanoinfer_gpu_tests PRIVATE
-    EDGEEXIT_DEFAULT_GOLDEN_DIR="${EDGEEXIT_DEFAULT_GOLDEN_DIR}")
+    EDGEEXIT_DEFAULT_GOLDEN_DIR="${EDGEEXIT_DEFAULT_GOLDEN_DIR}"
+    EDGEEXIT_TEST_DATA_DIR="${CMAKE_CURRENT_SOURCE_DIR}/tests/data")
   gtest_discover_tests(nanoinfer_gpu_tests PROPERTIES LABELS gpu)
 
   # T1 (docs/SPEC.md §9): every kernel against the golden set in git-ignored data/ (skipped when
@@ -156,6 +165,13 @@ if(BUILD_TESTING)
     COMMAND nanoinfer_cli generate --no-cuda-graphs --out x --model y)
   set_tests_properties(nanoinfer_cli.generate_no_cuda_graphs PROPERTIES
     PASS_REGULAR_EXPRESSION "generate needs --spec")
+  add_test(NAME nanoinfer_cli.generate_measure
+    COMMAND nanoinfer_cli generate --measure --idle-seconds 3 --out x --model y)
+  set_tests_properties(nanoinfer_cli.generate_measure PROPERTIES
+    PASS_REGULAR_EXPRESSION "generate needs --spec")
+  add_test(NAME nanoinfer_cli.generate_bad_idle_seconds COMMAND nanoinfer_cli generate --idle-seconds 0)
+  set_tests_properties(nanoinfer_cli.generate_bad_idle_seconds PROPERTIES
+    PASS_REGULAR_EXPRESSION "--idle-seconds needs 1 to 3600, not 0")
   add_test(NAME nanoinfer_cli.generate_bad_seed COMMAND nanoinfer_cli generate --seed -1)
   set_tests_properties(nanoinfer_cli.generate_bad_seed PROPERTIES
     PASS_REGULAR_EXPRESSION "--seed needs an unsigned 64-bit integer, not '-1'")

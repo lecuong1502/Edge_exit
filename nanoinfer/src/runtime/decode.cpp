@@ -100,7 +100,8 @@ class Chooser {
 std::vector<Generation> decode_batch(model::Qwen2& model, KvCache& cache,
                                      std::span<const Slot> slots,
                                      std::span<const std::int32_t> eos_ids,
-                                     std::int64_t max_new_tokens, bool logit_hashes) {
+                                     std::int64_t max_new_tokens, bool logit_hashes,
+                                     measure::PhaseTimer* timer) {
   require(!slots.empty() && slots.size() <= kernels::kMaxRows,
           "a static batch has 1 to " + std::to_string(kernels::kMaxRows) + " slots, not " +
               std::to_string(slots.size()));
@@ -177,6 +178,7 @@ std::vector<Generation> decode_batch(model::Qwen2& model, KvCache& cache,
     const int row[] = {i};
     choose(model.logits(last_row, 1), row);
   }
+  if (timer != nullptr) timer->end(measure::Phase::kPrefill);
 
   // Decode: each step runs the last token of every slot still going.
   while (true) {
@@ -191,7 +193,10 @@ std::vector<Generation> decode_batch(model::Qwen2& model, KvCache& cache,
                        .position = next_position(i) - 1};
       ++count;
     }
-    if (count == 0) return out;
+    if (count == 0) {
+      if (timer != nullptr) timer->end(measure::Phase::kDecode);
+      return out;
+    }
     model.forward(cache, std::span(tokens).first(count));
     choose(model.logits(0, count), std::span(rows).first(count));
   }
