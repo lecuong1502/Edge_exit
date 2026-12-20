@@ -100,7 +100,8 @@ class Chooser {
 std::vector<Generation> decode_batch(model::Qwen2& model, KvCache& cache,
                                      std::span<const Slot> slots,
                                      std::span<const std::int32_t> eos_ids,
-                                     std::int64_t max_new_tokens, bool logit_hashes) {
+                                     std::int64_t max_new_tokens, bool logit_hashes,
+                                     measure::PhaseTimer* timer) {
   require(!slots.empty() && slots.size() <= kernels::kMaxRows,
           "a static batch has 1 to " + std::to_string(kernels::kMaxRows) + " slots, not " +
               std::to_string(slots.size()));
@@ -164,7 +165,9 @@ std::vector<Generation> decode_batch(model::Qwen2& model, KvCache& cache,
   };
 
   // Prefill, one slot after another, in calls of up to kMaxRows prompt tokens; a slot's first
-  // token comes from its last prompt token's logits.
+  // token comes from its last prompt token's logits. The timer starts here, after the buffers
+  // above are allocated.
+  if (timer != nullptr) timer->start();
   for (int i = 0; i < n; ++i) {
     const auto prompt = static_cast<std::int64_t>(slots[i].prompt_ids.size());
     int last_row = 0;
@@ -177,6 +180,7 @@ std::vector<Generation> decode_batch(model::Qwen2& model, KvCache& cache,
     const int row[] = {i};
     choose(model.logits(last_row, 1), row);
   }
+  if (timer != nullptr) timer->end(measure::Phase::kPrefill);
 
   // Decode: each step runs the last token of every slot still going.
   while (true) {
@@ -191,7 +195,10 @@ std::vector<Generation> decode_batch(model::Qwen2& model, KvCache& cache,
                        .position = next_position(i) - 1};
       ++count;
     }
-    if (count == 0) return out;
+    if (count == 0) {
+      if (timer != nullptr) timer->end(measure::Phase::kDecode);
+      return out;
+    }
     model.forward(cache, std::span(tokens).first(count));
     choose(model.logits(0, count), std::span(rows).first(count));
   }

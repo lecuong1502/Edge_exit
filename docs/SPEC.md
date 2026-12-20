@@ -115,7 +115,7 @@ The LM head precision follows whatever the checkpoint builder produces. The buil
   - Each graph takes device memory, which the memory check before the weight upload does not count. So `nanoinfer generate` captures every graph it can need, for 1 to `--batch` rows and every bucket, right after the upload, uploads each to the device, and logs how much memory they took. A run short of memory then fails before its first query. A decode step whose graph is missing captures it.
   - A graph holds device pointers: the weights, the buffers, and the KV cache. Token IDs, positions, and where each row's sequence is are copied to the device before each launch, so one graph serves any tokens. A forward pass on another `KvCache` drops the graphs and captures new ones.
   - Attention's grid covers the bucket, and blocks past a row's position do nothing (§4.7), so a graph gives the bits of launching each kernel directly. `Qwen2::Launch::kDirect` and `nanoinfer generate --no-cuda-graphs` launch each kernel; tests compare the two bit for bit.
-  - Outside the graphs, launched directly at every step: the LM head, `softmax_entropy`, `sample`, and `logit_hash`, and the copies of inputs and results. The signal pass and exit-answer generation (#24) and hidden-state probes (#29) do not exist yet. Their own kernels must also run outside the forward graphs, so that phase timing (#13, below) can time them on their own.
+  - Outside the graphs, launched directly at every step: the LM head, `softmax_entropy`, `sample`, and `logit_hash`, and the copies of inputs and results. The signal pass and exit-answer generation (#24) and hidden-state probes (#29) do not exist yet. Their own kernels must also run outside the forward graphs, so that phase timing (§6.7) can give their time to the probe and answer phases.
 - Static batch (`nanoinfer/runtime/decode.h`, #11): a fixed set of up to 16 main sequences, each with its own prompt, sampling settings, and sampler key, runs until its last sequence finishes.
   - Each prompt is prefilled on its own, in calls of up to 16 positions.
   - Each decode step then runs one token of every sequence still going, each at its own position, as the rows of one forward pass. A sequence that finishes leaves the rows, and the batch does not refill its slot (no continuous batching).
@@ -220,10 +220,11 @@ All CLIs take a config file plus overrides, and write outputs together with a ma
 | `python -m edgeexit.oracle.greedy --spec <runspec> --outputs <file> --out <file> [--threads <n>] [--bf16-device cpu\|cuda]` | run spec, `outputs.jsonl` | JSON report; fails on an unexplained mismatch (§6.9) |
 | `python -m edgeexit.quant`, `.probes`, `.fidelity`, `.eval`, `.analysis` | — | offline-tier entry points |
 
-**`nanoinfer generate` today** (#8, #10, #11, #12): `nanoinfer generate --spec <dir> --model <dir> --out <dir> [--seed <n>] [--greedy] [--max-new-tokens <n>] [--max-queries <n>] [--batch <n>] [--logit-hashes] [--no-cuda-graphs]`. It decodes the main sequence of each query at BF16, in static batches of `--batch` queries (1 to 16, default 1) taken in run-spec order. The batch size changes no output bit, only the time and the KV cache size: the cache holds `batch` × (longest prompt + token limit) tokens. It samples with the run spec's main settings and the key (seed, query_id, 0, position) (§4.3), or decodes greedily if the temperature is 0 or `--greedy` is given. It writes `outputs.jsonl`, one record per query: `query_id`, `seed` (null when there is none), `output_ids` (ending with the EOS token if there was one), `sampled_logprobs` (§6.3), and `finish_reason`. With `--logit-hashes`, a record also has `logit_hashes`: for each output token, the `logit_hash` of the logits it was chosen from, as 16 lowercase hexadecimal digits. This file is not a trace: it has no manifest. Its decode steps run as CUDA graphs (§4.3), captured before the first query, unless `--no-cuda-graphs` is given; either way gives the same output bits. At the end it logs the tokens generated and the wall-clock time from the first prefill to the last token. This rough speed is not a measurement (§6.7). The command refuses:
+**`nanoinfer generate` today** (#8, #10, #11, #12): `nanoinfer generate --spec <dir> --model <dir> --out <dir> [--seed <n>] [--greedy] [--max-new-tokens <n>] [--max-queries <n>] [--batch <n>] [--logit-hashes] [--no-cuda-graphs] [--measure [--idle-seconds <n>]]`. It decodes the main sequence of each query at BF16, in static batches of `--batch` queries (1 to 16, default 1) taken in run-spec order. The batch size changes no output bit, only the time and the KV cache size: the cache holds `batch` × (longest prompt + token limit) tokens. It samples with the run spec's main settings and the key (seed, query_id, 0, position) (§4.3), or decodes greedily if the temperature is 0 or `--greedy` is given. It writes `outputs.jsonl`, one record per query: `query_id`, `seed` (null when there is none), `output_ids` (ending with the EOS token if there was one), `sampled_logprobs` (§6.3), and `finish_reason`. With `--logit-hashes`, a record also has `logit_hashes`: for each output token, the `logit_hash` of the logits it was chosen from, as 16 lowercase hexadecimal digits. This file is not a trace: it has no manifest. Its decode steps run as CUDA graphs (§4.3), captured before the first query, unless `--no-cuda-graphs` is given; either way gives the same output bits. At the end it logs the tokens generated and the wall-clock time from the first prefill to the last token. This rough speed is not a measurement. With `--measure` (#13), which needs `--batch 1` and no `--logit-hashes` (§4.7), it lets the GPU settle for `--idle-seconds` (default 10) and measures the idle power over as long again before the first query, then measures each query and writes `measurements.jsonl` (§6.7) beside `outputs.jsonl`; measuring changes no output bit. The command refuses:
 - a run spec whose main sampling temperature is not 0, unless `--seed` or `--greedy` is given;
 - a Hugging Face cache snapshot whose revision is not the run spec's. For any other model directory it warns that it cannot check;
-- an output directory that already holds `outputs.jsonl`. While it runs, the file is named `outputs.jsonl.partial`, so an interrupted run never looks complete.
+- an output directory that already holds `outputs.jsonl` or `measurements.jsonl`. While it runs, each file is named `<name>.partial`, so an interrupted run never looks complete;
+- `--measure` with a batch larger than 1 or with `--logit-hashes`.
 
 All of these checks, the memory check (§4.5), and opening the output directory run before the weights are uploaded, so a run that cannot finish fails in milliseconds.
 
@@ -301,7 +302,28 @@ One record per (query, seed, rule, config): `exit_pos` (or `null` for no exit), 
 These are used for calibration analysis (AUROC, ECE) and for exit regret. An exit answer is generated and graded at every `step` checkpoint of the eval traces, possibly with a stride. The stride is fixed after the pilot measures the cost (§11).
 
 ### 6.7 Measurements
-One record per online query: per-phase times (prefill, decode, probe, answer) from CUDA events, total energy (mJ) from the NVML counter difference, idle baseline, GPU clocks, temperature trace summary, peak VRAM, and token counts.
+`measurements.jsonl`: one record per online query, in query order, written by `nanoinfer generate --measure` (#13) and later by `nanoinfer run` (#31). Online queries run at batch 1. `nanoinfer/measure/` takes the readings; it only reads, and changes no GPU setting (§11). `edgeexit/analysis/measurements.py` reads the file and refuses a missing or unknown field or a value of the wrong type. The committed `nanoinfer/tests/data/measurements.jsonl` is the contract: the C++ writer must produce it byte for byte, and the Python reader must read it. Its values are made up.
+
+Each record has:
+- `query_id`, `seed` (the run's `--seed`, as in `outputs.jsonl`; null if it had none), `prompt_tokens`, `output_tokens`.
+- `time_ms`: the time of each phase, `prefill`, `decode`, `probe`, and `answer`, from CUDA events in the legacy default stream. Such an event is recorded only once the work queued before it, in every blocking stream (the model's included), is done. So a phase runs from the end of one phase's work to the end of its own, on the GPU's clock, not the time the host took to queue it. It is elapsed time, not busy time: it includes the gaps where the GPU waits for the host, such as each decode step reading its token back.
+  - Prefill runs from the start of the query, after its buffers are allocated, until its first output token is chosen, that token's LM head and sampling included. Decode runs from then until the last token is chosen.
+  - `probe` and `answer` stay 0 until side branches exist (#24, #29). Their kernels run outside the forward graphs (§4.3), so their time can go to their own phases.
+- `wall_ms`: the host's steady clock over the same window as the energy. The window starts once the GPU has finished all earlier work, and ends once it has finished the query's.
+- `energy_mj`: the difference of NVML's total energy counter (`nvmlDeviceGetTotalEnergyConsumption`) over that window.
+- `idle_power_mw`: the run's idle baseline, measured once, before the first query. It is the counter's rate over `--idle-seconds`, with the model loaded and the GPU idle. It is taken after the GPU has rested for as long again, since a GPU that has just worked draws more while its clocks come down. A later change of the GPU's idle power, as it heats up, is not followed. The energy above idle is `energy_mj − idle_power_mw × wall_ms / 1000`. The analysis reports both totals (RESEARCH_PLAN.md §6.5).
+- `gpu`: a summary of NVML samples taken at the start, every 100 ms from a thread of the engine's own, and at the end:
+  - `samples`;
+  - `temperature_c` (`start`, `max`, `end`);
+  - `sm_clock_mhz` (`min`, `mean`, `max`);
+  - `memory_clock_mhz` (`min`, `max`);
+  - `power_limit_mw`: the enforced limit at the start, or null where NVML does not report it;
+  - `clocks_event_reasons`: every reason NVML gave in any sample for running below the highest clock. These are NVML's names in snake case, such as `gpu_idle`, `sw_power_cap`, and `sw_thermal_slowdown`; a bit the engine does not know is written in hexadecimal;
+  - `peak_memory_used_bytes`: the device memory in use, the largest sample. It counts the whole device, other processes included. The engine's own memory is fixed before the first query and logged (§4.5).
+
+If a query's energy gives a mean power above 1.5 times the power limit, a warning is logged: the counter must have jumped. The counter moves in steps, about every 100 ms on the measurement GPU, so the energy of a short query is coarse; T9 compares totals over many queries.
+
+There is no manifest yet. The measurements manifest (§6.1) comes with the trace manifests (#14). Until then, the log names the device, the driver, and the idle baseline.
 
 ### 6.8 Golden files
 Reference tensors for T1 and T2, written by `edgeexit.oracle` and read by `nanoinfer/testing` (ADR-0002). One golden set per model lives at `data/golden/<org>--<name>/` (git-ignored). Regenerate it with one command:
@@ -431,7 +453,7 @@ Methods without reference code are marked "reimplemented from paper", with every
 | T6 | Run-spec IDs equal the IDs from HF tokenizer + chat template (`python -m edgeexit.runspec check`) | Merge |
 | T7 | `exitrules` unit tests on synthetic signal sequences | Merge |
 | T8 | BEP soundness: whenever BEP decides without fallback, the decision equals the full-head decision (including FP16/FP32 accumulation error) | B8 |
-| T9 | Energy measurement repeatability: run-to-run variation < ~5% on a fixed workload (target) | B6 |
+| T9 | Energy measurement repeatability: run-to-run variation < ~5% on a fixed workload (target; see below) | B6 |
 
 **T3 in practice** (#11).
 - Unit tests, label `gpu`:
@@ -444,6 +466,16 @@ Methods without reference code are marked "reimplemented from paper", with every
 - On the 6 GB measurement GPU, the KV cache for 4 × (prompt + 32768) tokens does not fit beside the BF16 weights, and `nanoinfer generate` refuses it before loading anything. A batch-4 run therefore needs a smaller `--max-new-tokens`, the same in all three runs; the memory check names the sizes, so try a limit and lower it until it is accepted.
 - CUDA graphs are on by default (#12), so the procedure above tests them. To check that graphs change no bit, also compare a `--no-cuda-graphs` run with a graph run.
 - Not covered yet: sampled tokens on side branches, which have no runtime until exit-answer generation (#24). T3 must be extended, and rerun, when it lands.
+
+**T9 in practice** (#13).
+- Unit tests:
+  - `PhaseTimer.*`, `Nvml.*`, `QueryMeter.*`, and `Generate.MeasuresEachQueryAtBatchOneAndChangesNoOutputBit`, label `gpu`;
+  - `MeasurementJson.*` (C++) and `tests/analysis/` (Python), against the shared fixture (§6.7).
+- On the measurement GPU, run one fixed workload at least 3 times, each into its own directory: the same run spec, queries, seed, and token limit, `--batch 1 --measure`. Then run `uv run python -m edgeexit.analysis.t9 <dir> <dir> <dir> --out <file>`.
+  - It refuses runs whose queries or token counts differ.
+  - For each run it totals the energy, the energy above idle, the GPU time, and the wall-clock time over the queries, and reports their spread across runs, (max − min) / median.
+  - It passes if the spread of the total energy is below 5%.
+- The author sets the conditions of §11 (power, power mode, clock locking) before the runs. The code changes none of them.
 
 ---
 
@@ -471,7 +503,7 @@ Methods without reference code are marked "reimplemented from paper", with every
 The full protocol is in `RESEARCH_PLAN.md` §6.5. The facts below were verified on the measurement GPU on 2026-12-10:
 - `nvmlDeviceGetTotalEnergyConsumption` works on the RTX 4050 Laptop GPU (driver 580.196.07). Energy is the counter difference per query, not integrated power samples.
 - RAPL exists but needs root. CPU energy is reported only if access is granted; otherwise the paper states it is excluded.
-- Clock locking (`nvidia-smi -lgc`) needs root and is applied by the author, not by agents.
+- Clock locking (`nvidia-smi -lgc`) needs root and is applied by the author, not by agents. NanoInfer only reads through NVML (§6.7).
 - Conditions: plugged in, fixed power mode, ≥ 3 interleaved repetitions per configuration, median with CI, temperature logged, idle baseline measured and reported alongside totals.
 
 ---

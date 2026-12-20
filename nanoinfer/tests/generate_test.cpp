@@ -3,6 +3,7 @@
 
 #include <gtest/gtest.h>
 
+#include <chrono>
 #include <filesystem>
 #include <fstream>
 #include <iterator>
@@ -171,6 +172,88 @@ TEST_F(Generate, CapturesItsCudaGraphsFirstAndLogsItsSpeed) {
     EXPECT_NE(text.find(" tokens in "), std::string::npos) << text;
     EXPECT_NE(text.find(" tokens/s"), std::string::npos) << text;
   }
+}
+
+// The keys of a JSON object, recursively, as "a", "a.b", ... in file order.
+std::vector<std::string> key_paths(const nanoinfer::io::JsonValue& v,
+                                   const std::string& prefix = "") {
+  std::vector<std::string> out;
+  for (const auto& [key, child] : v.members()) {
+    out.push_back(prefix + std::string(key));
+    if (child.is_object()) {
+      for (const auto& k : key_paths(child, prefix + std::string(key) + ".")) out.push_back(k);
+    }
+  }
+  return out;
+}
+
+// Issue #13: a batch-1 run measures each query (docs/SPEC.md §6.7) without changing an output bit.
+TEST_F(Generate, MeasuresEachQueryAtBatchOneAndChangesNoOutputBit) {
+  GenerateOptions plain = options();
+  plain.greedy = false;
+  plain.seed = 3;
+  plain.max_new_tokens = 10;
+  generate(plain, log_);
+  GenerateOptions o = plain;
+  o.out_dir = fresh_dir("gen_measured") / "run";
+  o.measure = true;
+  o.idle_window = std::chrono::milliseconds(200);
+  std::ostringstream log;
+  generate(o, log);
+
+  const auto outputs = lines(o.out_dir / "outputs.jsonl");
+  EXPECT_EQ(outputs, lines(plain.out_dir / "outputs.jsonl"));
+  const auto records = lines(o.out_dir / "measurements.jsonl");
+  ASSERT_EQ(records.size(), 2u);
+  EXPECT_FALSE(fs::exists(o.out_dir / "measurements.jsonl.partial"));
+  const auto fixture = lines(fs::path(EDGEEXIT_TEST_DATA_DIR) / "measurements.jsonl");
+  const std::vector<std::int64_t> prompt_tokens = {3, 1};
+  for (std::size_t i = 0; i < 2; ++i) {
+    const JsonDocument doc = JsonDocument::parse(records[i]);
+    const auto& r = doc.root();
+    EXPECT_EQ(key_paths(r), key_paths(JsonDocument::parse(fixture[0]).root())) << records[i];
+    EXPECT_EQ(r.at("query_id").as_int64(),
+              JsonDocument::parse(outputs[i]).root().at("query_id").as_int64());
+    EXPECT_EQ(r.at("seed").as_uint64(), 3u);
+    EXPECT_EQ(r.at("prompt_tokens").as_int64(), prompt_tokens[i]);
+    EXPECT_EQ(
+        r.at("output_tokens").as_int64(),
+        static_cast<std::int64_t>(JsonDocument::parse(outputs[i]).root().at("output_ids").size()));
+    const auto& t = r.at("time_ms");
+    EXPECT_GT(t.at("prefill").as_double(), 0.0);
+    EXPECT_GE(t.at("decode").as_double(), 0.0);
+    EXPECT_EQ(t.at("probe").as_double(), 0.0);  // No side branches yet (#24, #29).
+    EXPECT_EQ(t.at("answer").as_double(), 0.0);
+    EXPECT_GE(r.at("wall_ms").as_double(),
+              t.at("prefill").as_double() + t.at("decode").as_double());
+    EXPECT_GT(r.at("idle_power_mw").as_double(), 0.0);
+    EXPECT_GE(r.at("gpu").at("samples").as_int64(), 2);
+  }
+  const std::string text = log.str();
+  EXPECT_LT(text.find("idle power"), text.find("[1/2]")) << text;
+}
+
+TEST_F(Generate, RefusesToMeasureABatchOrLogitHashesOrToOverwriteMeasurements) {
+  GenerateOptions o = options();
+  o.measure = true;
+  o.batch = 2;
+  EXPECT_NE(error_of(o).find("--measure needs --batch 1"), std::string::npos) << error_of(o);
+  EXPECT_FALSE(fs::exists(o.out_dir));
+
+  o.batch = 1;
+  o.logit_hashes = true;  // logit_hash never runs on a measured path (docs/SPEC.md §4.7).
+  EXPECT_NE(error_of(o).find("--logit-hashes"), std::string::npos) << error_of(o);
+  EXPECT_FALSE(fs::exists(o.out_dir));
+
+  o.logit_hashes = false;
+  o.idle_window = std::chrono::milliseconds(0);
+  EXPECT_NE(error_of(o).find("idle"), std::string::npos) << error_of(o);
+  EXPECT_FALSE(fs::exists(o.out_dir));
+
+  o.idle_window = std::chrono::milliseconds(50);
+  write_file(o.out_dir / "measurements.jsonl", "{}\n");
+  EXPECT_NE(error_of(o).find("exists"), std::string::npos) << error_of(o);
+  EXPECT_FALSE(fs::exists(o.out_dir / "outputs.jsonl"));
 }
 
 TEST_F(Generate, WritesLogitHashesOnlyWhenAsked) {

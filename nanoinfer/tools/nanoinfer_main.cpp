@@ -6,6 +6,7 @@
 #include "nanoinfer/version.h"
 
 #include <charconv>
+#include <chrono>
 #include <cstdint>
 #include <exception>
 #include <iostream>
@@ -35,7 +36,10 @@ constexpr std::string_view kUsage =
     "  --batch <n>             queries per static batch, 1 to 16 (default 1); changes no output\n"
     "  --logit-hashes          also write a hash of the logits behind each output token\n"
     "  --no-cuda-graphs        launch each kernel instead of captured CUDA graphs; changes no\n"
-    "                          output, only the speed\n";
+    "                          output, only the speed\n"
+    "  --measure               also write measurements.jsonl: GPU time per phase, energy, and\n"
+    "                          GPU state per query; needs --batch 1; changes no output\n"
+    "  --idle-seconds <n>      how long --measure measures the idle power first (default 10)\n";
 
 class UsageError : public std::runtime_error {
  public:
@@ -93,6 +97,14 @@ int cmd_generate(std::span<char*> args) {
       o.logit_hashes = true;
     } else if (option == "--no-cuda-graphs") {
       o.cuda_graphs = false;
+    } else if (option == "--measure") {
+      o.measure = true;
+    } else if (option == "--idle-seconds") {
+      const std::int64_t seconds = parse_int(option, value());
+      if (seconds < 1 || seconds > 3600) {
+        throw UsageError("--idle-seconds needs 1 to 3600, not " + std::to_string(seconds));
+      }
+      o.idle_window = std::chrono::seconds(seconds);
     } else {
       throw UsageError("unknown option '" + std::string(option) + "'");
     }

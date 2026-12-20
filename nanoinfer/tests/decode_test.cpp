@@ -13,6 +13,7 @@
 #include "nanoinfer/device_array.h"
 #include "nanoinfer/kernels/logit_hash.h"
 #include "nanoinfer/kernels/softmax_entropy.h"
+#include "nanoinfer/measure/phase_timer.h"
 #include "nanoinfer/model/device_weights.h"
 #include "support/fake_qwen2.h"
 
@@ -275,6 +276,36 @@ TEST_F(DecodeBatch, EachHashIsTheHashOfTheLogitsItsTokenCameFrom) {
     EXPECT_EQ(g.logit_hashes[t], nanoinfer::kernels::logit_hash(fresh_logits(model_, ids))) << t;
     ids.push_back(g.output_ids[t]);
   }
+}
+
+// Online runs time each phase (issue #13): the batch starts the timer after its setup, ends the
+// prefill phase once every slot has its first token, and the decode phase when it returns. Timing
+// changes no bit.
+TEST_F(DecodeBatch, EndsThePrefillAndDecodePhasesOfATimerAndChangesNoBit) {
+  using nanoinfer::measure::Phase;
+  const std::vector<int> which = {1, 2};
+  const std::vector<Generation> want = batch(which, {}, 12);
+  KvCache cache(model_.config(), {.sequences = 2, .capacity = kCapacity});
+  const std::vector<std::vector<std::int32_t>> prompts = {prompt(1), prompt(2)};
+  const std::vector<Slot> slots = {{cache.main(0), prompts[0], settings()[1]},
+                                   {cache.main(1), prompts[1], settings()[2]}};
+  nanoinfer::measure::PhaseTimer timer;
+  const std::vector<Generation> got = decode_batch(model_, cache, slots, {}, 12, true, &timer);
+  timer.end(Phase::kAnswer);  // Nothing after the batch: next to nothing.
+  const auto t = timer.finish();
+  for (std::size_t k = 0; k < which.size(); ++k) expect_same(got[k], want[k], "timed");
+  EXPECT_GT(t.prefill_ms, 0.0);
+  EXPECT_GT(t.decode_ms, 0.0);
+  EXPECT_EQ(t.probe_ms, 0.0);
+  EXPECT_LT(t.answer_ms, t.decode_ms);
+
+  // One token per slot: no decode step, so the decode phase is all but empty.
+  KvCache one(model_.config(), {.sequences = 2, .capacity = kCapacity});
+  const std::vector<Slot> first = {{one.main(0), prompts[0], settings()[1]}};
+  (void)decode_batch(model_, one, first, {}, 1, false, &timer);
+  const auto u = timer.finish();
+  EXPECT_GT(u.prefill_ms, 0.0);
+  EXPECT_LT(u.decode_ms, u.prefill_ms);
 }
 
 TEST_F(DecodeBatch, RefusesSlotsItCannotRun) {

@@ -6,6 +6,7 @@
 #include <fstream>
 #include <iomanip>
 #include <limits>
+#include <optional>
 #include <sstream>
 #include <stdexcept>
 #include <string>
@@ -14,6 +15,7 @@
 #include "nanoinfer/device_array.h"
 #include "nanoinfer/io/json.h"
 #include "nanoinfer/io/run_spec.h"
+#include "nanoinfer/measure/meter.h"
 #include "nanoinfer/model/config.h"
 #include "nanoinfer/model/device_weights.h"
 #include "nanoinfer/model/qwen2.h"
@@ -47,9 +49,31 @@ void check_model(const io::RunSpec& spec, const fs::path& model_dir, std::ostrea
   }
 }
 
+// A file written as <path>.partial until commit() renames it to <path>, so that an interrupted
+// run never looks complete. A run that starts again overwrites what it left.
+class PartialFile {
+ public:
+  explicit PartialFile(fs::path path)
+      : path_(std::move(path)), partial_(fs::path(path_) += ".partial"), out_(partial_) {
+    if (!out_) throw std::runtime_error("cannot write " + partial_.string());
+  }
+  void write_line(const std::string& line) {
+    out_ << line << "\n" << std::flush;
+    if (!out_) throw std::runtime_error("cannot write " + partial_.string());
+  }
+  void commit() {
+    out_.close();
+    fs::rename(partial_, path_);
+  }
+
+ private:
+  fs::path path_, partial_;
+  std::ofstream out_;
+};
+
 // One line of outputs.jsonl.
-void write_record(std::ostream& out, std::uint32_t query_id, const GenerateOptions& options,
-                  const Generation& g) {
+std::string output_record(std::uint32_t query_id, const GenerateOptions& options,
+                          const Generation& g) {
   io::JsonWriter w;
   w.begin_object().key("query_id").value(query_id).key("seed");
   if (options.seed) {
@@ -68,7 +92,26 @@ void write_record(std::ostream& out, std::uint32_t query_id, const GenerateOptio
     w.end_array();
   }
   w.key("finish_reason").value(finish_reason_name(g.finish_reason)).end_object();
-  out << w.finish() << "\n" << std::flush;
+  return w.finish();
+}
+
+// One line of measurements.jsonl (docs/SPEC.md §6.7).
+std::string measurement_record(const io::Query& query, const GenerateOptions& options,
+                               const Generation& g, double idle_power_mw, const measure::Reading& r,
+                               std::ostream& log) {
+  if (const auto mw = measure::impossible_mean_power_mw(r)) {
+    // Seen once on the measurement GPU, with no CUDA context open (observed, not logged).
+    log << "warning: query " << query.query_id << ": the energy counter gives a mean power of "
+        << static_cast<long long>(*mw / 1000) << " W, above 1.5 times the power limit of "
+        << *r.gpu.power_limit_mw / 1000 << " W; it must have jumped" << std::endl;
+  }
+  return measure::measurement_json(
+      {.query_id = query.query_id,
+       .seed = options.seed,
+       .prompt_tokens = static_cast<std::int64_t>(query.prompt_ids.size()),
+       .output_tokens = static_cast<std::int64_t>(g.output_ids.size()),
+       .idle_power_mw = idle_power_mw,
+       .reading = r});
 }
 
 }  // namespace
@@ -98,10 +141,24 @@ void generate(const GenerateOptions& options, std::ostream& log) {
     throw std::runtime_error("the batch size must be 1 to " + std::to_string(kernels::kMaxRows) +
                              ", not " + std::to_string(options.batch));
   }
+  if (options.measure && options.batch != 1) {
+    throw std::runtime_error(
+        "--measure needs --batch 1: online runs are measured one query at a time");
+  }
+  if (options.measure && options.logit_hashes) {
+    throw std::runtime_error(
+        "--measure cannot take --logit-hashes: logit hashes never run on a measured path");
+  }
+  if (options.measure && options.idle_window.count() <= 0) {
+    throw std::runtime_error("the idle window of --measure must be positive");
+  }
   const int batch = static_cast<int>(
       std::min<std::size_t>(static_cast<std::size_t>(options.batch), spec.queries.size()));
   const fs::path out_path = options.out_dir / "outputs.jsonl";
-  if (fs::exists(out_path)) throw std::runtime_error(out_path.string() + " exists already");
+  const fs::path measurements_path = options.out_dir / "measurements.jsonl";
+  for (const fs::path& p : {out_path, measurements_path}) {
+    if (fs::exists(p)) throw std::runtime_error(p.string() + " exists already");
+  }
   if (const auto reason = unsupported_reason(query_device(0))) throw std::runtime_error(*reason);
   check_model(spec, options.model_dir, log);
 
@@ -134,9 +191,9 @@ void generate(const GenerateOptions& options, std::ostream& log) {
   // Every check has passed. Open the output before the slow weight upload, so a directory that
   // cannot be written fails in milliseconds rather than after it.
   fs::create_directories(options.out_dir);
-  const fs::path partial_path = options.out_dir / "outputs.jsonl.partial";
-  std::ofstream out(partial_path);
-  if (!out) throw std::runtime_error("cannot write " + partial_path.string());
+  PartialFile out(out_path);
+  std::optional<PartialFile> measurements;
+  if (options.measure) measurements.emplace(measurements_path);
 
   log << "loading weights from " << options.model_dir.string() << std::endl;
   model::Qwen2 model(
@@ -149,6 +206,18 @@ void generate(const GenerateOptions& options, std::ostream& log) {
         << " rows, " << mib(bytes) << std::endl;
   } else {
     log << "CUDA graphs: off" << std::endl;
+  }
+
+  std::optional<measure::QueryMeter> meter;
+  if (options.measure) {
+    meter.emplace(options.idle_window);
+    std::ostringstream line;  // Formatted here, so that `log` keeps its own settings.
+    line << std::fixed << std::setprecision(2) << "measuring on " << meter->nvml().device_name()
+         << ", driver " << meter->nvml().driver_version() << ": idle power "
+         << meter->idle_power_mw() / 1000 << " W over "
+         << std::chrono::duration<double>(options.idle_window).count()
+         << " s, after as long to settle";
+    log << line.str() << std::endl;
   }
 
   // Wall-clock time from the first prefill to the last token, after the graphs are captured. A
@@ -165,12 +234,17 @@ void generate(const GenerateOptions& options, std::ostream& log) {
       o.query_id = q.query_id;
       slots.push_back({cache.main(static_cast<int>(k)), q.prompt_ids, o});
     }
+    if (meter) meter->begin();
     const std::vector<Generation> results =
-        decode_batch(model, cache, slots, spec.eos_ids, max_new, options.logit_hashes);
+        decode_batch(model, cache, slots, spec.eos_ids, max_new, options.logit_hashes,
+                     meter ? &meter->timer() : nullptr);
+    if (meter) {  // One query: --measure runs at batch 1.
+      measurements->write_line(measurement_record(spec.queries[first], options, results[0],
+                                                  meter->idle_power_mw(), meter->end(), log));
+    }
     for (std::size_t k = 0; k < count; ++k) {
       tokens += static_cast<std::int64_t>(results[k].output_ids.size());
-      write_record(out, spec.queries[first + k].query_id, options, results[k]);
-      if (!out) throw std::runtime_error("cannot write " + partial_path.string());
+      out.write_line(output_record(spec.queries[first + k].query_id, options, results[k]));
       log << "[" << first + k + 1 << "/" << total << "] query " << spec.queries[first + k].query_id
           << ": " << results[k].output_ids.size() << " tokens, "
           << finish_reason_name(results[k].finish_reason) << std::endl;
@@ -181,8 +255,8 @@ void generate(const GenerateOptions& options, std::ostream& log) {
   std::ostringstream speed;  // Formatted here, so that `log` keeps its own settings.
   speed << std::fixed << std::setprecision(1) << seconds << " s, " << tokens / seconds;
   log << "generated " << tokens << " tokens in " << speed.str() << " tokens/s" << std::endl;
-  out.close();
-  fs::rename(partial_path, out_path);
+  out.commit();
+  if (measurements) measurements->commit();
 }
 
 }  // namespace nanoinfer::runtime
