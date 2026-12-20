@@ -125,6 +125,13 @@ def _bf16_tensor(t: torch.Tensor, role: Role = Role.INPUT):
     return GoldenTensor(dtype="bf16", role=role, data=bits), t
 
 
+def _param_tensor(t: torch.Tensor) -> GoldenTensor:
+    """A parameter as BF16 if its values are exactly BF16, else as FP32 (a dequantized weight)."""
+    if t.dtype == torch.bfloat16 or torch.equal(t, t.to(torch.bfloat16).to(t.dtype)):
+        return _bf16_tensor(t.to(torch.bfloat16), Role.PARAM)[0]
+    return GoldenTensor(dtype="f32", role=Role.PARAM, data=_f32(t))
+
+
 def _int_input(values: Sequence[int]) -> GoldenTensor:
     return GoldenTensor(dtype="i32", role=Role.INPUT, data=np.asarray(values, DTYPES["i32"][1]))
 
@@ -607,7 +614,7 @@ def _write_cases(cases: list[_Case], out: Path, params: dict[str, torch.Tensor])
             extra: dict[str, Any] = {}
             if isinstance(item, str):  # HF parameter, shared between cases
                 rel = f"params/{item}.bin"
-                t, _ = _bf16_tensor(params[item], Role.PARAM)
+                t = _param_tensor(params[item])
                 if item not in written_params:
                     written_params[item] = write_tensor(out / rel, t)
                 sha = written_params[item]
@@ -652,12 +659,19 @@ def generate_golden(
     *,
     provenance: Mapping[str, Any],
     threads: int,
+    reference: PreTrainedModel | None = None,
+    weights: str = "bfloat16",
 ) -> dict[str, Any]:
     """Write every op case and one model case per prompt to ``out``; return the index.
 
     ``model`` is a BF16 HF causal LM as ``from_pretrained`` loads it; it is switched to eager
     attention. ``provenance`` must hold ``model_id`` and ``model_revision`` and is copied into
     the index. ``out`` must be missing or empty.
+
+    ``reference`` is the FP32 reference model, by default ``model`` upcast exactly. A quantized
+    checkpoint passes its own (``edgeexit.oracle.quantized``), whose dequantized weights BF16
+    cannot hold; the parameter files then come from it, in FP32 where they must. ``weights``
+    describes the weights for the index.
     """
     out = Path(out)
     if out.exists() and any(out.iterdir()):
@@ -672,14 +686,20 @@ def generate_golden(
     torch.use_deterministic_algorithms(True)
     try:
         model.set_attn_implementation("eager")
-        m32 = copy.deepcopy(model).float().eval()
+        if reference is None:
+            m32 = copy.deepcopy(model).float().eval()
+        else:
+            reference.set_attn_implementation("eager")
+            m32 = reference.eval()
         model.eval()
         names = {id(p): n for n, p in model.named_parameters()}
+        ref_params = dict(m32.named_parameters()) if reference is not None else {}
         params: dict[str, torch.Tensor] = {}
 
         def param_name(p: torch.nn.Parameter) -> str:
-            params[names[id(p)]] = p
-            return names[id(p)]
+            name = names[id(p)]
+            params[name] = ref_params.get(name, p)
+            return name
 
         with torch.inference_mode():
             cases = _op_cases(model, m32, param_name) + _model_cases(model, m32, prompts)
@@ -698,7 +718,7 @@ def generate_golden(
         "reference": {
             "framework": "transformers",
             "device": "cpu",
-            "weights_dtype": "bfloat16",
+            "weights_dtype": weights,
             "compute_dtype": "float32",
             "attn_implementation": "eager",
             "torch_num_threads": threads,
@@ -723,8 +743,9 @@ def replace_golden(
     *,
     provenance: Mapping[str, Any],
     threads: int,
+    **kwargs: Any,
 ) -> dict[str, Any]:
-    """Like ``generate_golden``, but replace an existing set at ``out``.
+    """Like ``generate_golden`` (``kwargs`` go to it), but replace an existing set at ``out``.
 
     The new set is written beside ``out`` first; the old set is removed only after the new one
     is complete, so a failed run leaves the old set untouched.
@@ -736,7 +757,9 @@ def replace_golden(
         if leftover.exists():
             raise GoldenDirNotEmptyError(f"{leftover} is left from an earlier run; remove it")
     try:
-        index = generate_golden(model, prompts, staging, provenance=provenance, threads=threads)
+        index = generate_golden(
+            model, prompts, staging, provenance=provenance, threads=threads, **kwargs
+        )
     except BaseException:
         shutil.rmtree(staging, ignore_errors=True)
         raise

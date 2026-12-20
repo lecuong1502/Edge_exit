@@ -19,7 +19,7 @@ from edgeexit.paths import REPO_ROOT
 
 SCHEMA_VERSION = 1
 MANIFEST_NAME = "manifest.json"
-KINDS = ("runspec", "traces", "signals", "answers", "decisions", "measurements")
+KINDS = ("runspec", "checkpoint", "traces", "signals", "answers", "decisions", "measurements")
 
 _COMMON = ("schema_version", "kind", "nanoinfer_commit", "created_at", "files", "inputs")
 _MODEL_RUN = (
@@ -37,6 +37,18 @@ _MODEL_RUN = (
 # Fields each kind must carry on top of _COMMON.
 REQUIRED_FIELDS: dict[str, tuple[str, ...]] = {
     "runspec": ("model_id", "model_revision", "benchmark", "split", "sources", "libraries"),
+    # A quantized checkpoint, built by edgeexit.quant (SPEC §4.2); calibration is null when the
+    # method needs none.
+    "checkpoint": (
+        "model_id",
+        "model_revision",
+        "precision",
+        "lm_head_dtype",
+        "checkpoint_sha256",
+        "quantization",
+        "calibration",
+        "libraries",
+    ),
     "traces": _MODEL_RUN,
     "signals": (*_MODEL_RUN, "extractors"),
     "answers": _MODEL_RUN,
