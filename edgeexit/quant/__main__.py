@@ -173,11 +173,6 @@ def _device() -> dict[str, Any]:
 
 
 def perplexity(args: argparse.Namespace, cfg: QuantConfig) -> int:
-    import torch
-    from transformers import AutoModelForCausalLM, AutoTokenizer
-
-    from edgeexit.quant.perplexity import perplexity as score
-
     codes = args.precision or [BF16, *cfg.precisions]
     names = args.model or main_models()
     # Every quantized model must exist before the first slow step.
@@ -189,6 +184,11 @@ def perplexity(args: argparse.Namespace, cfg: QuantConfig) -> int:
                     raise FileNotFoundError(
                         f"no quantized model {args.root / name / code}; build it"
                     )
+    import torch
+    from transformers import AutoModelForCausalLM, AutoTokenizer
+
+    from edgeexit.quant.perplexity import perplexity as score
+
     commit = repo_commit()
     run_id = f"ppl-{datetime.now():%Y%m%d-%H%M%S}-{commit[:7]}"
     out = (args.out or PERPLEXITY_ROOT) / run_id
