@@ -192,6 +192,25 @@ TEST_F(Generate, AnInterruptedRunDoesNotBlockTheNext) {
   EXPECT_FALSE(fs::exists(o.out_dir / "outputs.jsonl.partial"));
 }
 
+// Uploading real weights takes seconds, so an output directory it cannot write must fail first.
+TEST_F(Generate, RefusesAnOutputDirectoryItCannotCreateBeforeLoadingWeights) {
+  GenerateOptions o = options();
+  const fs::path file = fresh_dir("gen_blocked") / "a_file";
+  write_file(file, "not a directory\n");
+  o.out_dir = file / "run";
+  std::ostringstream log;
+  EXPECT_THROW(generate(o, log), std::exception);
+  EXPECT_EQ(log.str().find("loading weights"), std::string::npos) << log.str();
+}
+
+TEST_F(Generate, LogsWhenItLoadsWeights) {
+  GenerateOptions o = options();
+  o.max_new_tokens = 2;
+  generate(o, log_);
+  EXPECT_NE(log_.str().find("loading weights from " + o.model_dir.string()), std::string::npos)
+      << log_.str();
+}
+
 TEST_F(Generate, RefusesATokenLimitThatCannotFitBeforeWritingAnything) {
   for (const std::int64_t limit :
        {std::int64_t{0}, std::int64_t{513}, std::numeric_limits<std::int64_t>::max()}) {

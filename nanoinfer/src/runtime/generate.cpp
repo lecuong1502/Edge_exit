@@ -128,12 +128,16 @@ void generate(const GenerateOptions& options, std::ostream& log) {
   require_free_memory(weights + kv + buffers, "this run (" + memory + ")");
   log << "device memory: " << memory << "\n";
 
-  model::Qwen2 model(model::load_qwen2(options.model_dir), capacity);
-  KvCache cache(model.config(), kv_size);
-
+  // Every check has passed. Open the output before the slow weight upload, so a directory that
+  // cannot be written fails in milliseconds rather than after it.
   fs::create_directories(options.out_dir);
   const fs::path partial_path = options.out_dir / "outputs.jsonl.partial";
   std::ofstream out(partial_path);
+  if (!out) throw std::runtime_error("cannot write " + partial_path.string());
+
+  log << "loading weights from " << options.model_dir.string() << std::endl;
+  model::Qwen2 model(model::load_qwen2(options.model_dir), capacity);
+  KvCache cache(model.config(), kv_size);
   const std::size_t total = spec.queries.size();
   for (std::size_t first = 0; first < total; first += batch) {
     const std::size_t count = std::min<std::size_t>(batch, total - first);

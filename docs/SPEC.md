@@ -219,6 +219,8 @@ All CLIs take a config file plus overrides, and write outputs together with a ma
 - a Hugging Face cache snapshot whose revision is not the run spec's. For any other model directory it warns that it cannot check;
 - an output directory that already holds `outputs.jsonl`. While it runs, the file is named `outputs.jsonl.partial`, so an interrupted run never looks complete.
 
+All of these checks, the memory check (§4.5), and opening the output directory run before the weights are uploaded, so a run that cannot finish fails in milliseconds.
+
 ---
 
 ## 6. Data contracts (schema v1, draft)
