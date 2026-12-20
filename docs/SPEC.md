@@ -11,7 +11,7 @@ This document specifies what we build to answer the research questions in [`RESE
 **In scope**
 - NanoInfer: a from-scratch C++/CUDA inference engine for small decoder-only reasoning models on sm_89 GPUs. It covers trace generation, the signal pass, exit-answer generation, and online runs with latency and energy measurement.
 - `exitrules`, a C++ library of stopping rules, and the `edgeexit-replay` CLI.
-- A Python offline tier: quantized checkpoint building, golden files, run specs, probe training, fidelity checks, grading, analysis.
+- A Python offline tier: building quantized models, golden files, run specs, probe training, fidelity checks, grading, analysis.
 - The Bounded-Entropy Probe (BEP) as a signal extractor, in PyTorch first (for prototyping, offline) and then as a fused CUDA kernel in NanoInfer.
 
 **Out of scope**
@@ -102,10 +102,23 @@ Shapes above come from the models' `config.json`. The engine reads them from the
 | BF16 | BF16 | BF16 | own |
 | FP8 | FP8 E4M3 (W8A8) | BF16 | own FP8 GEMV (cuBLASLt only if proven invariant) |
 | W4-AWQ, W4-GPTQ | INT4, group 128 | BF16 | vendored Marlin, audited for invariance (§4.4) |
-| W3 | INT3 GPTQ | BF16 | vendored exllamav2, audited |
+| W3 | INT3 GPTQ, group 128, uniform | BF16 | to be chosen in #17: exllamav2's GPTQ path reads 4-bit weights only, and its 3-bit EXL2 format mixes bit widths |
 | W4-AWQ + KV8 | INT4 | FP8 | extension subset only |
 
-The LM head precision follows whatever the checkpoint builder produces. The builder's default must be recorded in the manifest, because Part G depends on it (`RESEARCH_PLAN.md` §6.3).
+The LM head stays BF16, as the builder's example recipes leave it (below). Its dtype, read from the written weights, is recorded in the manifest, because Part G depends on it (`RESEARCH_PLAN.md` §6.3).
+
+**Quantized models** (#15). `python -m edgeexit.quant build` makes them with llm-compressor (pinned in `uv.lock`, group `quant`) from each main-matrix model's BF16 snapshot. It writes compressed-tensors models to `data/quantized/<model>/<precision>/`, each with the source's tokenizer and a manifest of kind `quantized_model` (§6.1). `configs/quant.yaml` holds the settings:
+- `w4-awq`: AWQ with the tool's default settings, then INT4 weights in groups of 128, asymmetric (a zero point per group). AWQ keeps its cached activations on the CPU, which changes no result: one layer's `down_proj` inputs alone would fill the GPU.
+- `w4-gptq`: GPTQ, INT4, group 128, symmetric.
+- `w3`: GPTQ, INT3, group 128, symmetric: the W3G128 of the quantization literature [3][4].
+- `fp8`: llm-compressor's `FP8_DYNAMIC`. Weights are FP8 E4M3 with a scale per output channel, and each Linear layer's input is quantized to FP8 per token at run time, as compressed-tensors defines it (§6.8). It needs no calibration.
+- Every Linear layer of the decoder is quantized. The LM head and the embeddings stay BF16, as every example recipe of llm-compressor leaves them. The library's own default would quantize the LM head too. The manifest's `lm_head_dtype` is read from the written weights, not from the settings.
+- AWQ and GPTQ calibrate on 128 windows of generic web text: C4's first English training shard, pinned to a commit. GPTQ's windows are 2048 tokens, as in the GPTQ paper; AWQ's are 512, AutoAWQ's default, since AWQ caches every calibration token's layer inputs and 2048 tokens ran a 23 GB machine out of memory. Each window is drawn from a random document longer than the window, at a random place, with seed 0, as the GPTQ paper draws it. The manifest records the source, the settings, and a digest of the token windows.
+
+**Perplexity check.** `python -m edgeexit.quant perplexity` scores each model's BF16 snapshot and its quantized models with Transformers on the GPU, over non-overlapping windows of 2048 tokens. Transformers decompresses a quantized model's weights to BF16 and, for `fp8`, quantizes each Linear layer's input by the rule of §6.8. There are two sources:
+- the whole WikiText-2 test split, as quantization papers report it;
+- reasoning text: 128 windows from OpenR1-Math-220k. Each problem, in file order, is followed by its first complete DeepSeek-R1 generation that math-verify marked correct. A problem whose text, whitespace aside, appears in a benchmark query's prompt is skipped. Reworded copies are not detected; for a perplexity check that is acceptable.
+- Results go to `data/perplexity/<run-id>/results.json`, with the command, the commit, the library versions, the device, each quantized model's manifest hash, and a digest of each source's token windows. The command also prints the table as Markdown.
 
 ### 4.3 Runtime
 
@@ -217,8 +230,11 @@ All CLIs take a config file plus overrides, and write outputs together with a ma
 | `edgeexit-replay --signals <dir> --rules <sweep.yaml> --out <file>` | signals | exit decisions JSONL |
 | `python -m edgeexit.runspec build --model <name> --benchmark <name> \| --all [--replace]`; `python -m edgeexit.runspec check <dir>...` | `configs/` (named model and benchmark, not a single file) | `data/runspecs/<model>/<benchmark>/` + manifest; T6 result |
 | `python -m edgeexit.oracle [--model <id>] [--revision <rev>] [--out <dir>] [--replace]` | HF checkpoint | `data/golden/<org>--<name>/` (§6.8) |
+| `python -m edgeexit.oracle --quantized <dir> [--out <dir>] [--replace]` | quantized model | `data/golden/<org>--<name>--<precision>/` (§6.8) |
+| `python -m edgeexit.quant build [--model <name>]... [--precision <code>]... [--root <dir>]` | `configs/quant.yaml`, BF16 snapshot | `data/quantized/<model>/<precision>/` + manifest (§4.2) |
+| `python -m edgeexit.quant perplexity [--model <name>]... [--precision <code>]... [--root <dir>] [--out <dir>]` | quantized models | `data/perplexity/<run-id>/results.json` (§4.2) |
 | `python -m edgeexit.oracle.greedy --spec <runspec> --traces <file> --out <file> [--threads <n>] [--bf16-device cpu\|cuda]` | run spec, `traces.jsonl` | JSON report; fails on an unexplained mismatch (§6.9) |
-| `python -m edgeexit.quant`, `.probes`, `.fidelity`, `.eval`, `.analysis` | — | offline-tier entry points |
+| `python -m edgeexit.probes`, `.fidelity`, `.eval`, `.analysis` | — | offline-tier entry points |
 
 **`nanoinfer generate` in detail** (#8, #10–#14): `nanoinfer generate --spec <dir> --model <dir> --out <dir> [--precision bf16] [--seed <n>] [--greedy] [--max-new-tokens <n>] [--max-queries <n>] [--batch <n>] [--logit-hashes] [--no-cuda-graphs] [--measure [--idle-seconds <n>]]`.
 - It decodes the main sequence of each query at BF16, the only precision supported until #16–#18, in static batches of `--batch` queries (1 to 16, default 1) taken in run-spec order. The batch size changes no output bit, only the time and the KV cache size: the cache holds `batch` × (longest prompt + token limit) tokens.
@@ -256,7 +272,7 @@ All files are UTF-8 JSONL or raw little-endian binary with a JSON index. Each ou
 
 Every manifest carries:
 - `schema_version` (1)
-- `kind`: runspec, traces, signals, answers, decisions, or measurements
+- `kind`: runspec, quantized_model, traces, signals, answers, decisions, or measurements
 - `nanoinfer_commit`: the repository commit, with `-dirty` if the tree had changes
 - `created_at` (UTC)
 - `files`: the SHA-256 of each data file in the directory
@@ -267,11 +283,14 @@ Fields that each kind adds:
 | Kind | Extra required fields |
 |---|---|
 | runspec | `model_id`, `model_revision`, `benchmark`, `split`, `sources` (dataset and tokenizer repos with their pinned revisions), `libraries` (versions) |
+| quantized_model | `model_id`, `model_revision` (the BF16 source), `precision`, `lm_head_dtype`, `checkpoint_sha256`, `quantization` (tool, version, method, ignored layers, and the `quantization_config` written into `config.json`), `calibration` (source, settings, and token-window digest; null for `fp8`), `libraries` |
 | traces, answers, measurements | `model_id`, `model_revision`, `precision`, `lm_head_dtype`, `checkpoint_sha256`, `benchmark`, `split`, `seeds`, `sampling` (temperature, top_p, top_k, max_new_tokens), `device` (name, driver, CUDA, SM count) |
 | signals | the traces fields, plus `extractors` (name@version list) |
 | decisions | `model_id`, `model_revision`, `precision`, `benchmark`, `split`, `seeds`, `extractors` |
 
 The writer refuses unknown fields and missing required fields. It also refuses to overwrite an existing manifest unless told to replace it.
+
+Schema v1 extensions (#15, approved by the author on 2026-12-20): the `quantized_model` kind; FP32 parameter files in golden sets; and the golden index fields `precision`, `manifest_sha256`, and `quantization`, with `input_quantization` in case attrs. Every earlier v1 file stays valid, so the version stays 1.
 
 The engine writes its traces manifests itself (`nanoinfer/io/manifest.h`, #14), with exactly the fields of the kind, so it needs no field check of its own. `nanoinfer_commit` is the commit the binary was built from, recorded at every build by `cmake/nanoinfer_commit.cmake`, with `-dirty` if the tree had changes then. As in Python's manifests, two builds with different uncommitted changes record the same value, so traces meant for results must come from a clean tree. `created_at` is when the manifest was written, at the end of the run. `checkpoint_sha256` maps each `.safetensors` file of the model to its SHA-256. `seeds` is `[seed]`, or `[null]` without one. `sampling` is what decoding used: the run spec's values, or temperature 0, top-p 1, and top-k 0 when greedy. `device.driver` comes from NVML, and `device.cuda` is the CUDA runtime version. `inputs` has the run spec's directory. The committed `nanoinfer/tests/data/traces/` is the contract: the C++ writer must produce its manifest byte for byte, and `edgeexit.manifest.read_manifest` must read it. Its values are made up.
 
@@ -375,6 +394,14 @@ uv run --group ml python -m edgeexit.oracle --model deepseek-ai/DeepSeek-R1-Dist
 - The embedding gather is exact, so its tolerances are 0.
 - `logit_hash` is exact (`tolerance_basis: exact`). Its reference is `edgeexit/oracle/logit_hash.py`, written from the definition in `kernels/logit_hash.h`, independently of the C++ code.
 - `sample` is exact too (`tolerance_basis: exact`). Its logits come from the LM head on random hidden states after the final norm, so the kept set is a few hundred tokens, as in real decoding. Its reference is HF's warpers in FP32 and an FP64 draw. Each row's logits are redrawn until top_p is at least `margin` (1e-5) in probability from changing the kept set, and each row's position is moved on until u is at least `margin` from every cumulative boundary. The margin is far wider than FP32 rounding in a sum over the kept tokens, so any accurate kernel gets the same tokens.
+
+**Quantized models** (#15). `python -m edgeexit.oracle --quantized data/quantized/<model>/<precision>` writes a golden set for a quantized model of §4.2 to `data/golden/<org>--<name>--<precision>/`. Its cases and tolerance rule are those above.
+- The reference reads the compressed-tensors files itself, from the layout the format defines (`edgeexit/oracle/quantized.py`), not through llm-compressor's code.
+- Each quantized weight is `(q − zero_point) × scale` per group of 128, or `fp8 × scale` per output channel. These products are exact in FP32, so the FP32 reference uses the model's weights exactly. The BF16 comparison path, which gives the tolerances, uses them rounded to BF16, as a kernel that dequantizes to BF16 does.
+- For `fp8`, both paths quantize each Linear layer's input per token as compressed-tensors does, every step in BF16 on the input rounded to BF16. s = BF16(max|x| / 448), or 2^-7 (BF16's epsilon) for a zero row. Then y = BF16(x / s), clamped to [−448, 448] and rounded to E4M3 nearest-even, and the layer reads BF16(y × s). A test checks this rule against compressed-tensors bit for bit; the FP8 kernel (#18) must follow it. The `linear` and `mlp` cases record it in their attrs as `input_quantization`.
+- Parameter files of dequantized weights are FP32 (dtype 1), since BF16 cannot hold them. Parameters that BF16 holds exactly, such as the embeddings and the LM head, stay BF16.
+- The index adds `precision`, the quantized model's `checkpoint_sha256`, its `manifest_sha256`, and its `quantization` record.
+- Only Qwen2-architecture models are supported, as for BF16 golden sets. Qwen3-1.7B's quantized golden sets wait for #19.
 
 **Tensor file** (`*.bin`, one tensor per file, little-endian, no padding):
 

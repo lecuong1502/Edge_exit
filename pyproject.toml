@@ -26,6 +26,10 @@ ml = [
     "torch>=2.15.0",
     "transformers>=5.27.1",
 ]
+# Quantized checkpoints (edgeexit.quant, issue #15); use with the ml group.
+quant = [
+    "llmcompressor>=0.16.0",
+]
 
 [build-system]
 requires = ["hatchling"]

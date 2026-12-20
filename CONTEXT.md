@@ -31,6 +31,10 @@ _Avoid_: Trigger word, marker (when a cue is meant)
 One quantization configuration of a model: BF16, FP8, W4-AWQ, W4-GPTQ, or W3.
 _Avoid_: Bit-width (when the full configuration is meant), quant level
 
+**Quantized model**:
+A model's weights at one precision other than BF16, built from its BF16 weights by `edgeexit.quant` and stored with a manifest of kind `quantized_model`.
+_Avoid_: Checkpoint (which is a position inside a trace), quantized checkpoint
+
 ## Early-exit methods
 
 **Early-exit method**:

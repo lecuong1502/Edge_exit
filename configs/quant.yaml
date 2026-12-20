@@ -1,0 +1,54 @@
+# Quantized models for the main matrix (docs/SPEC.md §4.2, issue #15), built with
+# llm-compressor by `python -m edgeexit.quant build`, and their perplexity check.
+
+# The precision codes of `nanoinfer generate --precision`. Each quantizes every Linear layer of
+# the decoder; the LM head and the embeddings stay BF16 (see `ignore`).
+precisions:
+  w4-awq:   # INT4, group 128, asymmetric (a zero point per group), as AWQ makes them.
+    method: awq
+    weights: {num_bits: 4, symmetric: false, group_size: 128}
+    # AWQ's own length (AutoAWQ's default, and llm-compressor's AWQ examples). It caches the
+    # inputs of its layers for every calibration token, which at 2048 tokens filled 23 GB of RAM.
+    calibration_seq_len: 512
+  w4-gptq:  # INT4, group 128, symmetric.
+    method: gptq
+    weights: {num_bits: 4, symmetric: true, group_size: 128}
+  w3:       # INT3, group 128, symmetric GPTQ: the W3G128 of the quantization literature.
+    method: gptq
+    weights: {num_bits: 3, symmetric: true, group_size: 128}
+  fp8:      # W8A8: FP8 E4M3 weights with a scale per output channel, and activations quantized
+            # to FP8 per token at run time (llm-compressor's FP8_DYNAMIC); needs no calibration.
+    method: fp8-dynamic
+
+# Left at BF16, as in every example recipe of llm-compressor. The library's own default
+# (targets="Linear" with no ignore list) would quantize the LM head too.
+ignore: [lm_head]
+
+# Generic web text, as the tools' defaults and the GPTQ paper use; it shares no text with the
+# benchmarks. `samples` windows of `seq_len` tokens (or a precision's `calibration_seq_len`),
+# each from a random document that is long enough, drawn with `seed`.
+calibration:
+  repo: allenai/c4
+  revision: 1588ec454efa1a09f29cd18ddd04fe05fc8653a2
+  file: en/c4-train.00000-of-01024.json.gz
+  samples: 128
+  seq_len: 2048
+  seed: 0
+
+# Perplexity over non-overlapping windows of `seq_len` tokens.
+perplexity:
+  seq_len: 2048
+  sources:
+    # The whole WikiText-2 test split, the usual check in quantization papers.
+    wikitext2:
+      repo: Salesforce/wikitext
+      revision: b08601e04326c79dfdd32d625aee71d232d685c3
+      file: wikitext-2-raw-v1/test-00000-of-00001.parquet
+      windows: null  # all of them
+    # Long chains of thought: problems with a complete, verified-correct DeepSeek-R1 generation,
+    # in file order, skipping any problem that is also a benchmark query.
+    reasoning:
+      repo: open-r1/OpenR1-Math-220k
+      revision: e4e141ec9dea9f8326f4d347be56105859b2bd68
+      file: data/train-00000-of-00010.parquet
+      windows: 128
