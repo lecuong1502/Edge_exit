@@ -1,4 +1,4 @@
-// CUDA graphs (docs/SPEC.md §4.8): replaying a captured graph gives the bits of launching its
+// CUDA graphs (docs/SPEC.md §4.3): launching a captured graph gives the bits of launching its
 // kernels one by one, for any rows, positions, and sequences (label "gpu").
 #include <gtest/gtest.h>
 
@@ -99,7 +99,7 @@ class CudaGraphs : public ::testing::Test {
   Engine graphs_, direct_;
 };
 
-TEST_F(CudaGraphs, ReplayingGivesTheBitsOfDirectLaunches) {
+TEST_F(CudaGraphs, LaunchingAGraphGivesTheBitsOfDirectLaunches) {
   // Prompts across the first length bucket, in calls of 16 and fewer rows.
   for (const auto& [seq, n] : {std::pair{0, 300}, std::pair{1, 5}, std::pair{2, 40}}) {
     const auto ids = prompt(n, seq);
@@ -124,43 +124,43 @@ TEST_F(CudaGraphs, ReplayingGivesTheBitsOfDirectLaunches) {
 }
 
 TEST_F(CudaGraphs, CapturesOneGraphPerRowCountAndLengthBucketOfDecodeSteps) {
-  EXPECT_EQ(graphs_.model.cuda_graphs(), 0u);
+  EXPECT_EQ(graphs_.model.cuda_graph_count(), 0u);
   graphs_.prefill(graphs_.cache.main(0), prompt(3, 0));  // 3 rows of one sequence: direct.
-  EXPECT_EQ(graphs_.model.cuda_graphs(), 0u);
+  EXPECT_EQ(graphs_.model.cuda_graph_count(), 0u);
   for (int p = 3; p < 256; ++p) {  // 1 row, bucket 256.
     const Qwen2::Token t{graphs_.cache.main(0), 1, p};
     graphs_.forward(std::span(&t, 1));
   }
-  EXPECT_EQ(graphs_.model.cuda_graphs(), 1u);
+  EXPECT_EQ(graphs_.model.cuda_graph_count(), 1u);
   const Qwen2::Token t{graphs_.cache.main(0), 1, 256};  // 1 row, bucket 512.
   graphs_.forward(std::span(&t, 1));
-  EXPECT_EQ(graphs_.model.cuda_graphs(), 2u);
+  EXPECT_EQ(graphs_.model.cuda_graph_count(), 2u);
   const Qwen2::Token two[] = {{graphs_.cache.main(0), 1, 257}, {graphs_.cache.main(1), 1, 0}};
   graphs_.forward(two);  // 2 rows, bucket 512.
-  EXPECT_EQ(graphs_.model.cuda_graphs(), 3u);
+  EXPECT_EQ(graphs_.model.cuda_graph_count(), 3u);
 
   const Qwen2::Token d{direct_.cache.main(0), 1, 0};
   direct_.forward(std::span(&d, 1));
-  EXPECT_EQ(direct_.model.cuda_graphs(), 0u);
+  EXPECT_EQ(direct_.model.cuda_graph_count(), 0u);
 }
 
 TEST_F(CudaGraphs, CapturesEveryGraphUpToARowCountUpFront) {
   graphs_.model.capture_graphs(graphs_.cache, 3);
-  EXPECT_EQ(graphs_.model.cuda_graphs(), 6u);  // 1 to 3 rows, buckets 256 and 512.
-  std::array<int, 3> next{};                   // Each sequence's next position.
+  EXPECT_EQ(graphs_.model.cuda_graph_count(), 6u);  // 1 to 3 rows, buckets 256 and 512.
+  std::array<int, 3> next{};                        // Each sequence's next position.
   for (int step = 0; next[0] < 300; ++step) {
     std::vector<Qwen2::Token> tokens;
     for (int i = 0; i <= step % 3; ++i) tokens.push_back({graphs_.cache.main(i), i, next[i]++});
     graphs_.forward(tokens);
   }
-  EXPECT_EQ(graphs_.model.cuda_graphs(), 6u);
+  EXPECT_EQ(graphs_.model.cuda_graph_count(), 6u);
 
   EXPECT_EQ(direct_.model.capture_graphs(direct_.cache, 3), 0u);
-  EXPECT_EQ(direct_.model.cuda_graphs(), 0u);
+  EXPECT_EQ(direct_.model.cuda_graph_count(), 0u);
 }
 
-// A graph holds the cache's device pointers, so it must not be replayed on another cache. Were it
-// replayed, the step meant for `other` would read and write the first cache.
+// A graph holds the cache's device pointers, so it must not run on another cache. Were it to run,
+// the step meant for `other` would read and write the first cache.
 TEST_F(CudaGraphs, AnotherCacheGetsItsOwnGraphs) {
   auto prefill_and_step = [&](KvCache& c, KvCache& c_direct, int salt) {
     const auto ids = prompt(20, salt);
@@ -179,14 +179,14 @@ TEST_F(CudaGraphs, AnotherCacheGetsItsOwnGraphs) {
   expect_same(std::span(&next, 1));
 }
 
-TEST(CudaGraphLength, IsTheSmallestPowerOfTwoFromTwoHundredFiftySixUpToTheMaximum) {
-  EXPECT_EQ(Qwen2::graph_length(1, 512), 256);
-  EXPECT_EQ(Qwen2::graph_length(256, 512), 256);
-  EXPECT_EQ(Qwen2::graph_length(257, 512), 512);
-  EXPECT_EQ(Qwen2::graph_length(300, 400), 400);
-  EXPECT_EQ(Qwen2::graph_length(5000, 32768), 8192);
-  EXPECT_EQ(Qwen2::graph_length(32768, 32768), 32768);
-  EXPECT_EQ(Qwen2::graph_length(100, 100), 100);
+TEST(CudaGraphBucket, IsTheSmallestPowerOfTwoFromTwoHundredFiftySixUpToTheMaximum) {
+  EXPECT_EQ(Qwen2::graph_bucket(1, 512), 256);
+  EXPECT_EQ(Qwen2::graph_bucket(256, 512), 256);
+  EXPECT_EQ(Qwen2::graph_bucket(257, 512), 512);
+  EXPECT_EQ(Qwen2::graph_bucket(300, 400), 400);
+  EXPECT_EQ(Qwen2::graph_bucket(5000, 32768), 8192);
+  EXPECT_EQ(Qwen2::graph_bucket(32768, 32768), 32768);
+  EXPECT_EQ(Qwen2::graph_bucket(100, 100), 100);
 }
 
 }  // namespace

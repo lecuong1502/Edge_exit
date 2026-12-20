@@ -6,6 +6,7 @@
 #include <fstream>
 #include <iomanip>
 #include <limits>
+#include <sstream>
 #include <stdexcept>
 #include <string>
 
@@ -144,8 +145,8 @@ void generate(const GenerateOptions& options, std::ostream& log) {
   KvCache cache(model.config(), kv_size);
   if (options.cuda_graphs) {  // All of them now, so that a lack of memory shows at once.
     const std::size_t bytes = model.capture_graphs(cache, batch);
-    log << "CUDA graphs: " << model.cuda_graphs() << " captured, for 1 to " << batch << " rows, "
-        << mib(bytes) << std::endl;
+    log << "CUDA graphs: " << model.cuda_graph_count() << " captured, for 1 to " << batch
+        << " rows, " << mib(bytes) << std::endl;
   } else {
     log << "CUDA graphs: off" << std::endl;
   }
@@ -177,8 +178,9 @@ void generate(const GenerateOptions& options, std::ostream& log) {
   }
   const double seconds =
       std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
-  log << "generated " << tokens << " tokens in " << std::fixed << std::setprecision(1) << seconds
-      << " s, " << tokens / seconds << " tokens/s" << std::endl;
+  std::ostringstream speed;  // Formatted here, so that `log` keeps its own settings.
+  speed << std::fixed << std::setprecision(1) << seconds << " s, " << tokens / seconds;
+  log << "generated " << tokens << " tokens in " << speed.str() << " tokens/s" << std::endl;
   out.close();
   fs::rename(partial_path, out_path);
 }

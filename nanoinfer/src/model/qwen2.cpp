@@ -76,8 +76,8 @@ std::size_t Qwen2::workspace_bytes(const ModelConfig& config, int max_length) {
   return Sizes(config, max_length).bytes();
 }
 
-int Qwen2::graph_length(int max_len, int max_length) {
-  const auto bucket = std::bit_ceil(static_cast<unsigned>(std::max(max_len, kMinGraphLength)));
+int Qwen2::graph_bucket(int length, int max_length) {
+  const auto bucket = std::bit_ceil(static_cast<unsigned>(std::max(length, kMinGraphLength)));
   return static_cast<int>(std::min<unsigned>(bucket, static_cast<unsigned>(max_length)));
 }
 
@@ -129,8 +129,8 @@ std::size_t Qwen2::capture_graphs(runtime::KvCache& cache, int rows) {
   std::size_t free_before = 0, free_after = 0, total = 0;
   check_cuda(cudaMemGetInfo(&free_before, &total), "cudaMemGetInfo");
   for (int r = 1; r <= rows; ++r) {
-    for (int length = graph_length(1, max_length_);;
-         length = graph_length(length + 1, max_length_)) {
+    for (int length = graph_bucket(1, max_length_);;
+         length = graph_bucket(length + 1, max_length_)) {
       graph(cache, r, length);
       if (length == max_length_) break;
     }
@@ -203,7 +203,7 @@ void Qwen2::forward(runtime::KvCache& cache, std::span<const Token> tokens) {
   if (launch_mode_ == Launch::kCudaGraphs && decode_step) {
     graph(cache, rows, max_len).launch(stream_.get());
   } else {
-    launch(cache, rows, max_len);
+    run_kernels(cache, rows, max_len);
   }
   rows_ = rows;
   for (int i = 0; i < run_count; ++i) {  // Only once every kernel has been launched.
@@ -211,7 +211,7 @@ void Qwen2::forward(runtime::KvCache& cache, std::span<const Token> tokens) {
   }
 }
 
-const CudaGraph& Qwen2::graph(runtime::KvCache& cache, int rows, int max_len) {
+const runtime::CudaGraph& Qwen2::graph(runtime::KvCache& cache, int rows, int max_len) {
   const std::size_t layers = weights_.layers.size();
   bool same_cache = graph_cache_.size() == 2 * layers;
   for (std::size_t l = 0; same_cache && l < layers; ++l) {
@@ -225,11 +225,12 @@ const CudaGraph& Qwen2::graph(runtime::KvCache& cache, int rows, int max_len) {
       graph_cache_.push_back(cache.values(l));
     }
   }
-  const int length = graph_length(max_len, max_length_);
+  const int length = graph_bucket(max_len, max_length_);
   const auto [it, fresh] = graphs_.try_emplace({rows, length});
   if (fresh) {
     try {
-      it->second = CudaGraph::capture(stream_.get(), [&] { launch(cache, rows, length); });
+      it->second =
+          runtime::CudaGraph::capture(stream_.get(), [&] { run_kernels(cache, rows, length); });
     } catch (...) {
       graphs_.erase(it);
       throw;
@@ -238,7 +239,7 @@ const CudaGraph& Qwen2::graph(runtime::KvCache& cache, int rows, int max_len) {
   return it->second;
 }
 
-void Qwen2::launch(runtime::KvCache& cache, int rows, int max_len) {
+void Qwen2::run_kernels(runtime::KvCache& cache, int rows, int max_len) {
   const ModelConfig& c = weights_.config;
   const int hidden = static_cast<int>(c.hidden_size);
   kernels::embedding(bf16(weights_.embed_tokens), static_cast<int>(c.vocab_size), hidden,

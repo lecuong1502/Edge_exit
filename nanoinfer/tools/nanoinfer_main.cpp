@@ -34,7 +34,7 @@ constexpr std::string_view kUsage =
     "  --max-queries <n>       run only the first n queries\n"
     "  --batch <n>             queries per static batch, 1 to 16 (default 1); changes no output\n"
     "  --logit-hashes          also write a hash of the logits behind each output token\n"
-    "  --no-cuda-graphs        launch each kernel instead of replaying CUDA graphs; changes no\n"
+    "  --no-cuda-graphs        launch each kernel instead of captured CUDA graphs; changes no\n"
     "                          output, only the speed\n";
 
 class UsageError : public std::runtime_error {

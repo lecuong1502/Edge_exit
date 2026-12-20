@@ -46,7 +46,6 @@ endif()
 
 add_library(nanoinfer
   src/device.cu
-  src/cuda_graph.cpp
   src/device_check.cpp
   src/kernels/argmax.cu
   src/kernels/attention.cu
@@ -63,6 +62,7 @@ add_library(nanoinfer
   src/model/device_weights.cpp
   src/model/qwen2.cpp
   src/runtime/generate.cpp
+  src/runtime/cuda_graph.cpp
   src/runtime/decode.cpp
   src/runtime/kv_cache.cpp
   src/version.cpp
