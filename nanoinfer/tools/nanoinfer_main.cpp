@@ -33,7 +33,9 @@ constexpr std::string_view kUsage =
     "  --max-new-tokens <n>    token limit per query (default: the run spec's)\n"
     "  --max-queries <n>       run only the first n queries\n"
     "  --batch <n>             queries per static batch, 1 to 16 (default 1); changes no output\n"
-    "  --logit-hashes          also write a hash of the logits behind each output token\n";
+    "  --logit-hashes          also write a hash of the logits behind each output token\n"
+    "  --no-cuda-graphs        launch each kernel instead of replaying CUDA graphs; changes no\n"
+    "                          output, only the speed\n";
 
 class UsageError : public std::runtime_error {
  public:
@@ -89,6 +91,8 @@ int cmd_generate(std::span<char*> args) {
       o.batch = static_cast<int>(batch);
     } else if (option == "--logit-hashes") {
       o.logit_hashes = true;
+    } else if (option == "--no-cuda-graphs") {
+      o.cuda_graphs = false;
     } else {
       throw UsageError("unknown option '" + std::string(option) + "'");
     }

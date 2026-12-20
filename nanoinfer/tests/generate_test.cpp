@@ -11,6 +11,7 @@
 #include <sstream>
 #include <stdexcept>
 #include <string>
+#include <tuple>
 #include <vector>
 
 #include "nanoinfer/io/json.h"
@@ -120,9 +121,9 @@ TEST_F(Generate, TakesTheTokenLimitFromTheRunSpecAndCanStopAfterSomeQueries) {
   EXPECT_LE(JsonDocument::parse(out[0]).root().at("output_ids").size(), 3u);
 }
 
-// T3 through the CLI path (issue #11): a static batch writes the bytes that batch 1 writes,
-// logit hashes included, whichever queries share a batch.
-TEST_F(Generate, ABatchWritesWhatBatchOneWrites) {
+// T3 through the CLI path (issues #11, #12): a static batch writes the bytes that batch 1 writes,
+// logit hashes included, whichever queries share a batch, with or without CUDA graphs.
+TEST_F(Generate, ABatchWritesWhatBatchOneWritesWithOrWithoutCudaGraphs) {
   FakeRunSpec spec;
   spec.query_count = 5;
   spec.queries.clear();
@@ -133,8 +134,10 @@ TEST_F(Generate, ABatchWritesWhatBatchOneWrites) {
                     R"(, "source_id": "s", "prompt_ids": [)" + ids + R"(], "meta": {}})" + "\n";
   }
   std::vector<std::string> files;
-  for (const int batch : {1, 4, 2}) {
+  for (const auto& [batch, graphs] : {std::pair{1, true}, std::pair{4, true}, std::pair{2, true},
+                                      std::pair{1, false}, std::pair{4, false}}) {
     GenerateOptions o = options(spec);
+    o.cuda_graphs = graphs;
     o.greedy = false;
     o.seed = 5;
     o.max_new_tokens = 24;
@@ -144,12 +147,30 @@ TEST_F(Generate, ABatchWritesWhatBatchOneWrites) {
     std::ifstream in(o.out_dir / "outputs.jsonl");
     files.push_back(std::string(std::istreambuf_iterator<char>(in), {}));
   }
-  EXPECT_EQ(files[1], files[0]);
-  EXPECT_EQ(files[2], files[0]);
+  for (std::size_t i = 1; i < files.size(); ++i) EXPECT_EQ(files[i], files[0]) << i;
   const auto first = JsonDocument::parse(files[0].substr(0, files[0].find('\n')));
   const auto& hashes = first.root().at("logit_hashes");
   ASSERT_EQ(hashes.size(), first.root().at("output_ids").size());
   EXPECT_EQ(hashes[0].as_string().size(), 16u);  // Hexadecimal, zero-padded.
+}
+
+// Every graph is captured before the first query, so a lack of device memory shows at once.
+TEST_F(Generate, CapturesItsCudaGraphsFirstAndLogsItsSpeed) {
+  // A length of 3 + 3 tokens has one bucket: one graph per row count, 1 to the batch size.
+  for (const auto& [batch, graphs, expected] :
+       {std::tuple{1, true, "CUDA graphs: 1 captured"},
+        std::tuple{2, true, "CUDA graphs: 2 captured"}, std::tuple{2, false, "CUDA graphs: off"}}) {
+    GenerateOptions o = options();
+    o.max_new_tokens = 3;
+    o.batch = batch;
+    o.cuda_graphs = graphs;
+    std::ostringstream log;
+    generate(o, log);
+    const std::string text = log.str();
+    EXPECT_LT(text.find(expected), text.find("[1/2]")) << text;
+    EXPECT_NE(text.find(" tokens in "), std::string::npos) << text;
+    EXPECT_NE(text.find(" tokens/s"), std::string::npos) << text;
+  }
 }
 
 TEST_F(Generate, WritesLogitHashesOnlyWhenAsked) {
