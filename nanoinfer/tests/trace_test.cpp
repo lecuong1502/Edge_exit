@@ -1,0 +1,142 @@
+// Trace records, logit hash records, and traces manifests (docs/SPEC.md §6.1, §6.3): the CUDA-free
+// part, built and tested by CI.
+#include <gtest/gtest.h>
+
+#include <chrono>
+#include <filesystem>
+#include <fstream>
+#include <iterator>
+#include <regex>
+#include <string>
+#include <vector>
+
+#include "nanoinfer/commit.h"
+#include "nanoinfer/io/manifest.h"
+#include "nanoinfer/io/sha256.h"
+#include "nanoinfer/io/trace.h"
+
+namespace {
+
+namespace fs = std::filesystem;
+using namespace nanoinfer::io;
+
+const fs::path kFixture = fs::path(EDGEEXIT_TEST_DATA_DIR) / "traces";
+
+std::string read(const fs::path& path) {
+  std::ifstream in(path, std::ios::binary);
+  return std::string(std::istreambuf_iterator<char>(in), {});
+}
+
+TEST(ThinkEndPos, IsWhereTheFirstSpellingOfThinkEndStarts) {
+  const std::vector<std::vector<std::int32_t>> one = {{5}};
+  EXPECT_EQ(think_end_pos(std::vector<std::int32_t>{1, 2, 5, 3, 5}, one), 2);
+  EXPECT_EQ(think_end_pos(std::vector<std::int32_t>{5}, one), 0);
+  EXPECT_EQ(think_end_pos(std::vector<std::int32_t>{1, 2, 3}, one), std::nullopt);
+  EXPECT_EQ(think_end_pos(std::vector<std::int32_t>{}, one), std::nullopt);
+
+  // A plain-text </think> has several spellings; whichever starts first wins.
+  const std::vector<std::vector<std::int32_t>> many = {{8, 6, 4}, {6, 4}};
+  EXPECT_EQ(think_end_pos(std::vector<std::int32_t>{1, 8, 6, 4}, many), 1);
+  EXPECT_EQ(think_end_pos(std::vector<std::int32_t>{1, 7, 6, 4}, many), 2);
+  EXPECT_EQ(think_end_pos(std::vector<std::int32_t>{1, 8, 6}, many), std::nullopt);  // Cut off.
+}
+
+// The committed fixture is the contract with edgeexit/manifest.py (tests/test_cpp_traces.py).
+// Its values are made up.
+TracesManifest fixture_manifest() {
+  return {.nanoinfer_commit = "0123456789abcdef0123456789abcdef01234567",
+          .model_id = "test/tiny",
+          .model_revision = "abc123",
+          .precision = "bf16",
+          .lm_head_dtype = "bf16",
+          .checkpoint_sha256 = {{"model.safetensors", std::string(64, 'd')}},
+          .benchmark = "bench",
+          .split = "test",
+          .seed = 7,
+          .sampling = {.temperature = 0.6, .top_p = 0.95, .top_k = 20, .max_new_tokens = 64},
+          .device = {.name = "NVIDIA GeForce RTX 4050 Laptop GPU",
+                     .driver = "580.196.07",
+                     .cuda = "12.9",
+                     .sm_count = 20},
+          .inputs = {{.kind = "runspec",
+                      .path = "data/runspecs/tiny/bench",
+                      .manifest_sha256 = std::string(64, 'e')}}};
+}
+
+TEST(TraceJson, WritesTheRecordsOfTheSharedFixture) {
+  const TraceRecord sampled{.query_id = 0,
+                            .seed = 7,
+                            .output_ids = {11, 5, 12, 7},
+                            .sampled_logprobs = {-0.25f, -1.5f, -0.125f, -3.0f},
+                            .finish_reason = "eos",
+                            .think_end_pos = 1};
+  const TraceRecord cut{.query_id = 4,
+                        .seed = 7,
+                        .output_ids = {13, 14},
+                        .sampled_logprobs = {-0.5f, -2.0f},
+                        .finish_reason = "max_tokens",
+                        .think_end_pos = std::nullopt};
+  EXPECT_EQ(trace_json(sampled) + "\n" + trace_json(cut) + "\n", read(kFixture / "traces.jsonl"));
+  const std::vector<std::uint64_t> h0 = {0x0123456789abcdefu, 1, 2, 0xffffffffffffffffu};
+  const std::vector<std::uint64_t> h1 = {3, 4};
+  EXPECT_EQ(logit_hashes_json(0, 7, h0) + "\n" + logit_hashes_json(4, 7, h1) + "\n",
+            read(kFixture / "logit_hashes.jsonl"));
+  TraceRecord empty;
+  empty.query_id = 1;
+  empty.finish_reason = "eos";
+  EXPECT_EQ(trace_json(empty), R"({"query_id":1,"seed":null,"output_ids":[],"sampled_logprobs":[],)"
+                               R"("finish_reason":"eos","think_end_pos":null})");
+}
+
+TEST(ManifestJson, WritesTheManifestOfTheSharedFixture) {
+  const std::map<std::string, std::string> files = {
+      {"logit_hashes.jsonl", sha256_file_hex(kFixture / "logit_hashes.jsonl")},
+      {"traces.jsonl", sha256_file_hex(kFixture / "traces.jsonl")}};
+  EXPECT_EQ(manifest_json(fixture_manifest(), "2026-12-20T05:01:02Z", files),
+            read(kFixture / "manifest.json"));
+}
+
+// TraceDir resumes a run only if its manifest text, but for created_at and the file hashes, is
+// the same; every field that changes traces must therefore change the text.
+TEST(ManifestJson, ChangesWithEveryFieldThatChangesTraces) {
+  const std::map<std::string, std::string> files = {{"traces.jsonl", ""}};
+  const auto text = [&](const TracesManifest& m) { return manifest_json(m, "t", files); };
+  const std::string base = text(fixture_manifest());
+  std::vector<TracesManifest> changed(6, fixture_manifest());
+  changed[0].nanoinfer_commit += "-dirty";
+  changed[1].checkpoint_sha256["model.safetensors"][0] = 'c';
+  changed[2].seed = std::nullopt;
+  changed[3].sampling.max_new_tokens = 65;
+  changed[4].device.name = "another GPU";
+  changed[5].inputs[0].manifest_sha256[0] = 'f';
+  for (std::size_t i = 0; i < changed.size(); ++i) {
+    EXPECT_NE(text(changed[i]), base) << i;
+  }
+  EXPECT_EQ(text(fixture_manifest()), base);
+}
+
+TEST(WriteManifest, HashesTheFilesAndRefusesToOverwrite) {
+  const fs::path dir = fs::temp_directory_path() / "nanoinfer_write_manifest";
+  fs::remove_all(dir);
+  fs::create_directories(dir);
+  std::ofstream(dir / "traces.jsonl") << "{}\n";
+  const std::vector<std::string> files = {"traces.jsonl"};
+  write_manifest(dir, fixture_manifest(), files);
+  const std::string text = read(dir / "manifest.json");
+  EXPECT_NE(text.find(sha256_file_hex(dir / "traces.jsonl")), std::string::npos) << text;
+  EXPECT_THROW(write_manifest(dir, fixture_manifest(), files), std::runtime_error);
+}
+
+TEST(UtcTimestamp, WritesWholeSecondsInUtc) {
+  using namespace std::chrono;
+  EXPECT_EQ(utc_timestamp(system_clock::time_point(seconds(0))), "1970-01-01T00:00:00Z");
+  EXPECT_EQ(utc_timestamp(system_clock::time_point(seconds(1797742862) + milliseconds(999))),
+            "2026-12-20T05:01:02Z");
+}
+
+TEST(NanoinferCommit, IsAGitCommitOrUnknown) {
+  const std::string commit(nanoinfer::nanoinfer_commit());
+  EXPECT_TRUE(std::regex_match(commit, std::regex("[0-9a-f]{40}(-dirty)?|unknown"))) << commit;
+}
+
+}  // namespace

@@ -210,23 +210,40 @@ All CLIs take a config file plus overrides, and write outputs together with a ma
 
 | Command | Input | Output |
 |---|---|---|
-| `nanoinfer generate --spec <runspec> --precision <code> --batch <B> --out <dir>` | run spec, checkpoint | `traces.jsonl` + manifest (planned, #14; today's version is below) |
+| `nanoinfer generate --spec <runspec> --precision <code> --batch <B> --out <dir>` | run spec, checkpoint | `traces.jsonl` + manifest (#14; details below) |
 | `nanoinfer signals --traces <dir> --extractors <list> --out <dir>` | traces, probe weights | `signals/<extractor>@<version>.jsonl` (+ `hidden/` for dev/train) |
 | `nanoinfer answers --traces <dir> --requests <file> --out <dir>` | traces, (query, position, suffix) requests | `answers.jsonl` (cached by key) |
 | `nanoinfer run --spec <runspec> --method <name> --config <cfg> --out <dir>` | run spec, method config | per-query outputs + `measurements.jsonl` |
 | `edgeexit-replay --signals <dir> --rules <sweep.yaml> --out <file>` | signals | exit decisions JSONL |
 | `python -m edgeexit.runspec build --model <name> --benchmark <name> \| --all [--replace]`; `python -m edgeexit.runspec check <dir>...` | `configs/` (named model and benchmark, not a single file) | `data/runspecs/<model>/<benchmark>/` + manifest; T6 result |
 | `python -m edgeexit.oracle [--model <id>] [--revision <rev>] [--out <dir>] [--replace]` | HF checkpoint | `data/golden/<org>--<name>/` (§6.8) |
-| `python -m edgeexit.oracle.greedy --spec <runspec> --outputs <file> --out <file> [--threads <n>] [--bf16-device cpu\|cuda]` | run spec, `outputs.jsonl` | JSON report; fails on an unexplained mismatch (§6.9) |
+| `python -m edgeexit.oracle.greedy --spec <runspec> --traces <file> --out <file> [--threads <n>] [--bf16-device cpu\|cuda]` | run spec, `traces.jsonl` | JSON report; fails on an unexplained mismatch (§6.9) |
 | `python -m edgeexit.quant`, `.probes`, `.fidelity`, `.eval`, `.analysis` | — | offline-tier entry points |
 
-**`nanoinfer generate` today** (#8, #10, #11, #12): `nanoinfer generate --spec <dir> --model <dir> --out <dir> [--seed <n>] [--greedy] [--max-new-tokens <n>] [--max-queries <n>] [--batch <n>] [--logit-hashes] [--no-cuda-graphs] [--measure [--idle-seconds <n>]]`. It decodes the main sequence of each query at BF16, in static batches of `--batch` queries (1 to 16, default 1) taken in run-spec order. The batch size changes no output bit, only the time and the KV cache size: the cache holds `batch` × (longest prompt + token limit) tokens. It samples with the run spec's main settings and the key (seed, query_id, 0, position) (§4.3), or decodes greedily if the temperature is 0 or `--greedy` is given. It writes `outputs.jsonl`, one record per query: `query_id`, `seed` (null when there is none), `output_ids` (ending with the EOS token if there was one), `sampled_logprobs` (§6.3), and `finish_reason`. With `--logit-hashes`, a record also has `logit_hashes`: for each output token, the `logit_hash` of the logits it was chosen from, as 16 lowercase hexadecimal digits. This file is not a trace: it has no manifest. Its decode steps run as CUDA graphs (§4.3), captured before the first query, unless `--no-cuda-graphs` is given; either way gives the same output bits. At the end it logs the tokens generated and the wall-clock time from the first prefill to the last token. This rough speed is not a measurement. With `--measure` (#13), which needs `--batch 1` and no `--logit-hashes` (§4.7), it lets the GPU settle for `--idle-seconds` (default 10) and measures the idle power over as long again before the first query, then measures each query and writes `measurements.jsonl` (§6.7) beside `outputs.jsonl`; measuring changes no output bit. The command refuses:
+**`nanoinfer generate` in detail** (#8, #10–#14): `nanoinfer generate --spec <dir> --model <dir> --out <dir> [--precision bf16] [--seed <n>] [--greedy] [--max-new-tokens <n>] [--max-queries <n>] [--batch <n>] [--logit-hashes] [--no-cuda-graphs] [--measure [--idle-seconds <n>]]`.
+- It decodes the main sequence of each query at BF16, the only precision supported until #16–#18, in static batches of `--batch` queries (1 to 16, default 1) taken in run-spec order. The batch size changes no output bit, only the time and the KV cache size: the cache holds `batch` × (longest prompt + token limit) tokens.
+- It samples with the run spec's main settings and the key (seed, query_id, 0, position) (§4.3), or decodes greedily if the temperature is 0 or `--greedy` is given.
+- It writes `traces.jsonl` (§6.3) and, last, `manifest.json` (kind `traces`, §6.1). With `--logit-hashes` it also writes `logit_hashes.jsonl`, one record per query: `query_id`, `seed`, and `logit_hashes`. That field holds, for each output token, the `logit_hash` of the logits the token was chosen from, as 16 lowercase hexadecimal digits. The manifest lists every data file in the directory.
+- Its decode steps run as CUDA graphs (§4.3), captured before the first query, unless `--no-cuda-graphs` is given; either way gives the same output bits.
+- At the end it logs the tokens generated and the wall-clock time from the first prefill to the last token. This rough speed is not a measurement.
+- With `--measure` (#13), which needs `--batch 1` and no `--logit-hashes` (§4.7), it measures the idle power first: it lets the GPU settle for `--idle-seconds` (default 10), then measures over as long again. It then measures each query and writes `measurements.jsonl` (§6.7). Measuring changes no output bit.
+- Before it loads the weights it hashes them for the manifest's `checkpoint_sha256`. The engine's own SHA-256 takes about half a minute for R1-Distill-Qwen-1.5B's 3.5 GB (an estimate from one timing). The checks that need no manifest run before it.
+
+**Resuming.** While a run goes on, each data file is named `<name>.partial`, and `manifest.json.partial` holds the manifest the run will write, with its start time and no file hashes. A run that stops before its manifest is written, even while it renames its files at the end, can be resumed by running the same command again. The manifest is written to a temporary file and renamed, so a directory never holds part of one.
+- The run continues only if the new manifest equals the partial one in every field but `created_at`, the file hashes included. That covers the engine's commit, the weights' hashes, the run spec's manifest, the seed, the sampling settings, the token limit, the device, and which data files are written.
+- It then keeps the longest run of complete records that every data file has, each the query at its place in run-spec order, drops the rest, and goes on with the next query. A record cut off as it was written is dropped.
+- `--batch` and `--max-queries` may differ: neither changes a trace. Since every query's bits are its own (T3), the resumed files are the bytes an uninterrupted run writes.
+- A run with other settings is refused, naming the first manifest field that differs. So is any interrupted run when `--measure` is given: its parts would be measured in different conditions. `.partial` data files left without `manifest.json.partial` are overwritten.
+
+The command refuses:
 - a run spec whose main sampling temperature is not 0, unless `--seed` or `--greedy` is given;
 - a Hugging Face cache snapshot whose revision is not the run spec's. For any other model directory it warns that it cannot check;
-- an output directory that already holds `outputs.jsonl` or `measurements.jsonl`. While it runs, each file is named `<name>.partial`, so an interrupted run never looks complete;
+- an output directory that already holds `manifest.json`, or one of the data files the run writes without a `manifest.json.partial`;
+- an interrupted run it cannot resume (above);
+- a precision other than `bf16`;
 - `--measure` with a batch larger than 1 or with `--logit-hashes`.
 
-All of these checks, the memory check (§4.5), and opening the output directory run before the weights are uploaded, so a run that cannot finish fails in milliseconds.
+All of these checks and the memory check (§4.5) run in milliseconds, before the weights are hashed. Only the check that an interrupted run has the same settings waits for the hashes, since the manifest holds them. Everything runs before the weights are uploaded.
 
 ---
 
@@ -235,7 +252,7 @@ All of these checks, the memory check (§4.5), and opening the output directory 
 All files are UTF-8 JSONL or raw little-endian binary with a JSON index. Each output directory has a `manifest.json`, and readers refuse to read a schema or provenance mismatch (ADR-0005).
 
 ### 6.1 Manifest
-`manifest.json`, schema version 1, read and written by `edgeexit/manifest.py`.
+`manifest.json`, schema version 1. `edgeexit/manifest.py` reads every kind and writes those the Python tier makes; the engine writes its traces manifests itself (below).
 
 Every manifest carries:
 - `schema_version` (1)
@@ -255,6 +272,8 @@ Fields that each kind adds:
 | decisions | `model_id`, `model_revision`, `precision`, `benchmark`, `split`, `seeds`, `extractors` |
 
 The writer refuses unknown fields and missing required fields. It also refuses to overwrite an existing manifest unless told to replace it.
+
+The engine writes its traces manifests itself (`nanoinfer/io/manifest.h`, #14), with exactly the fields of the kind, so it needs no field check of its own. `nanoinfer_commit` is the commit the binary was built from, recorded at every build by `cmake/nanoinfer_commit.cmake`, with `-dirty` if the tree had changes then. As in Python's manifests, two builds with different uncommitted changes record the same value, so traces meant for results must come from a clean tree. `created_at` is when the manifest was written, at the end of the run. `checkpoint_sha256` maps each `.safetensors` file of the model to its SHA-256. `seeds` is `[seed]`, or `[null]` without one. `sampling` is what decoding used: the run spec's values, or temperature 0, top-p 1, and top-k 0 when greedy. `device.driver` comes from NVML, and `device.cuda` is the CUDA runtime version. `inputs` has the run spec's directory. The committed `nanoinfer/tests/data/traces/` is the contract: the C++ writer must produce its manifest byte for byte, and `edgeexit.manifest.read_manifest` must read it. Its values are made up.
 
 A reader refuses:
 - another schema version or kind;
@@ -288,7 +307,9 @@ Built by `python -m edgeexit.runspec build` into `data/runspecs/<model>/<benchma
 - `branch_kind_codes`: the 7-bit `kind` value of each side-branch kind.
 
 ### 6.3 Trace
-One record per (query, seed): `query_id`, `seed`, `output_ids`, `sampled_logprobs`, `finish_reason` (eos | max_tokens), `think_end_pos`.
+`traces.jsonl`, written by `nanoinfer generate` (§5) with a `manifest.json` of kind `traces`. One record per (query, seed), in run-spec order: `query_id`, `seed` (null when decoding greedily without one), `output_ids` (ending with the EOS token if there was one), `sampled_logprobs`, `finish_reason` (eos | max_tokens), `think_end_pos`.
+
+`think_end_pos` is the index in `output_ids` of the first token of the first match of any of the run spec's `think_end_ids` spellings of `</think>`, or null if none occurs. Only the output is searched, never the prompt. Where two spellings match, the one that starts first wins. A spelling that holds characters BPE merged in from a neighbour (§6.2) starts at its first token, which may also hold text before `</think>`.
 
 `sampled_logprobs[i]` is the natural log of the probability of `output_ids[i]` under the model's own distribution: softmax of the raw logits, at temperature 1, with no top-k or top-p. It does not depend on the sampling settings, so traces sampled with different settings can be compared; the probability under the truncated distribution follows from the logits if a method needs it. It is computed as z[token] − logsumexp(z), with the log-sum-exp from `softmax_entropy`.
 
@@ -305,7 +326,7 @@ These are used for calibration analysis (AUROC, ECE) and for exit regret. An exi
 `measurements.jsonl`: one record per online query, in query order, written by `nanoinfer generate --measure` (#13) and later by `nanoinfer run` (#31). Online queries run at batch 1. `nanoinfer/measure/` takes the readings; it only reads, and changes no GPU setting (§11). `edgeexit/analysis/measurements.py` reads the file and refuses a missing or unknown field or a value of the wrong type. The committed `nanoinfer/tests/data/measurements.jsonl` is the contract: the C++ writer must produce it byte for byte, and the Python reader must read it. Its values are made up.
 
 Each record has:
-- `query_id`, `seed` (the run's `--seed`, as in `outputs.jsonl`; null if it had none), `prompt_tokens`, `output_tokens`.
+- `query_id`, `seed` (the run's `--seed`, as in `traces.jsonl`; null if it had none), `prompt_tokens`, `output_tokens`.
 - `time_ms`: the time of each phase, `prefill`, `decode`, `probe`, and `answer`, from CUDA events in the legacy default stream. Such an event is recorded only once the work queued before it, in every blocking stream (the model's included), is done. So a phase runs from the end of one phase's work to the end of its own, on the GPU's clock, not the time the host took to queue it. It is elapsed time, not busy time: it includes the gaps where the GPU waits for the host, such as each decode step reading its token back.
   - Prefill runs from the start of the query, after its buffers are allocated, until its first output token is chosen, that token's LM head and sampling included. Decode runs from then until the last token is chosen.
   - `probe` and `answer` stay 0 until side branches exist (#24, #29). Their kernels run outside the forward graphs (§4.3), so their time can go to their own phases.
@@ -323,7 +344,7 @@ Each record has:
 
 If a query's energy gives a mean power above 1.5 times the power limit, a warning is logged: the counter must have jumped. The counter moves in steps, about every 100 ms on the measurement GPU, so the energy of a short query is coarse; T9 compares totals over many queries.
 
-There is no manifest yet. The measurements manifest (§6.1) comes with the trace manifests (#14). Until then, the log names the device, the driver, and the idle baseline.
+`nanoinfer generate --measure` writes `measurements.jsonl` beside its traces, and the traces manifest lists it among its files (§5). `nanoinfer run` (#31) will write a manifest of kind `measurements`.
 
 ### 6.8 Golden files
 Reference tensors for T1 and T2, written by `edgeexit.oracle` and read by `nanoinfer/testing` (ADR-0002). One golden set per model lives at `data/golden/<org>--<name>/` (git-ignored). Regenerate it with one command:
@@ -390,7 +411,7 @@ Changing the tensor file layout means bumping its format version and regeneratin
 
 ### 6.9 Greedy check against HF
 
-`edgeexit.oracle.greedy` checks `outputs.jsonl` against HF greedy decoding. HF runs once over each prompt plus NanoInfer's output, in FP32 on the CPU, and its most likely token at each position is compared with NanoInfer's. The check also refuses outputs that do not stop where greedy decoding would: at the first EOS token, or at one token limit shared by the whole file. So if no position differs, HF greedy decoding gives the same output.
+`edgeexit.oracle.greedy` checks `traces.jsonl` against HF greedy decoding. HF runs once over each prompt plus NanoInfer's output, in FP32 on the CPU, and its most likely token at each position is compared with NanoInfer's. The check also refuses traces that do not stop where greedy decoding would: at the first EOS token, or at one token limit shared by the whole file. So if no position differs, HF greedy decoding gives the same output.
 
 NanoInfer computes at BF16, so near-ties can flip. A mismatch is explained if `margin ≤ tolerance`:
 - `margin` is HF's FP32 logit of its own token minus that of NanoInfer's token;
@@ -455,13 +476,14 @@ Methods without reference code are marked "reimplemented from paper", with every
 | T8 | BEP soundness: whenever BEP decides without fallback, the decision equals the full-head decision (including FP16/FP32 accumulation error) | B8 |
 | T9 | Energy measurement repeatability: run-to-run variation < ~5% on a fixed workload (target; see below) | B6 |
 
-**T3 in practice** (#11).
+**T3 in practice** (#11, #14).
 - Unit tests, label `gpu`:
   - `Qwen2Golden.RowsOfSeveralSequencesGiveTheBitsEachGivesAlone`: on the real weights, one forward pass over four main sequences at different positions and a side branch, in either row order, and with one sequence leaving early. Every row's logits must be bitwise equal to that sequence's logits alone.
   - `DecodeBatch.*`: on a tiny random model, each slot of a static batch gets its tokens, logprobs, and logit hashes alone, with mixed prompt lengths, sampling settings, early EOS, and groupings.
-  - `Generate.ABatchWritesWhatBatchOneWritesWithOrWithoutCudaGraphs`: `--batch 1`, `2`, and `4`, with CUDA graphs, and `--batch 1` and `4` without, write the same bytes.
+  - `Generate.ABatchWritesWhatBatchOneWritesWithOrWithoutCudaGraphs`: `--batch 1`, `2`, and `4`, with CUDA graphs, and `--batch 1` and `4` without, write the same `traces.jsonl` and `logit_hashes.jsonl` bytes.
+  - `Generate.ResumesAnInterruptedRunWithoutChangingItsTraces`: a run interrupted after its first query and resumed at another batch size writes the bytes of an uninterrupted run.
   - `CudaGraphs.*`: on a tiny random model, graphs give the bits of direct launches for decode steps with changing static-batch rows, a side branch, both length buckets, and a second KV cache.
-- On the real model, run `nanoinfer generate --seed <n> --logit-hashes` over the same queries at `--batch 1`, `--batch 4`, and `--batch 3` (so each query has different neighbours), and compare the three `outputs.jsonl` files byte for byte with `cmp`. Equal files mean equal tokens, logprobs, and logit hashes at every generated position.
+- On the real model, run `nanoinfer generate --seed <n> --logit-hashes` over the same queries at `--batch 1`, `--batch 4`, and `--batch 3` (so each query has different neighbours), and compare the three `traces.jsonl` files, and the three `logit_hashes.jsonl` files, byte for byte with `cmp`. Equal files mean equal tokens, logprobs, and logit hashes at every generated position. The manifests differ only in `created_at`.
 - `logit_hashes` cover every generated position, the first token's included (from the last prompt row's logits). Prompt positions are not hashed, but every generated position's logits depend on them through the KV cache.
 - On the 6 GB measurement GPU, the KV cache for 4 × (prompt + 32768) tokens does not fit beside the BF16 weights, and `nanoinfer generate` refuses it before loading anything. A batch-4 run therefore needs a smaller `--max-new-tokens`, the same in all three runs; the memory check names the sizes, so try a limit and lower it until it is accepted.
 - CUDA graphs are on by default (#12), so the procedure above tests them. To check that graphs change no bit, also compare a `--no-cuda-graphs` run with a graph run.

@@ -1,6 +1,6 @@
 """Check NanoInfer's greedy output against Hugging Face, token by token (docs/SPEC.md §6.9).
 
-    uv run --group ml python -m edgeexit.oracle.greedy --spec DIR --outputs FILE --out FILE
+    uv run --group ml python -m edgeexit.oracle.greedy --spec DIR --traces FILE --out FILE
 
 HF runs once over each prompt plus NanoInfer's output, in FP32 on the CPU, and its most likely
 token at every position is compared with the token NanoInfer chose there. If no position differs,
@@ -92,7 +92,7 @@ def _read_jsonl(path: Path) -> list[dict[str, Any]]:
 
 
 def _check_stops(records: list[dict[str, Any]], eos_ids: set[int]) -> None:
-    """Refuse outputs that do not stop where greedy decoding would: at an EOS or the limit."""
+    """Refuse traces that do not stop where greedy decoding would: at an EOS or the limit."""
     if not records:
         raise ValueError("no records to check")
     for r in records:
@@ -105,23 +105,23 @@ def _check_stops(records: list[dict[str, Any]], eos_ids: set[int]) -> None:
             raise ValueError(f"{where}: finished by EOS, but does not end with an EOS token")
         if reason not in ("eos", "max_tokens") or (reason == "max_tokens" and ids[-1] in eos_ids):
             raise ValueError(f"{where}: finish_reason {reason!r} does not fit the output")
-    # outputs.jsonl does not record the limit, but every query of a run has the same one.
+    # Every query of a run has the same token limit, recorded in the manifest, not the records.
     limits = {len(r["output_ids"]) for r in records if r["finish_reason"] == "max_tokens"}
     if len(limits) > 1 or any(len(r["output_ids"]) > n for r in records for n in limits):
-        raise ValueError(f"the outputs do not share one token limit: cut at {sorted(limits)}")
+        raise ValueError(f"the traces do not share one token limit: cut at {sorted(limits)}")
 
 
-def check_outputs(
-    m32: PreTrainedModel, m16: PreTrainedModel, spec_dir: Path, outputs: Path
+def check_traces(
+    m32: PreTrainedModel, m16: PreTrainedModel, spec_dir: Path, traces: Path
 ) -> dict[str, Any]:
-    """Check every record of ``outputs`` (from ``nanoinfer generate``) and return the report."""
+    """Check every record of ``traces`` (from ``nanoinfer generate``) and return the report."""
     manifest = read_manifest(spec_dir, kind="runspec")
     prompts = {q["query_id"]: q["prompt_ids"] for q in _read_jsonl(spec_dir / "queries.jsonl")}
     eos_ids = set(json.loads((spec_dir / "runspec.json").read_text())["eos_ids"])
-    records = _read_jsonl(outputs)
+    records = _read_jsonl(traces)
     for r in records:
         if r["query_id"] not in prompts:
-            raise ValueError(f"{outputs}: query_id {r['query_id']} is not in the run spec")
+            raise ValueError(f"{traces}: query_id {r['query_id']} is not in the run spec")
     _check_stops(records, eos_ids)
     queries = []
     for r in records:
@@ -137,7 +137,7 @@ def check_outputs(
         "model_id": manifest["model_id"],
         "model_revision": manifest["model_revision"],
         "benchmark": manifest["benchmark"],
-        "outputs_sha256": file_sha256(outputs),
+        "traces_sha256": file_sha256(traces),
         "checked_by": {
             "commit": repo_commit(),
             "reference": f"HF FP32 on {m32.device.type}",
@@ -164,7 +164,7 @@ def main(argv: list[str] | None = None) -> int:
         description="Check NanoInfer's greedy output against Hugging Face, token by token.",
     )
     parser.add_argument("--spec", type=Path, required=True, help="run spec directory")
-    parser.add_argument("--outputs", type=Path, required=True, help="outputs.jsonl to check")
+    parser.add_argument("--traces", type=Path, required=True, help="traces.jsonl to check")
     parser.add_argument("--out", type=Path, required=True, help="where to write the JSON report")
     parser.add_argument("--threads", type=int, default=DEFAULT_THREADS, help="torch CPU threads")
     parser.add_argument(
@@ -193,7 +193,7 @@ def main(argv: list[str] | None = None) -> int:
         ).eval()
 
     m16 = load(torch.bfloat16).to(args.bf16_device)
-    report = check_outputs(load(torch.float32), m16, args.spec, args.outputs)
+    report = check_traces(load(torch.float32), m16, args.spec, args.traces)
     args.out.parent.mkdir(parents=True, exist_ok=True)
     args.out.write_text(json.dumps(report, indent=2) + "\n")
     print(json.dumps(report["summary"]))

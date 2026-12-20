@@ -47,6 +47,23 @@ TEST(RunSpec, ReadsWhatTheEngineNeeds) {
   EXPECT_EQ(s.queries[1].prompt_ids, (std::vector<std::int32_t>{99}));
 }
 
+// What a trace manifest records about its run spec (docs/SPEC.md §6.1), and what the engine needs
+// to find the end of thinking in an output (§6.3).
+TEST(RunSpec, ReadsTheBenchmarkTheThinkEndSpellingsAndTheManifestsHash) {
+  const auto dir = write_run_spec("rs_trace");
+  const RunSpec s = read_run_spec(dir);
+  EXPECT_EQ(s.benchmark, "bench");
+  EXPECT_EQ(s.split, "test");
+  EXPECT_EQ(s.think_end_ids, (std::vector<std::vector<std::int32_t>>{{5}, {8, 6}}));
+  EXPECT_EQ(s.manifest_sha256, nanoinfer::io::sha256_file_hex(dir / "manifest.json"));
+
+  FakeRunSpec f;
+  f.think_end_ids = "[[5], []]";
+  EXPECT_ERROR(write_run_spec("rs_think_empty", f), "think_end_ids");
+  f.think_end_ids = "[[5], [100]]";
+  EXPECT_ERROR(write_run_spec("rs_think_vocab", f), "think_end_ids");
+}
+
 TEST(RunSpec, RefusesAManifestOfAnotherKindOrVersion) {
   FakeRunSpec f;
   f.kind = "traces";

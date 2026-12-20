@@ -1,0 +1,41 @@
+{
+    "schema_version": 1,
+    "kind": "traces",
+    "created_at": "2026-12-20T05:01:02Z",
+    "nanoinfer_commit": "0123456789abcdef0123456789abcdef01234567",
+    "model_id": "test/tiny",
+    "model_revision": "abc123",
+    "precision": "bf16",
+    "lm_head_dtype": "bf16",
+    "checkpoint_sha256": {
+        "model.safetensors": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"
+    },
+    "benchmark": "bench",
+    "split": "test",
+    "seeds": [
+        7
+    ],
+    "sampling": {
+        "temperature": 0.6,
+        "top_p": 0.95,
+        "top_k": 20,
+        "max_new_tokens": 64
+    },
+    "device": {
+        "name": "NVIDIA GeForce RTX 4050 Laptop GPU",
+        "driver": "580.196.07",
+        "cuda": "12.9",
+        "sm_count": 20
+    },
+    "inputs": [
+        {
+            "kind": "runspec",
+            "path": "data/runspecs/tiny/bench",
+            "manifest_sha256": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
+        }
+    ],
+    "files": {
+        "logit_hashes.jsonl": "bb39b25b2166d478503fa81aa65225e530e86480bf6b2b6b486eb622eb53a2d1",
+        "traces.jsonl": "383b9cf812dd930a2fb9967869e29c95e98d4015f6075030264dea584ab9b62c"
+    }
+}

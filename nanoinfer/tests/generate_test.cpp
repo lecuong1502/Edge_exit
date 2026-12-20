@@ -9,13 +9,18 @@
 #include <iterator>
 #include <limits>
 #include <optional>
+#include <regex>
 #include <sstream>
 #include <stdexcept>
 #include <string>
 #include <tuple>
 #include <vector>
 
+#include "nanoinfer/commit.h"
+#include "nanoinfer/device.h"
 #include "nanoinfer/io/json.h"
+#include "nanoinfer/io/sha256.h"
+#include "nanoinfer/io/trace.h"
 #include "nanoinfer/runtime/decode.h"
 #include "support/fake_qwen2.h"
 #include "support/fake_run_spec.h"
@@ -37,6 +42,24 @@ class Generate : public ::testing::Test {
             .model_dir = write_runnable_qwen2("gen_model"),
             .out_dir = fresh_dir("gen_out") / "run",
             .greedy = true};
+  }
+  static std::string read_all(const fs::path& path) {
+    std::ifstream in(path, std::ios::binary);
+    return std::string(std::istreambuf_iterator<char>(in), {});
+  }
+  // Makes a finished run look interrupted after its last query: its data files and manifest go
+  // back to .partial, and the manifest's file hashes, which a run writes only at the end, are
+  // blanked.
+  static void interrupt(const fs::path& dir, const std::vector<std::string>& files) {
+    for (const std::string& name : files) {
+      fs::rename(dir / name, dir / (name + ".partial"));
+    }
+    std::string manifest = read_all(dir / "manifest.json");
+    const std::size_t block = manifest.find("\"files\": {");
+    manifest = manifest.substr(0, block) +
+               std::regex_replace(manifest.substr(block), std::regex("\"[0-9a-f]{64}\""), "\"\"");
+    fs::remove(dir / "manifest.json");
+    write_file(dir / "manifest.json.partial", manifest);
   }
   static std::vector<std::string> lines(const fs::path& path) {
     std::ifstream in(path);
@@ -60,7 +83,7 @@ class Generate : public ::testing::Test {
 // Each record must equal decode() with the same settings and key, logprobs bit for bit.
 void expect_records_equal_decode(const GenerateOptions& o, const DecodeOptions& settings,
                                  std::optional<std::uint64_t> seed) {
-  const auto out = Generate::lines(o.out_dir / "outputs.jsonl");
+  const auto out = Generate::lines(o.out_dir / "traces.jsonl");
   ASSERT_EQ(out.size(), 2u);
   nanoinfer::model::Qwen2 model(nanoinfer::model::load_qwen2(o.model_dir), 64);
   nanoinfer::runtime::KvCache cache(model.config(), {.capacity = 64});
@@ -90,6 +113,13 @@ void expect_records_equal_decode(const GenerateOptions& o, const DecodeOptions& 
     }
     EXPECT_EQ(logprobs, want.sampled_logprobs);  // FP32 values survive the JSON round trip.
     EXPECT_EQ(doc.root().at("finish_reason").as_string(), finish_reason_name(want.finish_reason));
+    const std::vector<std::vector<std::int32_t>> think_end = {{5}, {8, 6}};  // The fake spec's.
+    const auto pos = nanoinfer::io::think_end_pos(want.output_ids, think_end);
+    if (pos) {
+      EXPECT_EQ(doc.root().at("think_end_pos").as_int64(), *pos);
+    } else {
+      EXPECT_TRUE(doc.root().at("think_end_pos").is_null());
+    }
   }
 }
 
@@ -117,13 +147,13 @@ TEST_F(Generate, TakesTheTokenLimitFromTheRunSpecAndCanStopAfterSomeQueries) {
   o.greedy = false;  // The run spec itself asks for temperature 0.
   o.max_queries = 1;
   generate(o, log_);
-  const auto out = lines(o.out_dir / "outputs.jsonl");
+  const auto out = lines(o.out_dir / "traces.jsonl");
   ASSERT_EQ(out.size(), 1u);
   EXPECT_LE(JsonDocument::parse(out[0]).root().at("output_ids").size(), 3u);
 }
 
-// T3 through the CLI path (issues #11, #12): a static batch writes the bytes that batch 1 writes,
-// logit hashes included, whichever queries share a batch, with or without CUDA graphs.
+// T3 through the CLI path (issues #11, #12, #14): a static batch writes the traces and logit
+// hashes that batch 1 writes, whichever queries share a batch, with or without CUDA graphs.
 TEST_F(Generate, ABatchWritesWhatBatchOneWritesWithOrWithoutCudaGraphs) {
   FakeRunSpec spec;
   spec.query_count = 5;
@@ -145,14 +175,10 @@ TEST_F(Generate, ABatchWritesWhatBatchOneWritesWithOrWithoutCudaGraphs) {
     o.batch = batch;
     o.logit_hashes = true;
     generate(o, log_);
-    std::ifstream in(o.out_dir / "outputs.jsonl");
-    files.push_back(std::string(std::istreambuf_iterator<char>(in), {}));
+    files.push_back(read_all(o.out_dir / "traces.jsonl") +
+                    read_all(o.out_dir / "logit_hashes.jsonl"));
   }
   for (std::size_t i = 1; i < files.size(); ++i) EXPECT_EQ(files[i], files[0]) << i;
-  const auto first = JsonDocument::parse(files[0].substr(0, files[0].find('\n')));
-  const auto& hashes = first.root().at("logit_hashes");
-  ASSERT_EQ(hashes.size(), first.root().at("output_ids").size());
-  EXPECT_EQ(hashes[0].as_string().size(), 16u);  // Hexadecimal, zero-padded.
 }
 
 // Every graph is captured before the first query, so a lack of device memory shows at once.
@@ -201,8 +227,8 @@ TEST_F(Generate, MeasuresEachQueryAtBatchOneAndChangesNoOutputBit) {
   std::ostringstream log;
   generate(o, log);
 
-  const auto outputs = lines(o.out_dir / "outputs.jsonl");
-  EXPECT_EQ(outputs, lines(plain.out_dir / "outputs.jsonl"));
+  const auto outputs = lines(o.out_dir / "traces.jsonl");
+  EXPECT_EQ(outputs, lines(plain.out_dir / "traces.jsonl"));
   const auto records = lines(o.out_dir / "measurements.jsonl");
   ASSERT_EQ(records.size(), 2u);
   EXPECT_FALSE(fs::exists(o.out_dir / "measurements.jsonl.partial"));
@@ -231,6 +257,9 @@ TEST_F(Generate, MeasuresEachQueryAtBatchOneAndChangesNoOutputBit) {
   }
   const std::string text = log.str();
   EXPECT_LT(text.find("idle power"), text.find("[1/2]")) << text;
+  const JsonDocument manifest = JsonDocument::read_file(o.out_dir / "manifest.json");
+  EXPECT_EQ(manifest.root().at("files").at("measurements.jsonl").as_string(),
+            nanoinfer::io::sha256_file_hex(o.out_dir / "measurements.jsonl"));
 }
 
 TEST_F(Generate, RefusesToMeasureABatchOrLogitHashesOrToOverwriteMeasurements) {
@@ -253,15 +282,143 @@ TEST_F(Generate, RefusesToMeasureABatchOrLogitHashesOrToOverwriteMeasurements) {
   o.idle_window = std::chrono::milliseconds(50);
   write_file(o.out_dir / "measurements.jsonl", "{}\n");
   EXPECT_NE(error_of(o).find("exists"), std::string::npos) << error_of(o);
-  EXPECT_FALSE(fs::exists(o.out_dir / "outputs.jsonl"));
+  EXPECT_FALSE(fs::exists(o.out_dir / "traces.jsonl"));
 }
 
-TEST_F(Generate, WritesLogitHashesOnlyWhenAsked) {
+// Logit hashes go beside the traces, so that a trace record keeps the fields of docs/SPEC.md §6.3.
+TEST_F(Generate, WritesLogitHashesBesideTheTracesOnlyWhenAsked) {
   GenerateOptions o = options();
   o.max_new_tokens = 3;
   generate(o, log_);
-  EXPECT_FALSE(
-      JsonDocument::parse(lines(o.out_dir / "outputs.jsonl")[0]).root().contains("logit_hashes"));
+  EXPECT_FALSE(fs::exists(o.out_dir / "logit_hashes.jsonl"));
+
+  o = options();
+  o.max_new_tokens = 3;
+  o.logit_hashes = true;
+  generate(o, log_);
+  const auto traces = lines(o.out_dir / "traces.jsonl");
+  const auto hashes = lines(o.out_dir / "logit_hashes.jsonl");
+  ASSERT_EQ(hashes.size(), traces.size());
+  for (std::size_t i = 0; i < traces.size(); ++i) {
+    const JsonDocument t = JsonDocument::parse(traces[i]);
+    const JsonDocument h = JsonDocument::parse(hashes[i]);
+    EXPECT_FALSE(t.root().contains("logit_hashes"));
+    EXPECT_EQ(h.root().at("query_id").as_int64(), t.root().at("query_id").as_int64());
+    ASSERT_EQ(h.root().at("logit_hashes").size(), t.root().at("output_ids").size());
+    EXPECT_EQ(h.root().at("logit_hashes")[0].as_string().size(), 16u);  // Zero-padded hex.
+  }
+  const JsonDocument m = JsonDocument::read_file(o.out_dir / "manifest.json");
+  EXPECT_EQ(m.root().at("files").at("logit_hashes.jsonl").as_string(),
+            nanoinfer::io::sha256_file_hex(o.out_dir / "logit_hashes.jsonl"));
+}
+
+// Issue #14: the manifest says how the traces were made and pins the run spec (docs/SPEC.md §6.1).
+TEST_F(Generate, WritesAManifestThatPinsTheModelTheRunSpecAndTheEngine) {
+  GenerateOptions o = options();
+  o.greedy = false;
+  o.seed = 3;
+  o.max_new_tokens = 5;
+  generate(o, log_);
+  EXPECT_FALSE(fs::exists(o.out_dir / "manifest.json.partial"));
+  const JsonDocument doc = JsonDocument::read_file(o.out_dir / "manifest.json");
+  const auto& m = doc.root();
+  EXPECT_EQ(m.at("schema_version").as_int64(), 1);
+  EXPECT_EQ(m.at("kind").as_string(), "traces");
+  EXPECT_EQ(m.at("nanoinfer_commit").as_string(), nanoinfer::nanoinfer_commit());
+  EXPECT_EQ(m.at("model_id").as_string(), "test/tiny");
+  EXPECT_EQ(m.at("model_revision").as_string(), "abc123");
+  EXPECT_EQ(m.at("precision").as_string(), "bf16");
+  EXPECT_EQ(m.at("lm_head_dtype").as_string(), "bf16");
+  EXPECT_EQ(m.at("checkpoint_sha256").at("model.safetensors").as_string(),
+            nanoinfer::io::sha256_file_hex(o.model_dir / "model.safetensors"));
+  EXPECT_EQ(m.at("benchmark").as_string(), "bench");
+  EXPECT_EQ(m.at("split").as_string(), "test");
+  ASSERT_EQ(m.at("seeds").size(), 1u);
+  EXPECT_EQ(m.at("seeds")[0].as_uint64(), 3u);
+  EXPECT_EQ(m.at("sampling").at("temperature").as_double(), 0.6);
+  EXPECT_EQ(m.at("sampling").at("top_k").as_int64(), 20);
+  EXPECT_EQ(m.at("sampling").at("max_new_tokens").as_int64(), 5);
+  EXPECT_EQ(m.at("device").at("name").as_string(), nanoinfer::query_device(0).name);
+  EXPECT_EQ(m.at("device").at("sm_count").as_int64(), nanoinfer::query_device(0).sm_count);
+  EXPECT_EQ(m.at("device").at("cuda").as_string(), "12.9");
+  EXPECT_FALSE(m.at("device").at("driver").as_string().empty());
+  ASSERT_EQ(m.at("inputs").size(), 1u);
+  EXPECT_EQ(m.at("inputs")[0].at("kind").as_string(), "runspec");
+  EXPECT_EQ(m.at("inputs")[0].at("manifest_sha256").as_string(),
+            nanoinfer::io::sha256_file_hex(o.spec_dir / "manifest.json"));
+  EXPECT_EQ(m.at("files").at("traces.jsonl").as_string(),
+            nanoinfer::io::sha256_file_hex(o.out_dir / "traces.jsonl"));
+  EXPECT_FALSE(m.at("files").contains("logit_hashes.jsonl"));
+
+  // Greedy decoding records what it used: temperature 0, and no top-p or top-k.
+  GenerateOptions g = options();
+  g.max_new_tokens = 5;
+  generate(g, log_);
+  const JsonDocument greedy = JsonDocument::read_file(g.out_dir / "manifest.json");
+  EXPECT_TRUE(greedy.root().at("seeds")[0].is_null());
+  EXPECT_EQ(greedy.root().at("sampling").at("temperature").as_double(), 0.0);
+  EXPECT_EQ(greedy.root().at("sampling").at("top_p").as_double(), 1.0);
+  EXPECT_EQ(greedy.root().at("sampling").at("top_k").as_int64(), 0);
+}
+
+// Issue #14: an interrupted run, resumed, writes the bytes an uninterrupted run writes, at any
+// batch size.
+TEST_F(Generate, ResumesAnInterruptedRunWithoutChangingItsTraces) {
+  FakeRunSpec spec;
+  spec.query_count = 3;
+  spec.queries =
+      "{\"query_id\": 0, \"source_id\": \"a\", \"prompt_ids\": [1, 2, 3], \"meta\": {}}\n"
+      "{\"query_id\": 4, \"source_id\": \"b\", \"prompt_ids\": [99], \"meta\": {}}\n"
+      "{\"query_id\": 5, \"source_id\": \"c\", \"prompt_ids\": [42, 43], \"meta\": {}}\n";
+  GenerateOptions whole = options(spec);
+  whole.greedy = false;
+  whole.seed = 11;
+  whole.max_new_tokens = 12;
+  whole.logit_hashes = true;
+  generate(whole, log_);
+
+  // Interrupted after its first query: a run of one query, with its files put back as partial.
+  GenerateOptions o = whole;
+  o.out_dir = fresh_dir("gen_resumed") / "run";
+  o.max_queries = 1;
+  generate(o, log_);
+  interrupt(o.out_dir, {"traces.jsonl", "logit_hashes.jsonl"});
+  std::ofstream(o.out_dir / "traces.jsonl.partial", std::ios::app) << R"({"query_id":4,"se)";
+
+  o.max_queries = std::nullopt;
+  o.batch = 2;  // Changes no bit, so a run may resume at another batch size.
+  std::ostringstream log;
+  generate(o, log);
+  EXPECT_NE(log.str().find("resuming after 1 of 3 queries"), std::string::npos) << log.str();
+  EXPECT_EQ(log.str().find("[1/3]"), std::string::npos) << log.str();  // Not run again.
+  for (const char* name : {"traces.jsonl", "logit_hashes.jsonl"}) {
+    EXPECT_EQ(read_all(o.out_dir / name), read_all(whole.out_dir / name)) << name;
+  }
+  EXPECT_FALSE(fs::exists(o.out_dir / "manifest.json.partial"));
+}
+
+TEST_F(Generate, RefusesToResumeARunWithOtherSettings) {
+  GenerateOptions o = options();
+  o.max_new_tokens = 4;
+  o.max_queries = 1;
+  generate(o, log_);
+  interrupt(o.out_dir, {"traces.jsonl"});
+  o.max_queries = std::nullopt;
+  o.max_new_tokens = 5;
+  EXPECT_NE(error_of(o).find("another sampling"), std::string::npos) << error_of(o);
+  o.max_new_tokens = 4;
+  o.logit_hashes = true;
+  EXPECT_NE(error_of(o).find("another files"), std::string::npos) << error_of(o);
+  o.logit_hashes = false;
+  generate(o, log_);  // With its own settings, it finishes.
+  EXPECT_EQ(lines(o.out_dir / "traces.jsonl").size(), 2u);
+}
+
+TEST_F(Generate, RefusesAPrecisionItCannotRunYet) {
+  GenerateOptions o = options();
+  o.precision = "w4-awq";
+  EXPECT_NE(error_of(o).find("w4-awq"), std::string::npos) << error_of(o);
+  EXPECT_FALSE(fs::exists(o.out_dir));
 }
 
 TEST_F(Generate, RefusesABatchSizeOutsideOneToSixteen) {
@@ -290,10 +447,10 @@ TEST_F(Generate, RefusesToOverwriteOutputs) {
 TEST_F(Generate, AnInterruptedRunDoesNotBlockTheNext) {
   GenerateOptions o = options();
   o.max_new_tokens = 2;
-  write_file(o.out_dir / "outputs.jsonl.partial", "left over from an interrupted run\n");
+  write_file(o.out_dir / "traces.jsonl.partial", "left over from an interrupted run\n");
   generate(o, log_);
-  EXPECT_EQ(lines(o.out_dir / "outputs.jsonl").size(), 2u);
-  EXPECT_FALSE(fs::exists(o.out_dir / "outputs.jsonl.partial"));
+  EXPECT_EQ(lines(o.out_dir / "traces.jsonl").size(), 2u);
+  EXPECT_FALSE(fs::exists(o.out_dir / "traces.jsonl.partial"));
 }
 
 // Uploading real weights takes seconds, so an output directory it cannot write must fail first.
@@ -337,7 +494,7 @@ TEST_F(Generate, RefusesAModelThatIsNotTheRunSpecs) {
   fs::copy(o.model_dir, other, fs::copy_options::recursive);
   o.model_dir = other;
   EXPECT_NE(error_of(o).find("abc123"), std::string::npos) << error_of(o);
-  EXPECT_FALSE(fs::exists(o.out_dir / "outputs.jsonl"));
+  EXPECT_FALSE(fs::exists(o.out_dir / "traces.jsonl"));
 }
 
 }  // namespace

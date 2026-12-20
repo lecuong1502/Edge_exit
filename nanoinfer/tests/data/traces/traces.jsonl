@@ -1,0 +1,2 @@
+{"query_id":0,"seed":7,"output_ids":[11,5,12,7],"sampled_logprobs":[-0.25,-1.5,-0.125,-3.0],"finish_reason":"eos","think_end_pos":1}
+{"query_id":4,"seed":7,"output_ids":[13,14],"sampled_logprobs":[-0.5,-2.0],"finish_reason":"max_tokens","think_end_pos":null}

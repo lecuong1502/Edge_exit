@@ -34,8 +34,13 @@ struct Query {
 struct RunSpec {
   std::string model_id;
   std::string model_revision;
+  std::string benchmark;        // From the manifest, such as "math500".
+  std::string split;            // From the manifest, such as "test".
+  std::string manifest_sha256;  // Of manifest.json: how a trace manifest pins its run spec.
   std::int64_t vocab_size = 0;  // The tokenizer's; a model's embedding table can be larger.
   std::vector<std::int32_t> eos_ids;
+  // Every tokenization of "</think>" (docs/SPEC.md §6.2), each a non-empty ID sequence.
+  std::vector<std::vector<std::int32_t>> think_end_ids;
   Sampling main_sampling;
   std::vector<Query> queries;  // In file order.
 };

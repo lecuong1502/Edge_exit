@@ -1,18 +1,32 @@
 # NanoInfer: the C++/CUDA engine (ADR-0001). sm_89 only (ADR-0003).
 
+# The commit the engine was built from, regenerated at every build (cmake/nanoinfer_commit.cmake).
+set(NANOINFER_COMMIT_SOURCE "${CMAKE_CURRENT_BINARY_DIR}/generated/commit.cpp")
+add_custom_target(nanoinfer_commit_source ALL
+  COMMAND ${CMAKE_COMMAND} -DSOURCE_DIR=${PROJECT_SOURCE_DIR} -DOUT=${NANOINFER_COMMIT_SOURCE}
+          -P ${PROJECT_SOURCE_DIR}/cmake/nanoinfer_commit.cmake
+  BYPRODUCTS ${NANOINFER_COMMIT_SOURCE}
+  COMMENT "Recording the commit the engine is built from")
+
 # nanoinfer_core: the CUDA-free part of the engine (JSON, hashing, safetensors, model config and
-# tensor layout). CI builds and tests it with -DEDGEEXIT_ENABLE_CUDA=OFF.
+# tensor layout, run specs, traces and their manifests). CI builds and tests it with
+# -DEDGEEXIT_ENABLE_CUDA=OFF.
 add_library(nanoinfer_core
+  ${NANOINFER_COMMIT_SOURCE}
   src/io/json.cpp
+  src/io/manifest.cpp
   src/io/mapped_file.cpp
   src/io/run_spec.cpp
   src/io/safetensors.cpp
   src/io/sha256.cpp
+  src/io/trace.cpp
+  src/io/trace_dir.cpp
   src/measure/measurement.cpp
   src/model/config.cpp
   src/model/qwen2_weights.cpp
 )
 target_include_directories(nanoinfer_core PUBLIC include)
+add_dependencies(nanoinfer_core nanoinfer_commit_source)
 target_link_libraries(nanoinfer_core PRIVATE yyjson)
 
 if(BUILD_TESTING)
@@ -26,6 +40,8 @@ if(BUILD_TESTING)
     tests/run_spec_test.cpp
     tests/safetensors_test.cpp
     tests/sha256_test.cpp
+    tests/trace_dir_test.cpp
+    tests/trace_test.cpp
   )
   target_include_directories(nanoinfer_core_tests PRIVATE tests)
   target_link_libraries(nanoinfer_core_tests PRIVATE nanoinfer_core GTest::gtest_main)
@@ -164,6 +180,10 @@ if(BUILD_TESTING)
   add_test(NAME nanoinfer_cli.generate_no_cuda_graphs
     COMMAND nanoinfer_cli generate --no-cuda-graphs --out x --model y)
   set_tests_properties(nanoinfer_cli.generate_no_cuda_graphs PROPERTIES
+    PASS_REGULAR_EXPRESSION "generate needs --spec")
+  add_test(NAME nanoinfer_cli.generate_precision
+    COMMAND nanoinfer_cli generate --precision bf16 --out x --model y)
+  set_tests_properties(nanoinfer_cli.generate_precision PROPERTIES
     PASS_REGULAR_EXPRESSION "generate needs --spec")
   add_test(NAME nanoinfer_cli.generate_measure
     COMMAND nanoinfer_cli generate --measure --idle-seconds 3 --out x --model y)
