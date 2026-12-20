@@ -73,10 +73,16 @@ def recipe(precision: Precision, ignore: Sequence[str]) -> Any:
     groups = {"group_0": QuantizationScheme(targets=["Linear"], weights=weights)}
     if precision.method == "gptq":
         return GPTQModifier(config_groups=groups, ignore=list(ignore))
+    import torch
     from llmcompressor.modifiers.transform.awq import AWQModifier
 
-    # AWQ scales the weights first, with its default settings; then they are rounded.
-    return [AWQModifier(), QuantizationModifier(config_groups=groups, ignore=list(ignore))]
+    # AWQ scales the weights first, with its default settings; then they are rounded. Its
+    # cached activations stay on the CPU: the inputs of one layer's down_proj alone (128 x 2048
+    # tokens x 8960 channels in BF16) would fill a 6 GB GPU.
+    return [
+        AWQModifier(offload_device=torch.device("cpu")),
+        QuantizationModifier(config_groups=groups, ignore=list(ignore)),
+    ]
 
 
 def _versions() -> dict[str, str]:
@@ -117,9 +123,12 @@ def build_quantized_model(
     shutil.rmtree(partial, ignore_errors=True)
 
     from llmcompressor import oneshot
+    from llmcompressor.utils.dev import load_context
 
-    tokenizer = AutoTokenizer.from_pretrained(model_dir)
-    model = AutoModelForCausalLM.from_pretrained(model_dir, dtype=torch.bfloat16)
+    # Loaded without Transformers' hub kernels, which llm-compressor's hooks cannot see through.
+    with load_context():
+        tokenizer = AutoTokenizer.from_pretrained(model_dir)
+        model = AutoModelForCausalLM.from_pretrained(model_dir, dtype=torch.bfloat16)
     kwargs: dict[str, Any] = {}
     if calibration_ids is not None:
         from datasets import Dataset

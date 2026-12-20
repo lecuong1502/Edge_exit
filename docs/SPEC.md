@@ -108,7 +108,7 @@ Shapes above come from the models' `config.json`. The engine reads them from the
 The LM head stays BF16, as the builder's example recipes leave it (below). Its dtype, read from the written weights, is recorded in the manifest, because Part G depends on it (`RESEARCH_PLAN.md` §6.3).
 
 **Quantized models** (#15). `python -m edgeexit.quant build` makes them with llm-compressor (pinned in `uv.lock`, group `quant`) from each main-matrix model's BF16 snapshot. It writes compressed-tensors models to `data/quantized/<model>/<precision>/`, each with the source's tokenizer and a manifest of kind `quantized_model` (§6.1). `configs/quant.yaml` holds the settings:
-- `w4-awq`: AWQ with the tool's default settings, then INT4 weights in groups of 128, asymmetric (a zero point per group).
+- `w4-awq`: AWQ with the tool's default settings, then INT4 weights in groups of 128, asymmetric (a zero point per group). AWQ keeps its cached activations on the CPU, which changes no result: one layer's `down_proj` inputs alone would fill the GPU.
 - `w4-gptq`: GPTQ, INT4, group 128, symmetric.
 - `w3`: GPTQ, INT3, group 128, symmetric: the W3G128 of the quantization literature [3][4].
 - `fp8`: llm-compressor's `FP8_DYNAMIC`. Weights are FP8 E4M3 with a scale per output channel, and each Linear layer's input is quantized to FP8 per token at run time, as compressed-tensors defines it (§6.8). It needs no calibration.

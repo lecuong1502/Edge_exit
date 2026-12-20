@@ -81,6 +81,18 @@ def calibration(cfg: QuantConfig, tokenizer: Any) -> tuple[list[list[int]], dict
     return ids, record
 
 
+def already_built(out: Path, model: ModelConfig, code: str) -> bool:
+    """Whether ``out`` holds a finished build of ``model`` at ``code``; refuses another one."""
+    if not (out / MANIFEST_NAME).exists():
+        return False
+    read_manifest(
+        out,
+        kind="quantized_model",
+        expect={"model_id": model.model_id, "model_revision": model.revision, "precision": code},
+    )
+    return True
+
+
 def build(args: argparse.Namespace, cfg: QuantConfig) -> int:
     from transformers import AutoTokenizer
 
@@ -94,6 +106,9 @@ def build(args: argparse.Namespace, cfg: QuantConfig) -> int:
         for code in codes:
             precision = cfg.precision(code)
             out = args.root / name / code
+            if already_built(out, model, code):  # a rerun after a failure goes on from here
+                print(f"{name}: {code} is built already in {out}", flush=True)
+                continue
             if precision.needs_calibration and cal_ids is None:
                 print(f"{name}: drawing calibration windows", flush=True)
                 cal_ids, cal_record = calibration(cfg, AutoTokenizer.from_pretrained(src))
