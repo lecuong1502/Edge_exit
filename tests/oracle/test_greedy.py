@@ -11,7 +11,7 @@ pytest.importorskip("transformers")
 from test_generate import tiny_model  # noqa: E402
 
 from edgeexit.manifest import new_manifest, write_manifest  # noqa: E402
-from edgeexit.oracle.greedy import check_outputs, check_sequence, main  # noqa: E402
+from edgeexit.oracle.greedy import check_sequence, check_traces, main  # noqa: E402
 
 PROMPT = [1, 5, 9, 3]
 
@@ -102,14 +102,14 @@ def write_spec(directory, prompts, eos_ids=(127,)):
     write_manifest(directory, manifest, files=["queries.jsonl", "runspec.json"])
 
 
-def test_outputs_file_is_matched_to_the_run_spec_by_query_id(models, tmp_path):
+def test_traces_file_is_matched_to_the_run_spec_by_query_id(models, tmp_path):
     m32, m16 = models
     prompts = {0: [1, 2], 4: PROMPT}
     write_spec(tmp_path / "spec", prompts)
     good = {"query_id": 4, "output_ids": hf_greedy(m32, PROMPT, 5), "finish_reason": "max_tokens"}
-    outputs = tmp_path / "outputs.jsonl"
+    outputs = tmp_path / "traces.jsonl"
     outputs.write_text(json.dumps(good) + "\n")
-    report = check_outputs(m32, m16, tmp_path / "spec", outputs)
+    report = check_traces(m32, m16, tmp_path / "spec", outputs)
     assert report["model_id"] == "test/tiny" and report["model_revision"] == "abc"
     assert [q["query_id"] for q in report["queries"]] == [4]
     summary = report["summary"]
@@ -120,7 +120,7 @@ def test_outputs_file_is_matched_to_the_run_spec_by_query_id(models, tmp_path):
 
     outputs.write_text(json.dumps({**good, "query_id": 3}) + "\n")
     with pytest.raises(ValueError, match="query_id 3"):
-        check_outputs(m32, m16, tmp_path / "spec", outputs)
+        check_traces(m32, m16, tmp_path / "spec", outputs)
 
 
 @pytest.mark.parametrize(
@@ -139,18 +139,18 @@ def test_outputs_file_is_matched_to_the_run_spec_by_query_id(models, tmp_path):
 )
 def test_output_that_stops_in_the_wrong_place_is_refused(models, tmp_path, records, message):
     write_spec(tmp_path / "spec", {0: [1, 2], 1: PROMPT}, eos_ids=[7])
-    outputs = tmp_path / "outputs.jsonl"
+    outputs = tmp_path / "traces.jsonl"
     lines = [
         json.dumps({"query_id": i, "output_ids": ids, "finish_reason": reason})
         for i, (ids, reason) in enumerate(records)
     ]
     outputs.write_text("".join(line + "\n" for line in lines))
     with pytest.raises(ValueError, match=message):
-        check_outputs(*models, tmp_path / "spec", outputs)
+        check_traces(*models, tmp_path / "spec", outputs)
 
 
 def test_cli_refuses_to_overwrite_a_report(tmp_path):
     out = tmp_path / "report.json"
     out.write_text("{}")
     with pytest.raises(SystemExit):
-        main(["--spec", str(tmp_path), "--outputs", str(tmp_path / "o"), "--out", str(out)])
+        main(["--spec", str(tmp_path), "--traces", str(tmp_path / "o"), "--out", str(out)])

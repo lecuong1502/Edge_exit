@@ -6,15 +6,21 @@
 #include <fstream>
 #include <iomanip>
 #include <limits>
+#include <map>
 #include <optional>
 #include <sstream>
 #include <stdexcept>
 #include <string>
 
+#include "nanoinfer/commit.h"
 #include "nanoinfer/device.h"
 #include "nanoinfer/device_array.h"
 #include "nanoinfer/io/json.h"
+#include "nanoinfer/io/manifest.h"
 #include "nanoinfer/io/run_spec.h"
+#include "nanoinfer/io/sha256.h"
+#include "nanoinfer/io/trace.h"
+#include "nanoinfer/io/trace_dir.h"
 #include "nanoinfer/measure/meter.h"
 #include "nanoinfer/model/config.h"
 #include "nanoinfer/model/device_weights.h"
@@ -49,50 +55,27 @@ void check_model(const io::RunSpec& spec, const fs::path& model_dir, std::ostrea
   }
 }
 
-// A file written as <path>.partial until commit() renames it to <path>, so that an interrupted
-// run never looks complete. A run that starts again overwrites what it left.
-class PartialFile {
- public:
-  explicit PartialFile(fs::path path)
-      : path_(std::move(path)), partial_(fs::path(path_) += ".partial"), out_(partial_) {
-    if (!out_) throw std::runtime_error("cannot write " + partial_.string());
+// The SHA-256 of each weight file of the model, which the manifest records (docs/SPEC.md §6.1).
+std::map<std::string, std::string> checkpoint_sha256(const fs::path& model_dir, std::ostream& log) {
+  std::map<std::string, std::string> digests;
+  for (const fs::directory_entry& e : fs::directory_iterator(model_dir)) {
+    if (e.path().extension() != ".safetensors") continue;
+    log << "hashing " << e.path().filename().string() << std::endl;
+    digests[e.path().filename().string()] = io::sha256_file_hex(e.path());
   }
-  void write_line(const std::string& line) {
-    out_ << line << "\n" << std::flush;
-    if (!out_) throw std::runtime_error("cannot write " + partial_.string());
-  }
-  void commit() {
-    out_.close();
-    fs::rename(partial_, path_);
-  }
+  if (digests.empty()) throw std::runtime_error(model_dir.string() + " holds no .safetensors file");
+  return digests;
+}
 
- private:
-  fs::path path_, partial_;
-  std::ofstream out_;
-};
-
-// One line of outputs.jsonl.
-std::string output_record(std::uint32_t query_id, const GenerateOptions& options,
-                          const Generation& g) {
-  io::JsonWriter w;
-  w.begin_object().key("query_id").value(query_id).key("seed");
-  if (options.seed) {
-    w.value(*options.seed);
-  } else {
-    w.null();
-  }
-  w.key("output_ids").array(g.output_ids).key("sampled_logprobs").array(g.sampled_logprobs);
-  if (options.logit_hashes) {
-    w.key("logit_hashes").begin_array();
-    for (const std::uint64_t h : g.logit_hashes) {
-      char hex[17];
-      std::snprintf(hex, sizeof hex, "%016llx", static_cast<unsigned long long>(h));
-      w.value(std::string_view(hex, 16));
-    }
-    w.end_array();
-  }
-  w.key("finish_reason").value(finish_reason_name(g.finish_reason)).end_object();
-  return w.finish();
+// The device the traces are made on (docs/SPEC.md §6.1): CUDA device 0, the one the engine uses.
+io::DeviceRecord device_record() {
+  const DeviceInfo info = query_device(0);
+  int runtime = 0;
+  check_cuda(cudaRuntimeGetVersion(&runtime), "cudaRuntimeGetVersion");
+  return {.name = info.name,
+          .driver = measure::Nvml().driver_version(),
+          .cuda = std::to_string(runtime / 1000) + "." + std::to_string(runtime % 1000 / 10),
+          .sm_count = info.sm_count};
 }
 
 // One line of measurements.jsonl (docs/SPEC.md §6.7).
@@ -149,15 +132,25 @@ void generate(const GenerateOptions& options, std::ostream& log) {
     throw std::runtime_error(
         "--measure cannot take --logit-hashes: logit hashes never run on a measured path");
   }
+  if (options.precision != "bf16") {
+    throw std::runtime_error("precision '" + options.precision +
+                             "' is not supported yet: only bf16 (W4, W3, and FP8 come with "
+                             "#16, #17, and #18)");
+  }
   if (options.measure && options.idle_window.count() <= 0) {
     throw std::runtime_error("the idle window of --measure must be positive");
   }
   const int batch = static_cast<int>(
       std::min<std::size_t>(static_cast<std::size_t>(options.batch), spec.queries.size()));
-  const fs::path out_path = options.out_dir / "outputs.jsonl";
-  const fs::path measurements_path = options.out_dir / "measurements.jsonl";
-  for (const fs::path& p : {out_path, measurements_path}) {
-    if (fs::exists(p)) throw std::runtime_error(p.string() + " exists already");
+  // traces.jsonl first: what each query writes, one line per file, in this order.
+  std::vector<std::string> files = {"traces.jsonl"};
+  if (options.logit_hashes) files.push_back("logit_hashes.jsonl");
+  if (options.measure) files.push_back("measurements.jsonl");
+  for (const char* name :
+       {"traces.jsonl", "logit_hashes.jsonl", "measurements.jsonl", "manifest.json"}) {
+    if (fs::exists(options.out_dir / name)) {
+      throw std::runtime_error((options.out_dir / name).string() + " exists already");
+    }
   }
   if (const auto reason = unsupported_reason(query_device(0))) throw std::runtime_error(*reason);
   check_model(spec, options.model_dir, log);
@@ -188,12 +181,37 @@ void generate(const GenerateOptions& options, std::ostream& log) {
   require_free_memory(weights + kv + buffers, "this run (" + memory + ")");
   log << "device memory: " << memory << "\n";
 
-  // Every check has passed. Open the output before the slow weight upload, so a directory that
-  // cannot be written fails in milliseconds rather than after it.
-  fs::create_directories(options.out_dir);
-  PartialFile out(out_path);
-  std::optional<PartialFile> measurements;
-  if (options.measure) measurements.emplace(measurements_path);
+  // Every cheap check has passed. Describe the traces, then open the output (or find the run it
+  // resumes) before the slow weight upload, so that a directory that cannot be written, or an
+  // interrupted run with other settings, fails before it.
+  const io::TracesManifest manifest{
+      .nanoinfer_commit = std::string(nanoinfer_commit()),
+      .model_id = spec.model_id,
+      .model_revision = spec.model_revision,
+      .precision = options.precision,
+      .lm_head_dtype = "bf16",  // A BF16 checkpoint's LM head, or its tied embeddings.
+      .checkpoint_sha256 = checkpoint_sha256(options.model_dir, log),
+      .benchmark = spec.benchmark,
+      .split = spec.split,
+      .seed = options.seed,
+      // What decoding used, as the run spec writes it: greedy has no temperature, top-p, or top-k.
+      .sampling = sampled ? io::Sampling{.temperature = spec.main_sampling.temperature,
+                                         .top_p = spec.main_sampling.top_p,
+                                         .top_k = spec.main_sampling.top_k,
+                                         .max_new_tokens = max_new}
+                          : io::Sampling{.max_new_tokens = max_new},
+      .device = device_record(),
+      .inputs = {{.kind = "runspec",
+                  .path = options.spec_dir.string(),
+                  .manifest_sha256 = spec.manifest_sha256}}};
+  std::vector<std::uint32_t> query_ids;
+  for (const io::Query& q : spec.queries) query_ids.push_back(q.query_id);
+  // A measured run cannot resume: its two parts would be measured in different conditions.
+  io::TraceDir out(options.out_dir, manifest, files, query_ids, /*may_resume=*/!options.measure);
+  const std::size_t total = spec.queries.size();
+  if (out.resumed() > 0) {
+    log << "resuming after " << out.resumed() << " of " << total << " queries" << std::endl;
+  }
 
   log << "loading weights from " << options.model_dir.string() << std::endl;
   model::Qwen2 model(
@@ -224,8 +242,7 @@ void generate(const GenerateOptions& options, std::ostream& log) {
   // rough speed for the log only; measured runs time with CUDA events (docs/SPEC.md §4.3, §6.7).
   const auto start = std::chrono::steady_clock::now();
   std::int64_t tokens = 0;
-  const std::size_t total = spec.queries.size();
-  for (std::size_t first = 0; first < total; first += batch) {
+  for (std::size_t first = out.resumed(); first < total; first += batch) {
     const std::size_t count = std::min<std::size_t>(batch, total - first);
     std::vector<Slot> slots;
     for (std::size_t k = 0; k < count; ++k) {
@@ -238,13 +255,28 @@ void generate(const GenerateOptions& options, std::ostream& log) {
     const std::vector<Generation> results =
         decode_batch(model, cache, slots, spec.eos_ids, max_new, options.logit_hashes,
                      meter ? &meter->timer() : nullptr);
-    if (meter) {  // One query: --measure runs at batch 1.
-      measurements->write_line(measurement_record(spec.queries[first], options, results[0],
-                                                  meter->idle_power_mw(), meter->end(), log));
+    std::string measurement;  // One query: --measure runs at batch 1.
+    if (meter) {
+      measurement = measurement_record(spec.queries[first], options, results[0],
+                                       meter->idle_power_mw(), meter->end(), log);
     }
     for (std::size_t k = 0; k < count; ++k) {
-      tokens += static_cast<std::int64_t>(results[k].output_ids.size());
-      out.write_line(output_record(spec.queries[first + k].query_id, options, results[k]));
+      const io::Query& q = spec.queries[first + k];
+      const Generation& g = results[k];
+      tokens += static_cast<std::int64_t>(g.output_ids.size());
+      std::size_t file = 0;
+      out.write_line(
+          file++,
+          io::trace_json({.query_id = q.query_id,
+                          .seed = options.seed,
+                          .output_ids = g.output_ids,
+                          .sampled_logprobs = g.sampled_logprobs,
+                          .finish_reason = finish_reason_name(g.finish_reason),
+                          .think_end_pos = io::think_end_pos(g.output_ids, spec.think_end_ids)}));
+      if (options.logit_hashes) {
+        out.write_line(file++, io::logit_hashes_json(q.query_id, options.seed, g.logit_hashes));
+      }
+      if (meter) out.write_line(file++, measurement);
       log << "[" << first + k + 1 << "/" << total << "] query " << spec.queries[first + k].query_id
           << ": " << results[k].output_ids.size() << " tokens, "
           << finish_reason_name(results[k].finish_reason) << std::endl;
@@ -256,7 +288,6 @@ void generate(const GenerateOptions& options, std::ostream& log) {
   speed << std::fixed << std::setprecision(1) << seconds << " s, " << tokens / seconds;
   log << "generated " << tokens << " tokens in " << speed.str() << " tokens/s" << std::endl;
   out.commit();
-  if (measurements) measurements->commit();
 }
 
 }  // namespace nanoinfer::runtime

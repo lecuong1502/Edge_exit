@@ -22,19 +22,22 @@ constexpr std::string_view kUsage =
     "\n"
     "commands:\n"
     "  device      print CUDA device 0 and check that it is supported (sm_89)\n"
-    "  generate    run the queries of a run spec and write the output token IDs\n"
+    "  generate    run the queries of a run spec and write their traces\n"
     "  --version   print the version\n"
     "\n"
     "generate --spec <dir> --model <dir> --out <dir> [options]\n"
     "  --spec <dir>            run spec directory, from `python -m edgeexit.runspec build`\n"
     "  --model <dir>           model directory with config.json and safetensors files (BF16)\n"
-    "  --out <dir>             where to write outputs.jsonl\n"
+    "  --out <dir>             where to write traces.jsonl and manifest.json; a run that was\n"
+    "                          interrupted there resumes, if its settings are the same\n"
+    "  --precision <code>      weight precision (default bf16, the only one supported yet)\n"
     "  --seed <n>              sampler seed (an unsigned 64-bit integer); needed to sample\n"
     "  --greedy                decode greedily, whatever sampling the run spec sets\n"
     "  --max-new-tokens <n>    token limit per query (default: the run spec's)\n"
     "  --max-queries <n>       run only the first n queries\n"
     "  --batch <n>             queries per static batch, 1 to 16 (default 1); changes no output\n"
-    "  --logit-hashes          also write a hash of the logits behind each output token\n"
+    "  --logit-hashes          also write logit_hashes.jsonl: a hash of the logits behind each\n"
+    "                          output token\n"
     "  --no-cuda-graphs        launch each kernel instead of captured CUDA graphs; changes no\n"
     "                          output, only the speed\n"
     "  --measure               also write measurements.jsonl: GPU time per phase, energy, and\n"
@@ -78,6 +81,8 @@ int cmd_generate(std::span<char*> args) {
       o.model_dir = value();
     } else if (option == "--out") {
       o.out_dir = value();
+    } else if (option == "--precision") {
+      o.precision = value();
     } else if (option == "--seed") {
       o.seed = parse_seed(value());
     } else if (option == "--greedy") {

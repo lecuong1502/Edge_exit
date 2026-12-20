@@ -1,0 +1,163 @@
+// The output directory of `nanoinfer generate`: partial files, resuming, and the manifest written
+// last (docs/SPEC.md §5, §6.3). CUDA-free, built and tested by CI.
+#include "nanoinfer/io/trace_dir.h"
+
+#include <gtest/gtest.h>
+
+#include <filesystem>
+#include <fstream>
+#include <iterator>
+#include <stdexcept>
+#include <string>
+#include <vector>
+
+#include "nanoinfer/io/json.h"
+#include "nanoinfer/io/sha256.h"
+
+namespace {
+
+namespace fs = std::filesystem;
+using nanoinfer::io::JsonDocument;
+using nanoinfer::io::TraceDir;
+using nanoinfer::io::TracesManifest;
+
+const std::vector<std::uint32_t> kQueries = {0, 4, 9};
+const std::vector<std::string> kFiles = {"traces.jsonl", "logit_hashes.jsonl"};
+
+TracesManifest manifest() {
+  return {.nanoinfer_commit = "c0ffee",
+          .model_id = "test/tiny",
+          .model_revision = "abc123",
+          .precision = "bf16",
+          .lm_head_dtype = "bf16",
+          .checkpoint_sha256 = {{"model.safetensors", "d"}},
+          .benchmark = "bench",
+          .split = "test",
+          .seed = 7,
+          .sampling = {.temperature = 0.6, .top_p = 0.95, .top_k = 20, .max_new_tokens = 64},
+          .device = {.name = "gpu", .driver = "1", .cuda = "12.9", .sm_count = 20},
+          .inputs = {}};
+}
+
+std::string record(std::uint32_t query_id, const std::string& what) {
+  return R"({"query_id":)" + std::to_string(query_id) + R"(,"what":")" + what + "\"}";
+}
+
+std::string read(const fs::path& path) {
+  std::ifstream in(path, std::ios::binary);
+  return std::string(std::istreambuf_iterator<char>(in), {});
+}
+
+class TraceDirTest : public ::testing::Test {
+ protected:
+  void SetUp() override {
+    dir_ = fs::temp_directory_path() / "nanoinfer_trace_dir" /
+           ::testing::UnitTest::GetInstance()->current_test_info()->name();
+    fs::remove_all(dir_);
+  }
+  // A run that writes the records of `queries` and stops without committing, as if interrupted.
+  void interrupted(std::size_t queries, const TracesManifest& m = manifest()) {
+    TraceDir run(dir_, m, kFiles, kQueries, true);
+    for (std::size_t q = 0; q < queries; ++q) {
+      run.write_line(0, record(kQueries[q], "trace"));
+      run.write_line(1, record(kQueries[q], "hashes"));
+    }
+  }
+  std::string error_of(const TracesManifest& m, std::vector<std::string> files = kFiles,
+                       bool may_resume = true) {
+    try {
+      TraceDir(dir_, m, std::move(files), kQueries, may_resume);
+    } catch (const std::runtime_error& e) {
+      return e.what();
+    }
+    return "";
+  }
+  fs::path dir_;
+};
+
+TEST_F(TraceDirTest, WritesPartialFilesThenTheDataAndManifestOnCommit) {
+  TraceDir run(dir_, manifest(), kFiles, kQueries, true);
+  EXPECT_EQ(run.resumed(), 0u);
+  run.write_line(0, record(0, "trace"));
+  run.write_line(1, record(0, "hashes"));
+  EXPECT_TRUE(fs::exists(dir_ / "traces.jsonl.partial"));
+  EXPECT_TRUE(fs::exists(dir_ / "manifest.json.partial"));
+  EXPECT_FALSE(fs::exists(dir_ / "manifest.json"));
+  run.commit();
+  EXPECT_EQ(read(dir_ / "traces.jsonl"), record(0, "trace") + "\n");
+  EXPECT_FALSE(fs::exists(dir_ / "traces.jsonl.partial"));
+  EXPECT_FALSE(fs::exists(dir_ / "manifest.json.partial"));
+  const JsonDocument doc = JsonDocument::read_file(dir_ / "manifest.json");
+  EXPECT_EQ(doc.root().at("kind").as_string(), "traces");
+  EXPECT_EQ(doc.root().at("files").at("traces.jsonl").as_string(),
+            nanoinfer::io::sha256_file_hex(dir_ / "traces.jsonl"));
+  EXPECT_EQ(doc.root().at("files").at("logit_hashes.jsonl").as_string(),
+            nanoinfer::io::sha256_file_hex(dir_ / "logit_hashes.jsonl"));
+}
+
+TEST_F(TraceDirTest, ResumesAfterTheRecordsEveryFileFinished) {
+  interrupted(2);
+  // The second hash record was cut off as it was written; the trace of query 4 is kept no more.
+  std::string hashes = read(dir_ / "logit_hashes.jsonl.partial");
+  hashes.resize(hashes.size() - 5);
+  std::ofstream(dir_ / "logit_hashes.jsonl.partial", std::ios::binary) << hashes;
+
+  TraceDir run(dir_, manifest(), kFiles, kQueries, true);
+  EXPECT_EQ(run.resumed(), 1u);
+  EXPECT_EQ(read(dir_ / "traces.jsonl.partial"), record(0, "trace") + "\n");
+  for (std::size_t q = run.resumed(); q < kQueries.size(); ++q) {
+    run.write_line(0, record(kQueries[q], "trace"));
+    run.write_line(1, record(kQueries[q], "hashes"));
+  }
+  run.commit();
+  EXPECT_EQ(read(dir_ / "traces.jsonl"),
+            record(0, "trace") + "\n" + record(4, "trace") + "\n" + record(9, "trace") + "\n");
+}
+
+TEST_F(TraceDirTest, KeepsOnlyRecordsOfTheQueriesInTheirOrder) {
+  interrupted(0);
+  std::ofstream(dir_ / "traces.jsonl.partial") << record(0, "t") << "\n" << record(9, "t") << "\n";
+  std::ofstream(dir_ / "logit_hashes.jsonl.partial") << record(0, "h") << "\n"
+                                                     << record(4, "h") << "\n";
+  EXPECT_EQ(TraceDir(dir_, manifest(), kFiles, kQueries, true).resumed(), 1u);
+}
+
+TEST_F(TraceDirTest, RefusesToResumeARunWithOtherSettingsAndNamesTheField) {
+  interrupted(1);
+  TracesManifest other = manifest();
+  other.seed = 8;
+  EXPECT_NE(error_of(other).find("another seeds"), std::string::npos) << error_of(other);
+  other = manifest();
+  other.sampling.max_new_tokens = 32;
+  EXPECT_NE(error_of(other).find("another sampling"), std::string::npos) << error_of(other);
+  EXPECT_NE(error_of(manifest(), {"traces.jsonl"}).find("another files"), std::string::npos);
+  EXPECT_NE(error_of(manifest(), kFiles, false).find("cannot resume"), std::string::npos);
+  EXPECT_EQ(read(dir_ / "traces.jsonl.partial"), record(0, "trace") + "\n");  // Unchanged.
+}
+
+TEST_F(TraceDirTest, ResumingDoesNotChangeTheManifestsCreationTime) {
+  interrupted(1);
+  const std::string before = read(dir_ / "manifest.json.partial");
+  TraceDir run(dir_, manifest(), kFiles, kQueries, true);
+  EXPECT_EQ(read(dir_ / "manifest.json.partial"), before);
+}
+
+TEST_F(TraceDirTest, OverwritesDataFilesLeftWithoutAPartialManifest) {
+  fs::create_directories(dir_);
+  std::ofstream(dir_ / "traces.jsonl.partial") << record(0, "old") << "\n";
+  TraceDir run(dir_, manifest(), kFiles, kQueries, true);
+  EXPECT_EQ(run.resumed(), 0u);
+  EXPECT_EQ(read(dir_ / "traces.jsonl.partial"), "");
+}
+
+TEST_F(TraceDirTest, RefusesAFinishedRun) {
+  for (const char* name : {"manifest.json", "logit_hashes.jsonl"}) {
+    fs::remove_all(dir_);
+    fs::create_directories(dir_);
+    std::ofstream(dir_ / name) << "{}\n";
+    EXPECT_NE(error_of(manifest()).find("exists already"), std::string::npos) << name;
+    EXPECT_FALSE(fs::exists(dir_ / "manifest.json.partial")) << name;
+  }
+}
+
+}  // namespace

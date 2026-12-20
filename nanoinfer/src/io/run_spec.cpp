@@ -108,11 +108,14 @@ RunSpec read_run_spec(const fs::path& dir) {
     const JsonDocument manifest_doc = JsonDocument::read_file(reading);
     const JsonValue manifest = manifest_doc.root();
     check_manifest(manifest, dir);
+    RunSpec out;
+    out.benchmark = manifest.at("benchmark").as_string();
+    out.split = manifest.at("split").as_string();
+    out.manifest_sha256 = sha256_file_hex(dir / "manifest.json");
 
     reading = dir / "runspec.json";
     const JsonDocument spec_doc = JsonDocument::read_file(reading);
     const JsonValue spec = spec_doc.root();
-    RunSpec out;
     out.model_id = spec.at("model").at("model_id").as_string();
     out.model_revision = spec.at("model").at("revision").as_string();
     if (out.model_id != manifest.at("model_id").as_string() ||
@@ -121,6 +124,9 @@ RunSpec read_run_spec(const fs::path& dir) {
     }
     out.vocab_size = spec.at("vocab_size").as_int64();
     out.eos_ids = token_ids(spec.at("eos_ids"), out.vocab_size);
+    for (const JsonValue& spelling : spec.at("think_end_ids").elements()) {
+      out.think_end_ids.push_back(token_ids(spelling, out.vocab_size));
+    }
     out.main_sampling = sampling(spec.at("sampling").at("main"));
     out.queries = read_queries(dir / "queries.jsonl", out.vocab_size);
     if (const auto n = spec.at("query_count").as_uint64(); n != out.queries.size()) {

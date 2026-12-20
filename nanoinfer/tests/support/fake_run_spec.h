@@ -23,7 +23,8 @@ struct FakeRunSpec {
   int top_k = 20;
   int max_new_tokens = 64;
   int query_count = 2;
-  bool list_queries = true;  // In the manifest's "files".
+  std::string think_end_ids = "[[5], [8, 6]]";  // Two spellings, as for a plain-text </think>.
+  bool list_queries = true;                     // In the manifest's "files".
   std::string queries =
       "{\"query_id\": 0, \"source_id\": \"a\", \"prompt_ids\": [1, 2, 3], \"meta\": {}}\n"
       "{\"query_id\": 4, \"source_id\": \"b\", \"prompt_ids\": [99], \"meta\": {}}\n";
@@ -35,19 +36,21 @@ inline std::filesystem::path write_run_spec(const std::string& name, const FakeR
       R"({"query_count": )" + std::to_string(f.query_count) +
       R"(, "model": {"model_id": "test/tiny", "revision": ")" + f.model_revision +
       R"("}, "benchmark": {"name": "bench"}, "vocab_size": )" + std::to_string(f.vocab_size) +
-      R"(, "eos_ids": [7, )" + std::to_string(f.eos_id) +
-      R"(], "sampling": {"main": {"temperature": )" + std::to_string(f.temperature) +
-      R"(, "top_p": )" + std::to_string(f.top_p) + R"(, "top_k": )" + std::to_string(f.top_k) +
-      R"(, "max_new_tokens": )" + std::to_string(f.max_new_tokens) + "}}}\n";
+      R"(, "eos_ids": [7, )" + std::to_string(f.eos_id) + R"(], "think_end_ids": )" +
+      f.think_end_ids + R"(, "sampling": {"main": {"temperature": )" +
+      std::to_string(f.temperature) + R"(, "top_p": )" + std::to_string(f.top_p) +
+      R"(, "top_k": )" + std::to_string(f.top_k) + R"(, "max_new_tokens": )" +
+      std::to_string(f.max_new_tokens) + "}}}\n";
   auto hash = [](const std::string& s) { return io::sha256_hex(std::as_bytes(std::span(s))); };
   std::string files = R"("runspec.json": ")" + hash(spec) + "\"";
   if (f.list_queries) files += R"(, "queries.jsonl": ")" + hash(f.queries) + "\"";
   write_file(dir / "runspec.json", spec);
   write_file(dir / "queries.jsonl", f.queries);
-  write_file(dir / "manifest.json", R"({"schema_version": )" + std::to_string(f.schema_version) +
-                                        R"(, "kind": ")" + f.kind +
-                                        R"(", "model_id": "test/tiny", "model_revision": ")" +
-                                        f.manifest_revision + R"(", "files": {)" + files + "}}\n");
+  write_file(dir / "manifest.json",
+             R"({"schema_version": )" + std::to_string(f.schema_version) + R"(, "kind": ")" +
+                 f.kind + R"(", "model_id": "test/tiny", "model_revision": ")" +
+                 f.manifest_revision + R"(", "benchmark": "bench", "split": "test", "files": {)" +
+                 files + "}}\n");
   return dir;
 }
 
