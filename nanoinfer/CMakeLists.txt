@@ -52,6 +52,7 @@ add_library(nanoinfer
   src/kernels/embedding.cu
   src/kernels/gemv.cu
   src/kernels/kv_store.cu
+  src/kernels/logit_hash.cu
   src/kernels/mlp.cu
   src/kernels/residual_add.cu
   src/kernels/rmsnorm.cu
@@ -106,6 +107,7 @@ if(BUILD_TESTING)
     tests/kernels/embedding_test.cpp
     tests/kernels/gemv_test.cpp
     tests/kernels/kv_store_test.cpp
+    tests/kernels/logit_hash_test.cpp
     tests/kernels/mlp_test.cpp
     tests/kernels/residual_add_test.cpp
     tests/kernels/rmsnorm_test.cpp
@@ -144,6 +146,9 @@ if(BUILD_TESTING)
   add_test(NAME nanoinfer_cli.generate_unknown_option COMMAND nanoinfer_cli generate --sped x)
   set_tests_properties(nanoinfer_cli.generate_unknown_option PROPERTIES
     PASS_REGULAR_EXPRESSION "unknown option '--sped'")
+  add_test(NAME nanoinfer_cli.generate_bad_batch COMMAND nanoinfer_cli generate --batch 17)
+  set_tests_properties(nanoinfer_cli.generate_bad_batch PROPERTIES
+    PASS_REGULAR_EXPRESSION "--batch needs 1 to 16, not 17")
   add_test(NAME nanoinfer_cli.generate_bad_seed COMMAND nanoinfer_cli generate --seed -1)
   set_tests_properties(nanoinfer_cli.generate_bad_seed PROPERTIES
     PASS_REGULAR_EXPRESSION "--seed needs an unsigned 64-bit integer, not '-1'")

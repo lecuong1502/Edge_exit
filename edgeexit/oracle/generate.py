@@ -6,7 +6,8 @@ is also computed by the same HF code in BF16; the largest gap between the two pa
 ``TOLERANCE_SAFETY``, becomes the output's ``atol``. That is the error budget of a BF16 kernel
 that is about as accurate as HF's BF16 path. ``softmax_entropy`` is the exception: its reference
 is FP64, and its tolerance comes from two FP32 summation orders. ``sample`` has exact expected
-outputs (sampled tokens), from HF's warpers and ``edgeexit.oracle.sampling``.
+outputs (sampled tokens), from HF's warpers and ``edgeexit.oracle.sampling``, and so does
+``logit_hash``, from ``edgeexit.oracle.logit_hash``.
 
 Op-case inputs are seeded NumPy draws, rounded to BF16, so a kernel sees exactly the values the
 reference saw. Op cases use the layer-0 weights of the real checkpoint.
@@ -32,7 +33,7 @@ import numpy as np
 import torch
 from transformers.models.qwen2.modeling_qwen2 import apply_rotary_pos_emb, eager_attention_forward
 
-from edgeexit.oracle import sampling
+from edgeexit.oracle import logit_hash, sampling
 from edgeexit.oracle.golden import DTYPES, GoldenTensor, Role, write_tensor
 from edgeexit.paths import DATA_DIR
 
@@ -57,6 +58,7 @@ OP_CASES = (
     "lm_head",
     "softmax_entropy",
     "sample",
+    "logit_hash",
 )
 
 _CONFIG_FIELDS = (
@@ -336,7 +338,41 @@ def _op_cases(m16, m32, param_name: Callable[[torch.nn.Parameter], str]) -> list
 
     cases.append(_softmax_entropy_case(m32, hidden, vocab))
     cases.append(_sample_case(m32, hidden, vocab))
+    cases.append(_logit_hash_case(m32, hidden, vocab))
     return cases
+
+
+def _logit_hash_case(m32, hidden: int, vocab: int) -> _Case:
+    """64-bit hashes of FP32 logit rows (``edgeexit.oracle.logit_hash``), exact.
+
+    Rows: LM-head logits, the same with one logit's lowest bit flipped, and a row of special
+    values (+-0, +-inf, NaN, subnormals), each a different hash.
+    """
+    rng = _rng("logit_hash")
+    with torch.no_grad():
+        z = _f32(m32.lm_head(torch.from_numpy(rng.standard_normal((2, hidden), np.float32))))
+    flipped = z[0].copy()
+    flipped.view(np.uint32)[int(rng.integers(vocab))] ^= np.uint32(1)
+    special = rng.standard_normal(vocab).astype(np.float32)
+    special[:6] = [0.0, -0.0, np.inf, -np.inf, np.nan, np.float32(1e-45)]
+    rows = np.stack([z[0], z[1], flipped, special])
+    hashes = [logit_hash.logit_hash(r) for r in rows]
+    if len(set(hashes)) != len(hashes):
+        raise RuntimeError("logit_hash case: two rows share a hash")
+    return _Case(
+        "logit_hash",
+        "logit_hash",
+        "exact",
+        attrs={"reference": "edgeexit.oracle.logit_hash (NumPy uint64)"},
+        tensors={
+            "logits": GoldenTensor(dtype="f32", role=Role.INPUT, data=rows),
+            "hash": GoldenTensor(
+                dtype="i64",
+                role=Role.EXPECTED,
+                data=np.asarray(hashes, np.uint64).view(np.int64),
+            ),
+        },
+    )
 
 
 def _softmax_entropy_case(m32, hidden: int, vocab: int) -> _Case:

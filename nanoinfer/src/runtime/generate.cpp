@@ -1,6 +1,7 @@
 #include "nanoinfer/runtime/generate.h"
 
 #include <algorithm>
+#include <cstdio>
 #include <fstream>
 #include <limits>
 #include <stdexcept>
@@ -43,6 +44,30 @@ void check_model(const io::RunSpec& spec, const fs::path& model_dir, std::ostrea
   }
 }
 
+// One line of outputs.jsonl.
+void write_record(std::ostream& out, std::uint32_t query_id, const GenerateOptions& options,
+                  const Generation& g) {
+  io::JsonWriter w;
+  w.begin_object().key("query_id").value(query_id).key("seed");
+  if (options.seed) {
+    w.value(*options.seed);
+  } else {
+    w.null();
+  }
+  w.key("output_ids").array(g.output_ids).key("sampled_logprobs").array(g.sampled_logprobs);
+  if (options.logit_hashes) {
+    w.key("logit_hashes").begin_array();
+    for (const std::uint64_t h : g.logit_hashes) {
+      char hex[17];
+      std::snprintf(hex, sizeof hex, "%016llx", static_cast<unsigned long long>(h));
+      w.value(std::string_view(hex, 16));
+    }
+    w.end_array();
+  }
+  w.key("finish_reason").value(finish_reason_name(g.finish_reason)).end_object();
+  out << w.finish() << "\n" << std::flush;
+}
+
 }  // namespace
 
 void generate(const GenerateOptions& options, std::ostream& log) {
@@ -66,6 +91,12 @@ void generate(const GenerateOptions& options, std::ostream& log) {
     spec.queries.resize(std::min(spec.queries.size(), std::size_t(*options.max_queries)));
   }
   if (spec.queries.empty()) throw std::runtime_error("the run spec has no queries");
+  if (options.batch < 1 || options.batch > kernels::kMaxRows) {
+    throw std::runtime_error("the batch size must be 1 to " + std::to_string(kernels::kMaxRows) +
+                             ", not " + std::to_string(options.batch));
+  }
+  const int batch = static_cast<int>(
+      std::min<std::size_t>(static_cast<std::size_t>(options.batch), spec.queries.size()));
   const fs::path out_path = options.out_dir / "outputs.jsonl";
   if (fs::exists(out_path)) throw std::runtime_error(out_path.string() + " exists already");
   if (const auto reason = unsupported_reason(query_device(0))) throw std::runtime_error(*reason);
@@ -80,7 +111,7 @@ void generate(const GenerateOptions& options, std::ostream& log) {
   }
   // Fail before the slow weight upload if the whole run cannot fit (docs/SPEC.md §4.5).
   const int capacity = static_cast<int>(prompt + max_new);
-  const KvCacheSize kv_size{.capacity = capacity};
+  const KvCacheSize kv_size{.sequences = batch, .capacity = capacity};
   const model::ModelConfig config = model::load_model_config(options.model_dir);
   if (capacity > config.max_position_embeddings) {
     throw std::runtime_error("a prompt of " + std::to_string(prompt) + " tokens and " +
@@ -91,36 +122,41 @@ void generate(const GenerateOptions& options, std::ostream& log) {
   const std::size_t weights = model::qwen2_weight_bytes(options.model_dir);
   const std::size_t kv = KvCache::bytes(config, kv_size);
   const std::size_t buffers = model::Qwen2::workspace_bytes(config, capacity);
-  const std::string memory = "weights " + mib(weights) + ", KV cache for " +
-                             std::to_string(capacity) + " tokens " + mib(kv) + ", buffers " +
-                             mib(buffers);
+  const std::string memory = "weights " + mib(weights) + ", KV cache for " + std::to_string(batch) +
+                             " x " + std::to_string(capacity) + " tokens " + mib(kv) +
+                             ", buffers " + mib(buffers);
   require_free_memory(weights + kv + buffers, "this run (" + memory + ")");
   log << "device memory: " << memory << "\n";
 
-  model::Qwen2 model(model::load_qwen2(options.model_dir), capacity);
-  KvCache cache(model.config(), kv_size);
-
+  // Every check has passed. Open the output before the slow weight upload, so a directory that
+  // cannot be written fails in milliseconds rather than after it.
   fs::create_directories(options.out_dir);
   const fs::path partial_path = options.out_dir / "outputs.jsonl.partial";
   std::ofstream out(partial_path);
-  for (std::size_t i = 0; i < spec.queries.size(); ++i) {
-    const io::Query& q = spec.queries[i];
-    settings.query_id = q.query_id;
-    const Generation g =
-        decode(model, cache, cache.main(0), q.prompt_ids, spec.eos_ids, max_new, settings);
-    io::JsonWriter w;
-    w.begin_object().key("query_id").value(q.query_id).key("seed");
-    if (options.seed) {
-      w.value(*options.seed);
-    } else {
-      w.null();
+  if (!out) throw std::runtime_error("cannot write " + partial_path.string());
+
+  log << "loading weights from " << options.model_dir.string() << std::endl;
+  model::Qwen2 model(model::load_qwen2(options.model_dir), capacity);
+  KvCache cache(model.config(), kv_size);
+  const std::size_t total = spec.queries.size();
+  for (std::size_t first = 0; first < total; first += batch) {
+    const std::size_t count = std::min<std::size_t>(batch, total - first);
+    std::vector<Slot> slots;
+    for (std::size_t k = 0; k < count; ++k) {
+      const io::Query& q = spec.queries[first + k];
+      DecodeOptions o = settings;
+      o.query_id = q.query_id;
+      slots.push_back({cache.main(static_cast<int>(k)), q.prompt_ids, o});
     }
-    w.key("output_ids").array(g.output_ids).key("sampled_logprobs").array(g.sampled_logprobs);
-    w.key("finish_reason").value(finish_reason_name(g.finish_reason)).end_object();
-    out << w.finish() << "\n" << std::flush;
-    if (!out) throw std::runtime_error("cannot write " + partial_path.string());
-    log << "[" << i + 1 << "/" << spec.queries.size() << "] query " << q.query_id << ": "
-        << g.output_ids.size() << " tokens, " << finish_reason_name(g.finish_reason) << std::endl;
+    const std::vector<Generation> results =
+        decode_batch(model, cache, slots, spec.eos_ids, max_new, options.logit_hashes);
+    for (std::size_t k = 0; k < count; ++k) {
+      write_record(out, spec.queries[first + k].query_id, options, results[k]);
+      if (!out) throw std::runtime_error("cannot write " + partial_path.string());
+      log << "[" << first + k + 1 << "/" << total << "] query " << spec.queries[first + k].query_id
+          << ": " << results[k].output_ids.size() << " tokens, "
+          << finish_reason_name(results[k].finish_reason) << std::endl;
+    }
   }
   out.close();
   fs::rename(partial_path, out_path);

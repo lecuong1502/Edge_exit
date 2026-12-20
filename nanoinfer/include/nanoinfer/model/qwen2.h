@@ -2,9 +2,11 @@
 
 // The Qwen2 graph at BF16: tokens of one sequence in, hidden states and logits out.
 //
-// Keys and values live in a runtime::KvCache, so the same model serves the main sequence and its
+// Keys and values live in a runtime::KvCache, so the same model serves main sequences and their
 // side branches. Prefill and decode are the same call with a different number of tokens, and give
-// the same bits (docs/SPEC.md §4.4). Work runs on the default stream of the current CUDA device.
+// the same bits (docs/SPEC.md §4.4). One call can also take a token of each sequence of a static
+// batch, each at its own position, and a row's results never depend on the other rows. Work runs
+// on the default stream of the current CUDA device.
 
 #include <cstddef>
 #include <cstdint>
@@ -28,11 +30,22 @@ class Qwen2 {
   // maximum positions, and std::runtime_error, naming the sizes, if the device lacks memory.
   Qwen2(Qwen2Weights weights, int max_length);
 
-  // Runs 1 to kMaxRows consecutive tokens of sequence `s`, the first at position
-  // `first_position`, and writes their keys and values into `cache` (KvCache::check_write() states
-  // what it accepts; going back to an earlier position restarts from there). Throws
-  // std::invalid_argument on a token outside the vocabulary, a position at or past max_length, a
-  // cache made for another model, or a write the cache refuses.
+  // One token of one sequence, at its position.
+  struct Token {
+    runtime::KvCache::Sequence sequence;
+    std::int32_t id = 0;
+    int position = 0;
+  };
+
+  // Runs 1 to kMaxRows tokens, row r being tokens[r], and writes their keys and values into
+  // `cache`. The tokens of one sequence must be one run of consecutive positions, in order, and
+  // each run must be a write that KvCache::check_write() accepts (going back to an earlier position
+  // restarts from there). Throws std::invalid_argument, running nothing, on a token outside the
+  // vocabulary, a position at or past max_length, a cache made for another model, a sequence
+  // whose tokens are not one run, or a write the cache refuses.
+  void forward(runtime::KvCache& cache, std::span<const Token> tokens);
+
+  // forward() on consecutive tokens of sequence `s`, the first at position `first_position`.
   void forward(runtime::KvCache& cache, runtime::KvCache::Sequence s,
                std::span<const std::int32_t> ids, int first_position);
 
@@ -55,7 +68,7 @@ class Qwen2 {
 
   DeviceArray<float> inv_freq_;
   DeviceArray<std::int32_t> ids_, positions_;   // [kMaxRows]
-  DeviceArray<kernels::KvSequence> sequences_;  // [kMaxRows]: the same for every row.
+  DeviceArray<kernels::KvSequence> sequences_;  // [kMaxRows]: where each row's sequence is.
 
   // Per row: the hidden state, its normalized copy, queries, keys, values, the attention output,
   // and a sublayer's output.

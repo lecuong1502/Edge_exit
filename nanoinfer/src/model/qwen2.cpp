@@ -1,5 +1,6 @@
 #include "nanoinfer/model/qwen2.h"
 
+#include <algorithm>
 #include <array>
 #include <stdexcept>
 #include <string>
@@ -97,48 +98,89 @@ Qwen2::Qwen2(Qwen2Weights weights, int max_length)
 
 void Qwen2::forward(runtime::KvCache& cache, runtime::KvCache::Sequence s,
                     std::span<const std::int32_t> ids, int first_position) {
+  require(!ids.empty() && ids.size() <= kMaxRows,
+          "forward() takes 1 to " + std::to_string(kMaxRows) + " tokens");
+  std::array<Token, kMaxRows> tokens{};
+  for (std::size_t r = 0; r < ids.size(); ++r) {
+    tokens[r] = {.sequence = s, .id = ids[r], .position = first_position + static_cast<int>(r)};
+  }
+  forward(cache, std::span(tokens).first(ids.size()));
+}
+
+void Qwen2::forward(runtime::KvCache& cache, std::span<const Token> tokens) {
   const ModelConfig& c = weights_.config;
   require(cache.layers() == c.num_layers && cache.width() == c.kv_dim(),
           "the KV cache was made for another model");
-  require(!ids.empty() && ids.size() <= kMaxRows,
+  require(!tokens.empty() && tokens.size() <= kMaxRows,
           "forward() takes 1 to " + std::to_string(kMaxRows) + " tokens");
-  const int rows = static_cast<int>(ids.size());
-  require(first_position >= 0 && first_position <= max_length_ - rows,
-          "positions " + std::to_string(first_position) + " to " +
-              std::to_string(std::int64_t{first_position} + rows - 1) + " do not fit a length of " +
-              std::to_string(max_length_) + " tokens");
-  std::array<std::int32_t, kMaxRows> positions{};
+  const int rows = static_cast<int>(tokens.size());
+
+  // The runs of consecutive positions, one per sequence.
+  struct Run {
+    runtime::KvCache::Sequence s;
+    int first, count;
+  };
+  std::array<Run, kMaxRows> runs{};
+  std::array<int, kMaxRows> run_of_row{};
+  int run_count = 0, max_len = 0;
+  std::array<std::int32_t, kMaxRows> ids{}, positions{};
   for (int r = 0; r < rows; ++r) {
-    require(ids[r] >= 0 && ids[r] < c.vocab_size,
-            "token " + std::to_string(ids[r]) + " is outside the vocabulary");
-    positions[r] = first_position + r;
+    const Token& t = tokens[r];
+    require(t.id >= 0 && t.id < c.vocab_size,
+            "token " + std::to_string(t.id) + " is outside the vocabulary");
+    require(t.position >= 0 && t.position < max_length_,
+            "position " + std::to_string(t.position) + " does not fit a length of " +
+                std::to_string(max_length_) + " tokens");
+    Run* last = run_count > 0 ? &runs[run_count - 1] : nullptr;
+    if (last != nullptr && last->s.index == t.sequence.index &&
+        last->s.generation == t.sequence.generation && t.position == last->first + last->count) {
+      ++last->count;
+    } else {
+      for (int i = 0; i < run_count; ++i) {
+        require(runs[i].s.index != t.sequence.index,
+                "the tokens of sequence " + std::to_string(t.sequence.index) +
+                    " are not one run of consecutive positions");
+      }
+      runs[run_count++] = {t.sequence, t.position, 1};
+    }
+    run_of_row[r] = run_count - 1;
+    ids[r] = t.id;
+    positions[r] = t.position;
+    max_len = std::max(max_len, t.position + 1);
   }
-  std::array<kernels::KvSequence, kMaxRows> sequences{};
+  std::array<kernels::KvSequence, kMaxRows> run_layout{}, sequences{};
   try {
-    sequences.fill(cache.check_write(s, first_position, rows));
+    for (int i = 0; i < run_count; ++i) {
+      run_layout[i] = cache.check_write(runs[i].s, runs[i].first, runs[i].count);
+    }
   } catch (const std::invalid_argument& e) {
     throw std::invalid_argument(std::string("Qwen2: ") + e.what());
   }
-  check_cuda(cudaMemcpy(ids_.get(), ids.data(), ids.size_bytes(), cudaMemcpyHostToDevice),
-             "copying token IDs");
+  for (int r = 0; r < rows; ++r) sequences[r] = run_layout[run_of_row[r]];
+
+  check_cuda(
+      cudaMemcpy(ids_.get(), ids.data(), rows * sizeof(std::int32_t), cudaMemcpyHostToDevice),
+      "copying token IDs");
   check_cuda(cudaMemcpy(positions_.get(), positions.data(), rows * sizeof(std::int32_t),
                         cudaMemcpyHostToDevice),
              "copying positions");
   check_cuda(cudaMemcpy(sequences_.get(), sequences.data(), rows * sizeof(kernels::KvSequence),
                         cudaMemcpyHostToDevice),
-             "copying where the sequence is");
+             "copying where the sequences are");
 
   const int hidden = static_cast<int>(c.hidden_size);
   kernels::embedding(bf16(weights_.embed_tokens), static_cast<int>(c.vocab_size), hidden,
                      ids_.get(), rows, hidden_.get(), kStream);
   for (std::size_t layer = 0; layer < weights_.layers.size(); ++layer) {
-    attention_block(cache, layer, rows, first_position + rows);
+    attention_block(cache, layer, rows, max_len);
     mlp_block(layer, rows);
   }
   kernels::rmsnorm(hidden_.get(), bf16(weights_.final_norm), hidden, rows,
                    static_cast<float>(c.rms_norm_eps), hidden_.get(), kStream);
   rows_ = rows;
-  cache.write(s, first_position, rows);  // Only once every kernel has been launched.
+  for (int i = 0; i < run_count; ++i) {  // Only once every kernel has been launched.
+    cache.write(runs[i].s, runs[i].first, runs[i].count);
+  }
 }
 
 void Qwen2::attention_block(runtime::KvCache& cache, std::size_t layer, int rows, int max_len) {
