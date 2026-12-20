@@ -67,14 +67,6 @@ void write_fields(JsonWriter& w, const TracesManifest& m) {
 
 }  // namespace
 
-std::string provenance_json(const TracesManifest& m) {
-  JsonWriter w;
-  w.begin_object();
-  write_fields(w, m);
-  w.end_object();
-  return w.finish();
-}
-
 std::string manifest_json(const TracesManifest& m, std::string_view created_at,
                           const std::map<std::string, std::string>& files) {
   JsonWriter w;
@@ -102,9 +94,14 @@ void write_manifest(const std::filesystem::path& dir, const TracesManifest& m,
   if (std::filesystem::exists(path)) throw std::runtime_error(path.string() + " exists already");
   std::map<std::string, std::string> digests;
   for (const std::string& name : files) digests[name] = sha256_file_hex(dir / name);
-  std::ofstream out(path);
-  out << manifest_json(m, utc_timestamp(std::chrono::system_clock::now()), digests);
-  if (!out.flush()) throw std::runtime_error("cannot write " + path.string());
+  // Written whole, then renamed, so that a reader never sees part of a manifest.
+  const std::filesystem::path tmp = std::filesystem::path(path) += ".tmp";
+  {
+    std::ofstream out(tmp);
+    out << manifest_json(m, utc_timestamp(std::chrono::system_clock::now()), digests);
+    if (!out.flush()) throw std::runtime_error("cannot write " + tmp.string());
+  }
+  std::filesystem::rename(tmp, path);
 }
 
 }  // namespace nanoinfer::io

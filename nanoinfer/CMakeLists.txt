@@ -1,7 +1,5 @@
 # NanoInfer: the C++/CUDA engine (ADR-0001). sm_89 only (ADR-0003).
 
-# nanoinfer_core: the CUDA-free part of the engine (JSON, hashing, safetensors, model config and
-# tensor layout). CI builds and tests it with -DEDGEEXIT_ENABLE_CUDA=OFF.
 # The commit the engine was built from, regenerated at every build (cmake/nanoinfer_commit.cmake).
 set(NANOINFER_COMMIT_SOURCE "${CMAKE_CURRENT_BINARY_DIR}/generated/commit.cpp")
 add_custom_target(nanoinfer_commit_source ALL
@@ -10,6 +8,9 @@ add_custom_target(nanoinfer_commit_source ALL
   BYPRODUCTS ${NANOINFER_COMMIT_SOURCE}
   COMMENT "Recording the commit the engine is built from")
 
+# nanoinfer_core: the CUDA-free part of the engine (JSON, hashing, safetensors, model config and
+# tensor layout, run specs, traces and their manifests). CI builds and tests it with
+# -DEDGEEXIT_ENABLE_CUDA=OFF.
 add_library(nanoinfer_core
   ${NANOINFER_COMMIT_SOURCE}
   src/io/json.cpp

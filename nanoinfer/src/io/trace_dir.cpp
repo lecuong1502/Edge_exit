@@ -73,18 +73,30 @@ std::string first_lines(const std::string& text, std::size_t count) {
 
 }  // namespace
 
+void TraceDir::check(const fs::path& dir, std::span<const std::string> files, bool may_resume) {
+  if (fs::exists(dir / "manifest.json")) {
+    throw std::runtime_error((dir / "manifest.json").string() + " exists already");
+  }
+  if (fs::exists(partial(dir / "manifest.json"))) {
+    if (!may_resume) {
+      throw std::runtime_error(dir.string() +
+                               " holds an interrupted run, and this run cannot resume one: "
+                               "use another directory, or delete its .partial files");
+    }
+  } else {  // Data files without either manifest are not a run this one may replace.
+    for (const std::string& name : files) {
+      if (fs::exists(dir / name)) {
+        throw std::runtime_error((dir / name).string() + " exists already");
+      }
+    }
+  }
+  fs::create_directories(dir);
+}
+
 TraceDir::TraceDir(fs::path dir, const TracesManifest& manifest, std::vector<std::string> files,
                    std::span<const std::uint32_t> query_ids, bool may_resume)
     : dir_(std::move(dir)), manifest_(manifest), files_(std::move(files)) {
-  // Every check first, so that a refused run changes nothing.
-  for (const std::string& name : [&] {
-         std::vector<std::string> all = files_;
-         all.push_back("manifest.json");
-         return all;
-       }()) {
-    if (fs::exists(dir_ / name))
-      throw std::runtime_error((dir_ / name).string() + " exists already");
-  }
+  check(dir_, files_, may_resume);
   std::map<std::string, std::string> unhashed;
   for (const std::string& name : files_) unhashed[name] = "";
   const fs::path manifest_partial = partial(dir_ / "manifest.json");
@@ -92,11 +104,6 @@ TraceDir::TraceDir(fs::path dir, const TracesManifest& manifest, std::vector<std
   const bool resuming = fs::exists(manifest_partial);
   if (resuming) {
     const std::string left = read_text(manifest_partial);
-    if (!may_resume) {
-      throw std::runtime_error(dir_.string() +
-                               " holds an interrupted run, and this run cannot resume one: "
-                               "use another directory, or delete its .partial files");
-    }
     std::string created_at;
     try {
       created_at = JsonDocument::parse(left).root().at("created_at").as_string();
@@ -111,16 +118,14 @@ TraceDir::TraceDir(fs::path dir, const TracesManifest& manifest, std::vector<std
     std::vector<std::string> texts;
     std::size_t count = query_ids.size();
     for (const std::string& name : files_) {
-      const fs::path path = partial(dir_ / name);
+      // A run stopped inside commit() may have renamed some files already.
+      const fs::path path = fs::exists(partial(dir_ / name)) ? partial(dir_ / name) : dir_ / name;
       texts.push_back(fs::exists(path) ? read_text(path) : std::string());
       count = std::min(count, complete_records(texts.back(), query_ids));
     }
     for (const std::string& text : texts) kept.push_back(first_lines(text, count));
     resumed_ = count;
-  }
-
-  fs::create_directories(dir_);
-  if (!resuming) {
+  } else {
     std::ofstream out(manifest_partial);
     out << manifest_json(manifest_, utc_timestamp(std::chrono::system_clock::now()), unhashed);
     if (!out.flush()) throw std::runtime_error("cannot write " + manifest_partial.string());
@@ -130,13 +135,19 @@ TraceDir::TraceDir(fs::path dir, const TracesManifest& manifest, std::vector<std
     out_.emplace_back(path, std::ios::binary | std::ios::trunc);
     if (resuming) out_.back() << kept[i] << std::flush;
     if (!out_.back()) throw std::runtime_error("cannot write " + path.string());
+    fs::remove(dir_ / files_[i]);  // What an interrupted commit() renamed, now kept above.
   }
 }
 
-void TraceDir::write_line(std::size_t file, const std::string& line) {
-  out_.at(file) << line << '\n' << std::flush;
-  if (!out_[file])
-    throw std::runtime_error("cannot write " + partial(dir_ / files_[file]).string());
+void TraceDir::write_records(std::span<const std::string> lines) {
+  if (lines.size() != files_.size()) {
+    throw std::invalid_argument("TraceDir: " + std::to_string(lines.size()) + " records for " +
+                                std::to_string(files_.size()) + " files");
+  }
+  for (std::size_t i = 0; i < files_.size(); ++i) {
+    out_[i] << lines[i] << '\n' << std::flush;
+    if (!out_[i]) throw std::runtime_error("cannot write " + partial(dir_ / files_[i]).string());
+  }
 }
 
 void TraceDir::commit() {

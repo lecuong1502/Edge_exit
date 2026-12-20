@@ -96,8 +96,12 @@ TEST(ManifestJson, WritesTheManifestOfTheSharedFixture) {
             read(kFixture / "manifest.json"));
 }
 
-TEST(ProvenanceJson, ChangesWithEveryFieldThatChangesTraces) {
-  const std::string base = provenance_json(fixture_manifest());
+// TraceDir resumes a run only if its manifest text, but for created_at and the file hashes, is
+// the same; every field that changes traces must therefore change the text.
+TEST(ManifestJson, ChangesWithEveryFieldThatChangesTraces) {
+  const std::map<std::string, std::string> files = {{"traces.jsonl", ""}};
+  const auto text = [&](const TracesManifest& m) { return manifest_json(m, "t", files); };
+  const std::string base = text(fixture_manifest());
   std::vector<TracesManifest> changed(6, fixture_manifest());
   changed[0].nanoinfer_commit += "-dirty";
   changed[1].checkpoint_sha256["model.safetensors"][0] = 'c';
@@ -106,9 +110,9 @@ TEST(ProvenanceJson, ChangesWithEveryFieldThatChangesTraces) {
   changed[4].device.name = "another GPU";
   changed[5].inputs[0].manifest_sha256[0] = 'f';
   for (std::size_t i = 0; i < changed.size(); ++i) {
-    EXPECT_NE(provenance_json(changed[i]), base) << i;
+    EXPECT_NE(text(changed[i]), base) << i;
   }
-  EXPECT_EQ(provenance_json(fixture_manifest()), base);
+  EXPECT_EQ(text(fixture_manifest()), base);
 }
 
 TEST(WriteManifest, HashesTheFilesAndRefusesToOverwrite) {

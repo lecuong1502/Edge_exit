@@ -47,12 +47,9 @@ struct TracesManifest {
   std::vector<ManifestInput> inputs;
 };
 
-// The fields above as compact JSON, in a fixed order. Two runs whose provenance is the same text
-// make the same traces, so an interrupted run may only be resumed with the same provenance.
-std::string provenance_json(const TracesManifest& m);
-
 // The whole manifest.json text (schema version 1, kind "traces"): the fields above, plus
-// `created_at` and `files`, each data file's name and SHA-256.
+// `created_at` and `files`, each data file's name and SHA-256. It writes the fields of the schema
+// and no others; two runs whose manifests differ only in those two make the same traces.
 std::string manifest_json(const TracesManifest& m, std::string_view created_at,
                           const std::map<std::string, std::string>& files);
 

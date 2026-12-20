@@ -107,9 +107,9 @@ def test_traces_file_is_matched_to_the_run_spec_by_query_id(models, tmp_path):
     prompts = {0: [1, 2], 4: PROMPT}
     write_spec(tmp_path / "spec", prompts)
     good = {"query_id": 4, "output_ids": hf_greedy(m32, PROMPT, 5), "finish_reason": "max_tokens"}
-    outputs = tmp_path / "traces.jsonl"
-    outputs.write_text(json.dumps(good) + "\n")
-    report = check_traces(m32, m16, tmp_path / "spec", outputs)
+    traces = tmp_path / "traces.jsonl"
+    traces.write_text(json.dumps(good) + "\n")
+    report = check_traces(m32, m16, tmp_path / "spec", traces)
     assert report["model_id"] == "test/tiny" and report["model_revision"] == "abc"
     assert [q["query_id"] for q in report["queries"]] == [4]
     summary = report["summary"]
@@ -118,9 +118,9 @@ def test_traces_file_is_matched_to_the_run_spec_by_query_id(models, tmp_path):
     assert 0 <= summary["runner_up_explained"] <= 5
     assert summary["largest_margin"] is None
 
-    outputs.write_text(json.dumps({**good, "query_id": 3}) + "\n")
+    traces.write_text(json.dumps({**good, "query_id": 3}) + "\n")
     with pytest.raises(ValueError, match="query_id 3"):
-        check_traces(m32, m16, tmp_path / "spec", outputs)
+        check_traces(m32, m16, tmp_path / "spec", traces)
 
 
 @pytest.mark.parametrize(
@@ -137,16 +137,16 @@ def test_traces_file_is_matched_to_the_run_spec_by_query_id(models, tmp_path):
         ([([1, 2, 3], "stopped")], "finish_reason"),
     ],
 )
-def test_output_that_stops_in_the_wrong_place_is_refused(models, tmp_path, records, message):
+def test_trace_that_stops_in_the_wrong_place_is_refused(models, tmp_path, records, message):
     write_spec(tmp_path / "spec", {0: [1, 2], 1: PROMPT}, eos_ids=[7])
-    outputs = tmp_path / "traces.jsonl"
+    traces = tmp_path / "traces.jsonl"
     lines = [
         json.dumps({"query_id": i, "output_ids": ids, "finish_reason": reason})
         for i, (ids, reason) in enumerate(records)
     ]
-    outputs.write_text("".join(line + "\n" for line in lines))
+    traces.write_text("".join(line + "\n" for line in lines))
     with pytest.raises(ValueError, match=message):
-        check_traces(*models, tmp_path / "spec", outputs)
+        check_traces(*models, tmp_path / "spec", traces)
 
 
 def test_cli_refuses_to_overwrite_a_report(tmp_path):

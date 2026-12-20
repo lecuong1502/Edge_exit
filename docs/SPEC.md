@@ -227,23 +227,23 @@ All CLIs take a config file plus overrides, and write outputs together with a ma
 - Its decode steps run as CUDA graphs (§4.3), captured before the first query, unless `--no-cuda-graphs` is given; either way gives the same output bits.
 - At the end it logs the tokens generated and the wall-clock time from the first prefill to the last token. This rough speed is not a measurement.
 - With `--measure` (#13), which needs `--batch 1` and no `--logit-hashes` (§4.7), it measures the idle power first: it lets the GPU settle for `--idle-seconds` (default 10), then measures over as long again. It then measures each query and writes `measurements.jsonl` (§6.7). Measuring changes no output bit.
-- Before it loads the weights it hashes them for the manifest's `checkpoint_sha256`. The engine's own SHA-256 takes about half a minute for R1-Distill-Qwen-1.5B's 3.5 GB (an estimate from one timing).
+- Before it loads the weights it hashes them for the manifest's `checkpoint_sha256`. The engine's own SHA-256 takes about half a minute for R1-Distill-Qwen-1.5B's 3.5 GB (an estimate from one timing). The checks that need no manifest run before it.
 
-**Resuming.** While a run goes on, each data file is named `<name>.partial`, and `manifest.json.partial` holds the manifest the run will write, with its start time and no file hashes. A run that stops before its manifest is written can be resumed by running the same command again.
+**Resuming.** While a run goes on, each data file is named `<name>.partial`, and `manifest.json.partial` holds the manifest the run will write, with its start time and no file hashes. A run that stops before its manifest is written, even while it renames its files at the end, can be resumed by running the same command again. The manifest is written to a temporary file and renamed, so a directory never holds part of one.
 - The run continues only if the new manifest equals the partial one in every field but `created_at`, the file hashes included. That covers the engine's commit, the weights' hashes, the run spec's manifest, the seed, the sampling settings, the token limit, the device, and which data files are written.
 - It then keeps the longest run of complete records that every data file has, each the query at its place in run-spec order, drops the rest, and goes on with the next query. A record cut off as it was written is dropped.
 - `--batch` and `--max-queries` may differ: neither changes a trace. Since every query's bits are its own (T3), the resumed files are the bytes an uninterrupted run writes.
-- A run with other settings is refused, naming the first manifest field that differs. So is any interrupted run when `--measure` is given: its parts would be measured in different conditions. Data files left without `manifest.json.partial` are overwritten.
+- A run with other settings is refused, naming the first manifest field that differs. So is any interrupted run when `--measure` is given: its parts would be measured in different conditions. `.partial` data files left without `manifest.json.partial` are overwritten.
 
 The command refuses:
 - a run spec whose main sampling temperature is not 0, unless `--seed` or `--greedy` is given;
 - a Hugging Face cache snapshot whose revision is not the run spec's. For any other model directory it warns that it cannot check;
-- an output directory that already holds `manifest.json`, `traces.jsonl`, `logit_hashes.jsonl`, or `measurements.jsonl`;
+- an output directory that already holds `manifest.json`, or one of the data files the run writes without a `manifest.json.partial`;
 - an interrupted run it cannot resume (above);
 - a precision other than `bf16`;
 - `--measure` with a batch larger than 1 or with `--logit-hashes`.
 
-All of these checks, the memory check (§4.5), hashing the weights, and opening the output directory run before the weights are uploaded. So a run that cannot finish fails within seconds, before the slow upload.
+All of these checks and the memory check (§4.5) run in milliseconds, before the weights are hashed. Only the check that an interrupted run has the same settings waits for the hashes, since the manifest holds them. Everything runs before the weights are uploaded.
 
 ---
 
@@ -252,7 +252,7 @@ All of these checks, the memory check (§4.5), hashing the weights, and opening 
 All files are UTF-8 JSONL or raw little-endian binary with a JSON index. Each output directory has a `manifest.json`, and readers refuse to read a schema or provenance mismatch (ADR-0005).
 
 ### 6.1 Manifest
-`manifest.json`, schema version 1, read and written by `edgeexit/manifest.py`.
+`manifest.json`, schema version 1. `edgeexit/manifest.py` reads every kind and writes those the Python tier makes; the engine writes its traces manifests itself (below).
 
 Every manifest carries:
 - `schema_version` (1)
@@ -273,7 +273,7 @@ Fields that each kind adds:
 
 The writer refuses unknown fields and missing required fields. It also refuses to overwrite an existing manifest unless told to replace it.
 
-The engine writes its traces manifests itself (`nanoinfer/io/manifest.h`, #14). `nanoinfer_commit` is the commit the binary was built from, recorded at every build by `cmake/nanoinfer_commit.cmake`, with `-dirty` if the tree had changes then. `checkpoint_sha256` maps each `.safetensors` file of the model to its SHA-256. `seeds` is `[seed]`, or `[null]` without one. `sampling` is what decoding used: the run spec's values, or temperature 0, top-p 1, and top-k 0 when greedy. `device.driver` comes from NVML, and `device.cuda` is the CUDA runtime version. `inputs` has the run spec's directory. The committed `nanoinfer/tests/data/traces/` is the contract: the C++ writer must produce its manifest byte for byte, and `edgeexit.manifest.read_manifest` must read it. Its values are made up.
+The engine writes its traces manifests itself (`nanoinfer/io/manifest.h`, #14), with exactly the fields of the kind, so it needs no field check of its own. `nanoinfer_commit` is the commit the binary was built from, recorded at every build by `cmake/nanoinfer_commit.cmake`, with `-dirty` if the tree had changes then. As in Python's manifests, two builds with different uncommitted changes record the same value, so traces meant for results must come from a clean tree. `created_at` is when the manifest was written, at the end of the run. `checkpoint_sha256` maps each `.safetensors` file of the model to its SHA-256. `seeds` is `[seed]`, or `[null]` without one. `sampling` is what decoding used: the run spec's values, or temperature 0, top-p 1, and top-k 0 when greedy. `device.driver` comes from NVML, and `device.cuda` is the CUDA runtime version. `inputs` has the run spec's directory. The committed `nanoinfer/tests/data/traces/` is the contract: the C++ writer must produce its manifest byte for byte, and `edgeexit.manifest.read_manifest` must read it. Its values are made up.
 
 A reader refuses:
 - another schema version or kind;
@@ -309,7 +309,7 @@ Built by `python -m edgeexit.runspec build` into `data/runspecs/<model>/<benchma
 ### 6.3 Trace
 `traces.jsonl`, written by `nanoinfer generate` (§5) with a `manifest.json` of kind `traces`. One record per (query, seed), in run-spec order: `query_id`, `seed` (null when decoding greedily without one), `output_ids` (ending with the EOS token if there was one), `sampled_logprobs`, `finish_reason` (eos | max_tokens), `think_end_pos`.
 
-`think_end_pos` is the index in `output_ids` of the first token of the first match of any of the run spec's `think_end_ids` spellings of `</think>`, or null if none occurs. Only the output is searched, never the prompt. Where two spellings match, the one that starts first wins.
+`think_end_pos` is the index in `output_ids` of the first token of the first match of any of the run spec's `think_end_ids` spellings of `</think>`, or null if none occurs. Only the output is searched, never the prompt. Where two spellings match, the one that starts first wins. A spelling that holds characters BPE merged in from a neighbour (§6.2) starts at its first token, which may also hold text before `</think>`.
 
 `sampled_logprobs[i]` is the natural log of the probability of `output_ids[i]` under the model's own distribution: softmax of the raw logits, at temperature 1, with no top-k or top-p. It does not depend on the sampling settings, so traces sampled with different settings can be compared; the probability under the truncated distribution follows from the logits if a method needs it. It is computed as z[token] − logsumexp(z), with the log-sum-exp from `softmax_entropy`.
 

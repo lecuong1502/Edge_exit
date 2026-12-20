@@ -59,8 +59,8 @@ class TraceDirTest : public ::testing::Test {
   void interrupted(std::size_t queries, const TracesManifest& m = manifest()) {
     TraceDir run(dir_, m, kFiles, kQueries, true);
     for (std::size_t q = 0; q < queries; ++q) {
-      run.write_line(0, record(kQueries[q], "trace"));
-      run.write_line(1, record(kQueries[q], "hashes"));
+      run.write_records(
+          std::vector<std::string>{record(kQueries[q], "trace"), record(kQueries[q], "hashes")});
     }
   }
   std::string error_of(const TracesManifest& m, std::vector<std::string> files = kFiles,
@@ -78,8 +78,7 @@ class TraceDirTest : public ::testing::Test {
 TEST_F(TraceDirTest, WritesPartialFilesThenTheDataAndManifestOnCommit) {
   TraceDir run(dir_, manifest(), kFiles, kQueries, true);
   EXPECT_EQ(run.resumed(), 0u);
-  run.write_line(0, record(0, "trace"));
-  run.write_line(1, record(0, "hashes"));
+  run.write_records(std::vector<std::string>{record(0, "trace"), record(0, "hashes")});
   EXPECT_TRUE(fs::exists(dir_ / "traces.jsonl.partial"));
   EXPECT_TRUE(fs::exists(dir_ / "manifest.json.partial"));
   EXPECT_FALSE(fs::exists(dir_ / "manifest.json"));
@@ -106,8 +105,8 @@ TEST_F(TraceDirTest, ResumesAfterTheRecordsEveryFileFinished) {
   EXPECT_EQ(run.resumed(), 1u);
   EXPECT_EQ(read(dir_ / "traces.jsonl.partial"), record(0, "trace") + "\n");
   for (std::size_t q = run.resumed(); q < kQueries.size(); ++q) {
-    run.write_line(0, record(kQueries[q], "trace"));
-    run.write_line(1, record(kQueries[q], "hashes"));
+    run.write_records(
+        std::vector<std::string>{record(kQueries[q], "trace"), record(kQueries[q], "hashes")});
   }
   run.commit();
   EXPECT_EQ(read(dir_ / "traces.jsonl"),
@@ -148,6 +147,34 @@ TEST_F(TraceDirTest, OverwritesDataFilesLeftWithoutAPartialManifest) {
   TraceDir run(dir_, manifest(), kFiles, kQueries, true);
   EXPECT_EQ(run.resumed(), 0u);
   EXPECT_EQ(read(dir_ / "traces.jsonl.partial"), "");
+}
+
+// commit() renames the data files one by one, then writes the manifest; a run stopped between
+// them can still be resumed, and loses nothing.
+TEST_F(TraceDirTest, ResumesARunStoppedWhileItCommitted) {
+  interrupted(3);
+  fs::rename(dir_ / "traces.jsonl.partial", dir_ / "traces.jsonl");
+  TraceDir run(dir_, manifest(), kFiles, kQueries, true);
+  EXPECT_EQ(run.resumed(), 3u);
+  EXPECT_FALSE(fs::exists(dir_ / "traces.jsonl"));
+  run.commit();
+  EXPECT_EQ(read(dir_ / "traces.jsonl"),
+            record(0, "trace") + "\n" + record(4, "trace") + "\n" + record(9, "trace") + "\n");
+  EXPECT_TRUE(fs::exists(dir_ / "manifest.json"));
+  EXPECT_FALSE(fs::exists(dir_ / "manifest.json.tmp"));
+}
+
+TEST_F(TraceDirTest, WritesOneRecordPerFile) {
+  TraceDir run(dir_, manifest(), kFiles, kQueries, true);
+  EXPECT_THROW(run.write_records(std::vector<std::string>{record(0, "trace")}),
+               std::invalid_argument);
+}
+
+TEST_F(TraceDirTest, ChecksTheDirectoryBeforeAManifestExists) {
+  interrupted(1);
+  EXPECT_NO_THROW(TraceDir::check(dir_, kFiles, true));
+  EXPECT_THROW(TraceDir::check(dir_, kFiles, false), std::runtime_error);
+  EXPECT_THROW(TraceDir::check("/proc/nanoinfer_cannot_create", kFiles, true), std::exception);
 }
 
 TEST_F(TraceDirTest, RefusesAFinishedRun) {

@@ -146,12 +146,6 @@ void generate(const GenerateOptions& options, std::ostream& log) {
   std::vector<std::string> files = {"traces.jsonl"};
   if (options.logit_hashes) files.push_back("logit_hashes.jsonl");
   if (options.measure) files.push_back("measurements.jsonl");
-  for (const char* name :
-       {"traces.jsonl", "logit_hashes.jsonl", "measurements.jsonl", "manifest.json"}) {
-    if (fs::exists(options.out_dir / name)) {
-      throw std::runtime_error((options.out_dir / name).string() + " exists already");
-    }
-  }
   if (const auto reason = unsupported_reason(query_device(0))) throw std::runtime_error(*reason);
   check_model(spec, options.model_dir, log);
 
@@ -180,10 +174,14 @@ void generate(const GenerateOptions& options, std::ostream& log) {
                              ", buffers " + mib(buffers);
   require_free_memory(weights + kv + buffers, "this run (" + memory + ")");
   log << "device memory: " << memory << "\n";
+  // A measured run cannot resume: its two parts would be measured in different conditions.
+  const bool may_resume = !options.measure;
+  // The output directory's own checks, before the half minute of hashing the weights below.
+  io::TraceDir::check(options.out_dir, files, may_resume);
 
   // Every cheap check has passed. Describe the traces, then open the output (or find the run it
-  // resumes) before the slow weight upload, so that a directory that cannot be written, or an
-  // interrupted run with other settings, fails before it.
+  // resumes) before the slow weight upload, so that an interrupted run with other settings fails
+  // before it.
   const io::TracesManifest manifest{
       .nanoinfer_commit = std::string(nanoinfer_commit()),
       .model_id = spec.model_id,
@@ -206,8 +204,7 @@ void generate(const GenerateOptions& options, std::ostream& log) {
                   .manifest_sha256 = spec.manifest_sha256}}};
   std::vector<std::uint32_t> query_ids;
   for (const io::Query& q : spec.queries) query_ids.push_back(q.query_id);
-  // A measured run cannot resume: its two parts would be measured in different conditions.
-  io::TraceDir out(options.out_dir, manifest, files, query_ids, /*may_resume=*/!options.measure);
+  io::TraceDir out(options.out_dir, manifest, files, query_ids, may_resume);
   const std::size_t total = spec.queries.size();
   if (out.resumed() > 0) {
     log << "resuming after " << out.resumed() << " of " << total << " queries" << std::endl;
@@ -264,19 +261,19 @@ void generate(const GenerateOptions& options, std::ostream& log) {
       const io::Query& q = spec.queries[first + k];
       const Generation& g = results[k];
       tokens += static_cast<std::int64_t>(g.output_ids.size());
-      std::size_t file = 0;
-      out.write_line(
-          file++,
+      // One line per file, in the order of `files`.
+      std::vector<std::string> records = {
           io::trace_json({.query_id = q.query_id,
                           .seed = options.seed,
                           .output_ids = g.output_ids,
                           .sampled_logprobs = g.sampled_logprobs,
                           .finish_reason = finish_reason_name(g.finish_reason),
-                          .think_end_pos = io::think_end_pos(g.output_ids, spec.think_end_ids)}));
+                          .think_end_pos = io::think_end_pos(g.output_ids, spec.think_end_ids)})};
       if (options.logit_hashes) {
-        out.write_line(file++, io::logit_hashes_json(q.query_id, options.seed, g.logit_hashes));
+        records.push_back(io::logit_hashes_json(q.query_id, options.seed, g.logit_hashes));
       }
-      if (meter) out.write_line(file++, measurement);
+      if (meter) records.push_back(measurement);
+      out.write_records(records);
       log << "[" << first + k + 1 << "/" << total << "] query " << spec.queries[first + k].query_id
           << ": " << results[k].output_ids.size() << " tokens, "
           << finish_reason_name(results[k].finish_reason) << std::endl;
