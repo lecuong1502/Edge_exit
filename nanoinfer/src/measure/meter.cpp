@@ -2,6 +2,8 @@
 
 #include <cuda_runtime.h>
 
+#include <exception>
+#include <optional>
 #include <stdexcept>
 #include <utility>
 
@@ -29,6 +31,9 @@ QueryMeter::QueryMeter(std::chrono::milliseconds idle_window,
     : interval_(positive(sample_interval, "the sample interval must be positive")) {
   positive(idle_window, "the idle window must be positive");
   check_cuda(cudaDeviceSynchronize(), "waiting for the GPU to be idle");
+  // A GPU that has just worked draws more for a while as its clocks come down: let it settle
+  // for as long again, so that the baseline is the GPU at rest.
+  std::this_thread::sleep_for(idle_window);
   const std::uint64_t e0 = nvml_.energy_mj();
   const auto t0 = Clock::now();
   std::this_thread::sleep_for(idle_window);
@@ -53,9 +58,18 @@ void QueryMeter::sample_loop() {
     if (in_query_ && !stopping_) {
       const std::uint64_t query = query_;
       lock.unlock();  // NVML calls take a while; begin() and end() need not wait for them.
-      const GpuSample s = nvml_.sample();
+      std::optional<GpuSample> s;
+      std::exception_ptr error;
+      try {
+        s = nvml_.sample();
+      } catch (...) {
+        error = std::current_exception();  // end() rethrows it, rather than terminate here.
+      }
       lock.lock();
-      if (in_query_ && query_ == query) samples_.push_back(s);
+      if (in_query_ && query_ == query) {
+        if (s) samples_.push_back(*s);
+        if (error && !error_) error_ = error;
+      }
     }
   }
 }
@@ -66,6 +80,7 @@ void QueryMeter::begin() {
   {
     const std::lock_guard lock(mutex_);
     samples_.assign(1, first);
+    error_ = nullptr;
     in_query_ = true;
     ++query_;
   }
@@ -74,7 +89,7 @@ void QueryMeter::begin() {
   timer_.start();
 }
 
-QueryMeter::Reading QueryMeter::end() {
+Reading QueryMeter::end() {
   {
     const std::lock_guard lock(mutex_);
     if (!in_query_) throw std::logic_error("QueryMeter: end() without begin()");
@@ -86,11 +101,14 @@ QueryMeter::Reading QueryMeter::end() {
   r.wall_ms = ms_since(start_);
   const GpuSample last = nvml_.sample();
   std::vector<GpuSample> samples;
+  std::exception_ptr error;
   {
     const std::lock_guard lock(mutex_);
     in_query_ = false;
     samples = std::move(samples_);
+    error = error_;
   }
+  if (error) std::rethrow_exception(error);
   samples.push_back(last);
   r.gpu = summarize(samples);
   return r;

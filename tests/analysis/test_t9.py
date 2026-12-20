@@ -58,7 +58,6 @@ def test_fails_runs_that_vary_more_than_the_target(tmp_path, capsys):
     runs = [write_run(tmp_path / n, [e]) for n, e in (("a", 100000), ("b", 100000), ("c", 106000))]
     assert main([*map(str, runs)]) == 1
     assert "T9: FAIL" in capsys.readouterr().err
-    assert main([*map(str, runs), "--target", "0.1"]) == 0
 
 
 def test_refuses_fewer_than_three_runs_or_another_workload(tmp_path, capsys):

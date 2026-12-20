@@ -11,7 +11,7 @@ wall-clock time), the variation is the spread of the run totals relative to thei
 
     spread = (max - min) / median
 
-T9 passes if the spread of the total energy is below the target (5% by default). The report,
+T9 passes if the spread of the total energy is below 5% (SPEC §9). The report,
 JSON on stdout and in ``--out``, also gives the per-query spreads of energy.
 
 Offline only: this reads files that NanoInfer wrote; it never runs on a measured path (ADR-0002).
@@ -29,7 +29,7 @@ from typing import Any
 
 from edgeexit.analysis.measurements import Measurement, read_measurements
 
-DEFAULT_TARGET = 0.05
+TARGET = 0.05  # SPEC §9.
 MIN_RUNS = 3  # Protocol: at least 3 repetitions per configuration (RESEARCH_PLAN.md §6.5).
 
 METRICS: dict[str, Callable[[Measurement], float]] = {
@@ -67,9 +67,7 @@ def check_same_workload(runs: Sequence[Sequence[Measurement]], names: Sequence[s
             )
 
 
-def t9_report(
-    runs: Sequence[Sequence[Measurement]], names: Sequence[str], target: float = DEFAULT_TARGET
-) -> dict[str, Any]:
+def t9_report(runs: Sequence[Sequence[Measurement]], names: Sequence[str]) -> dict[str, Any]:
     check_same_workload(runs, names)
     metrics = {}
     for metric, value in METRICS.items():
@@ -91,8 +89,8 @@ def t9_report(
             "median": statistics.median(per_query),
             "max": max(per_query),
         },
-        "target": target,
-        "within_target": energy_spread < target,
+        "target": TARGET,
+        "within_target": energy_spread < TARGET,
     }
 
 
@@ -104,12 +102,11 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "runs", type=Path, nargs="+", help="run directories, each with measurements.jsonl"
     )
-    parser.add_argument("--target", type=float, default=DEFAULT_TARGET, help="largest spread")
     parser.add_argument("--out", type=Path, help="also write the JSON report here")
     args = parser.parse_args(argv)
     try:
         runs = [read_measurements(d / "measurements.jsonl") for d in args.runs]
-        report = t9_report(runs, [str(d) for d in args.runs], args.target)
+        report = t9_report(runs, [str(d) for d in args.runs])
     except (OSError, ValueError) as e:
         print(f"error: {e}", file=sys.stderr)
         return 2
@@ -121,7 +118,7 @@ def main(argv: list[str] | None = None) -> int:
     verdict = "PASS" if report["within_target"] else "FAIL"
     print(
         f"T9: {verdict}: total energy varies by {spread_pct:.2f}% across {len(runs)} runs "
-        f"(target < {100 * args.target:g}%)",
+        f"(target < {100 * TARGET:g}%)",
         file=sys.stderr,
     )
     return 0 if report["within_target"] else 1

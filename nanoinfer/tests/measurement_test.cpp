@@ -88,51 +88,67 @@ TEST(SummarizeGpuSamples, TakesTheRangeOfEachReadingAndTheUnionOfReasons) {
 
 TEST(SummarizeGpuSamples, RefusesNoSamples) { EXPECT_THROW(summarize({}), std::invalid_argument); }
 
-// The fixture is the contract with the Python reader (tests/analysis/test_measurements.py).
+TEST(ImpossibleMeanPower, FlagsAReadingAboveOneAndAHalfTimesThePowerLimit) {
+  Reading r;
+  r.wall_ms = 1000;
+  r.energy_mj = 82'000;
+  r.gpu.power_limit_mw = 55'000;
+  EXPECT_EQ(impossible_mean_power_mw(r), std::nullopt);  // 82 W: below 1.5 x 55 W = 82.5 W.
+  r.energy_mj = 83'000;
+  EXPECT_EQ(impossible_mean_power_mw(r), 83'000.0);
+  r.gpu.power_limit_mw = std::nullopt;  // No limit to compare with.
+  EXPECT_EQ(impossible_mean_power_mw(r), std::nullopt);
+  r.gpu.power_limit_mw = 55'000;
+  r.wall_ms = 0;  // No window to take a rate over.
+  EXPECT_EQ(impossible_mean_power_mw(r), std::nullopt);
+}
+
+// The fixture is the contract with the Python reader (tests/analysis/test_measurements.py). Its
+// values are made up.
 TEST(MeasurementJson, WritesTheRecordsOfTheSharedFixture) {
   const Measurement sampled{
       .query_id = 4,
       .seed = 7,
       .prompt_tokens = 120,
       .output_tokens = 1024,
-      .time = {.prefill_ms = 85.25, .decode_ms = 19876.5},
-      .wall_ms = 19990.75,
-      .energy_mj = 512345,
       .idle_power_mw = 13050.5,
-      .gpu = {.samples = 201,
-              .temperature_start_c = 52,
-              .temperature_max_c = 67,
-              .temperature_end_c = 66,
-              .sm_clock_min_mhz = 1605,
-              .sm_clock_mean_mhz = 2100.25,
-              .sm_clock_max_mhz = 2370,
-              .memory_clock_min_mhz = 8001,
-              .memory_clock_max_mhz = 8001,
-              .power_limit_mw = 55000,
-              .clocks_event_reasons = 0x4 | 0x20,
-              .peak_memory_used_bytes = 4831838208},
+      .reading = {.time = {.prefill_ms = 85.25, .decode_ms = 19876.5},
+                  .wall_ms = 19990.75,
+                  .energy_mj = 512345,
+                  .gpu = {.samples = 201,
+                          .temperature_start_c = 52,
+                          .temperature_max_c = 67,
+                          .temperature_end_c = 66,
+                          .sm_clock_min_mhz = 1605,
+                          .sm_clock_mean_mhz = 2100.25,
+                          .sm_clock_max_mhz = 2370,
+                          .memory_clock_min_mhz = 8001,
+                          .memory_clock_max_mhz = 8001,
+                          .power_limit_mw = 55000,
+                          .clocks_event_reasons = 0x4 | 0x20,
+                          .peak_memory_used_bytes = 4831838208}},
   };
   const Measurement greedy{
       .query_id = 5,
       .seed = std::nullopt,
       .prompt_tokens = 3,
       .output_tokens = 1,
-      .time = {.prefill_ms = 1.5},
-      .wall_ms = 2.0,
-      .energy_mj = 0,
       .idle_power_mw = 12000.0,
-      .gpu = {.samples = 2,
-              .temperature_start_c = 40,
-              .temperature_max_c = 41,
-              .temperature_end_c = 41,
-              .sm_clock_min_mhz = 210,
-              .sm_clock_mean_mhz = 1290.0,
-              .sm_clock_max_mhz = 2370,
-              .memory_clock_min_mhz = 405,
-              .memory_clock_max_mhz = 8001,
-              .power_limit_mw = std::nullopt,  // Not every GPU reports one.
-              .clocks_event_reasons = 0,
-              .peak_memory_used_bytes = 1048576},
+      .reading = {.time = {.prefill_ms = 1.5},
+                  .wall_ms = 2.0,
+                  .energy_mj = 0,
+                  .gpu = {.samples = 2,
+                          .temperature_start_c = 40,
+                          .temperature_max_c = 41,
+                          .temperature_end_c = 41,
+                          .sm_clock_min_mhz = 210,
+                          .sm_clock_mean_mhz = 1290.0,
+                          .sm_clock_max_mhz = 2370,
+                          .memory_clock_min_mhz = 405,
+                          .memory_clock_max_mhz = 8001,
+                          .power_limit_mw = std::nullopt,  // Not every GPU reports one.
+                          .clocks_event_reasons = 0,
+                          .peak_memory_used_bytes = 1048576}},
   };
   const auto lines = fixture_lines();
   ASSERT_EQ(lines.size(), 2u);

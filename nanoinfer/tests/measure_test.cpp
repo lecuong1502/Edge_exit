@@ -103,7 +103,7 @@ TEST(QueryMeter, MeasuresAnIdleBaselineThenEachQuery) {
     meter.timer().end(Phase::kPrefill);
     std::this_thread::sleep_for(290ms);
     meter.timer().end(Phase::kDecode);
-    const QueryMeter::Reading r = meter.end();
+    const nanoinfer::measure::Reading r = meter.end();
     EXPECT_GE(r.time.prefill_ms, 9.5) << query;
     EXPECT_GE(r.time.decode_ms, 289.5) << query;
     EXPECT_GE(r.wall_ms, r.time.total_ms()) << query;

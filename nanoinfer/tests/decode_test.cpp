@@ -278,8 +278,9 @@ TEST_F(DecodeBatch, EachHashIsTheHashOfTheLogitsItsTokenCameFrom) {
   }
 }
 
-// Online runs time each phase (issue #13): the batch ends the prefill phase once every slot has
-// its first token, and the decode phase when it returns. Timing changes no bit.
+// Online runs time each phase (issue #13): the batch starts the timer after its setup, ends the
+// prefill phase once every slot has its first token, and the decode phase when it returns. Timing
+// changes no bit.
 TEST_F(DecodeBatch, EndsThePrefillAndDecodePhasesOfATimerAndChangesNoBit) {
   using nanoinfer::measure::Phase;
   const std::vector<int> which = {1, 2};
@@ -289,7 +290,6 @@ TEST_F(DecodeBatch, EndsThePrefillAndDecodePhasesOfATimerAndChangesNoBit) {
   const std::vector<Slot> slots = {{cache.main(0), prompts[0], settings()[1]},
                                    {cache.main(1), prompts[1], settings()[2]}};
   nanoinfer::measure::PhaseTimer timer;
-  timer.start();
   const std::vector<Generation> got = decode_batch(model_, cache, slots, {}, 12, true, &timer);
   timer.end(Phase::kAnswer);  // Nothing after the batch: next to nothing.
   const auto t = timer.finish();
@@ -302,7 +302,6 @@ TEST_F(DecodeBatch, EndsThePrefillAndDecodePhasesOfATimerAndChangesNoBit) {
   // One token per slot: no decode step, so the decode phase is all but empty.
   KvCache one(model_.config(), {.sequences = 2, .capacity = kCapacity});
   const std::vector<Slot> first = {{one.main(0), prompts[0], settings()[1]}};
-  timer.start();
   (void)decode_batch(model_, one, first, {}, 1, false, &timer);
   const auto u = timer.finish();
   EXPECT_GT(u.prefill_ms, 0.0);

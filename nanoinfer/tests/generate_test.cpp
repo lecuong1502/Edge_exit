@@ -233,7 +233,7 @@ TEST_F(Generate, MeasuresEachQueryAtBatchOneAndChangesNoOutputBit) {
   EXPECT_LT(text.find("idle power"), text.find("[1/2]")) << text;
 }
 
-TEST_F(Generate, RefusesToMeasureABatchOrToOverwriteMeasurements) {
+TEST_F(Generate, RefusesToMeasureABatchOrLogitHashesOrToOverwriteMeasurements) {
   GenerateOptions o = options();
   o.measure = true;
   o.batch = 2;
@@ -241,6 +241,11 @@ TEST_F(Generate, RefusesToMeasureABatchOrToOverwriteMeasurements) {
   EXPECT_FALSE(fs::exists(o.out_dir));
 
   o.batch = 1;
+  o.logit_hashes = true;  // logit_hash never runs on a measured path (docs/SPEC.md §4.7).
+  EXPECT_NE(error_of(o).find("--logit-hashes"), std::string::npos) << error_of(o);
+  EXPECT_FALSE(fs::exists(o.out_dir));
+
+  o.logit_hashes = false;
   o.idle_window = std::chrono::milliseconds(0);
   EXPECT_NE(error_of(o).find("idle"), std::string::npos) << error_of(o);
   EXPECT_FALSE(fs::exists(o.out_dir));

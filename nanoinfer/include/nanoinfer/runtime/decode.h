@@ -56,8 +56,9 @@ struct Slot {
 // or a prompt and max_new_tokens together exceed its sequence's capacity or the model's length;
 // all before running any slot; and
 // std::runtime_error if logits contain a NaN or +inf, or no finite value.
-// With a `timer` the caller has started, ends its prefill phase once every slot has its first
-// token, and its decode phase when the last slot is done.
+// With a `timer`, starts it before the first prefill, after allocating its buffers; ends its
+// prefill phase once every slot has its first token, and its decode phase when the last slot is
+// done.
 std::vector<Generation> decode_batch(model::Qwen2& model, KvCache& cache,
                                      std::span<const Slot> slots,
                                      std::span<const std::int32_t> eos_ids,

@@ -59,16 +59,25 @@ GpuSummary summarize(std::span<const GpuSample> samples);
 // "sw_power_cap". A bit this list does not know is written in hexadecimal, such as "0x200".
 std::vector<std::string> clocks_event_reason_names(std::uint64_t mask);
 
-struct Measurement {
-  std::uint32_t query_id = 0;
-  std::optional<std::uint64_t> seed;  // None when decoding greedily.
-  std::int64_t prompt_tokens = 0;
-  std::int64_t output_tokens = 0;
+// What one query measured (nanoinfer/measure/meter.h).
+struct Reading {
   PhaseTimes time;              // From CUDA events.
   double wall_ms = 0;           // Host clock, over the same window as the energy.
   std::uint64_t energy_mj = 0;  // Difference of NVML's total energy counter over the query.
-  double idle_power_mw = 0;     // The run's idle baseline, measured before its first query.
   GpuSummary gpu;
+};
+
+// The mean power of a reading if it is above 1.5 times the power limit, which no real query can
+// draw: the energy counter must have jumped. None if it is below, or the limit is unknown.
+std::optional<double> impossible_mean_power_mw(const Reading& r);
+
+struct Measurement {
+  std::uint32_t query_id = 0;
+  std::optional<std::uint64_t> seed;  // The run's --seed; none if it had none.
+  std::int64_t prompt_tokens = 0;
+  std::int64_t output_tokens = 0;
+  double idle_power_mw = 0;  // The run's idle baseline, measured before its first query.
+  Reading reading;
 };
 
 // The record as one line of JSON, without the newline (docs/SPEC.md §6.7).

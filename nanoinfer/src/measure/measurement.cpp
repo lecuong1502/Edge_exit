@@ -77,7 +77,15 @@ std::vector<std::string> clocks_event_reason_names(std::uint64_t mask) {
   return names;
 }
 
+std::optional<double> impossible_mean_power_mw(const Reading& r) {
+  if (!r.gpu.power_limit_mw || r.wall_ms <= 0) return std::nullopt;
+  const double mean_mw = static_cast<double>(r.energy_mj) / (r.wall_ms / 1000);
+  if (mean_mw > 1.5 * *r.gpu.power_limit_mw) return mean_mw;
+  return std::nullopt;
+}
+
 std::string measurement_json(const Measurement& m) {
+  const Reading& r = m.reading;
   io::JsonWriter w;
   w.begin_object().key("query_id").value(m.query_id).key("seed");
   if (m.seed) {
@@ -89,18 +97,18 @@ std::string measurement_json(const Measurement& m) {
   w.key("time_ms")
       .begin_object()
       .key("prefill")
-      .value(m.time.prefill_ms)
+      .value(r.time.prefill_ms)
       .key("decode")
-      .value(m.time.decode_ms)
+      .value(r.time.decode_ms)
       .key("probe")
-      .value(m.time.probe_ms)
+      .value(r.time.probe_ms)
       .key("answer")
-      .value(m.time.answer_ms)
+      .value(r.time.answer_ms)
       .end_object();
-  w.key("wall_ms").value(m.wall_ms).key("energy_mj").value(m.energy_mj);
+  w.key("wall_ms").value(r.wall_ms).key("energy_mj").value(r.energy_mj);
   w.key("idle_power_mw").value(m.idle_power_mw);
 
-  const GpuSummary& g = m.gpu;
+  const GpuSummary& g = r.gpu;
   w.key("gpu").begin_object().key("samples").value(std::int64_t{g.samples});
   w.key("temperature_c")
       .begin_object()

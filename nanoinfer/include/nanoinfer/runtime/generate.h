@@ -25,8 +25,9 @@ struct GenerateOptions {
   int batch = 1;  // Queries per static batch, 1 to 16, in run-spec order. Changes no output bit.
   bool logit_hashes = false;  // Also write each output token's logit hash.
   bool cuda_graphs = true;    // Launch CUDA graphs (docs/SPEC.md §4.3). Changes no output bit.
-  // Measure each query (docs/SPEC.md §6.7), at batch 1 only, after measuring the idle power over
-  // `idle_window`. Changes no output bit.
+  // Measure each query (docs/SPEC.md §6.7), at batch 1 only and without logit hashes, after
+  // letting the GPU settle for `idle_window` and measuring its idle power over another.
+  // Changes no output bit.
   bool measure = false;
   std::chrono::milliseconds idle_window{10'000};
 };
@@ -45,7 +46,8 @@ struct GenerateOptions {
 // looks complete; the next run overwrites it. Progress goes to `log`. Throws without writing
 // anything if the run spec is invalid, samples without a seed (unless `greedy`), or is for another
 // model; if outputs.jsonl or measurements.jsonl exists; if `measure` is asked for a batch larger
-// than 1 or an empty idle window; or if the model does not fit the device.
+// than 1, with logit hashes, or with an empty idle window; or if the model does not fit the
+// device.
 void generate(const GenerateOptions& options, std::ostream& log);
 
 }  // namespace nanoinfer::runtime

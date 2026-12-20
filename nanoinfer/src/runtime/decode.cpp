@@ -165,7 +165,9 @@ std::vector<Generation> decode_batch(model::Qwen2& model, KvCache& cache,
   };
 
   // Prefill, one slot after another, in calls of up to kMaxRows prompt tokens; a slot's first
-  // token comes from its last prompt token's logits.
+  // token comes from its last prompt token's logits. The timer starts here, after the buffers
+  // above are allocated.
+  if (timer != nullptr) timer->start();
   for (int i = 0; i < n; ++i) {
     const auto prompt = static_cast<std::int64_t>(slots[i].prompt_ids.size());
     int last_row = 0;

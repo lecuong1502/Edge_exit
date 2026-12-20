@@ -49,9 +49,31 @@ void check_model(const io::RunSpec& spec, const fs::path& model_dir, std::ostrea
   }
 }
 
+// A file written as <path>.partial until commit() renames it to <path>, so that an interrupted
+// run never looks complete. A run that starts again overwrites what it left.
+class PartialFile {
+ public:
+  explicit PartialFile(fs::path path)
+      : path_(std::move(path)), partial_(fs::path(path_) += ".partial"), out_(partial_) {
+    if (!out_) throw std::runtime_error("cannot write " + partial_.string());
+  }
+  void write_line(const std::string& line) {
+    out_ << line << "\n" << std::flush;
+    if (!out_) throw std::runtime_error("cannot write " + partial_.string());
+  }
+  void commit() {
+    out_.close();
+    fs::rename(partial_, path_);
+  }
+
+ private:
+  fs::path path_, partial_;
+  std::ofstream out_;
+};
+
 // One line of outputs.jsonl.
-void write_record(std::ostream& out, std::uint32_t query_id, const GenerateOptions& options,
-                  const Generation& g) {
+std::string output_record(std::uint32_t query_id, const GenerateOptions& options,
+                          const Generation& g) {
   io::JsonWriter w;
   w.begin_object().key("query_id").value(query_id).key("seed");
   if (options.seed) {
@@ -70,31 +92,26 @@ void write_record(std::ostream& out, std::uint32_t query_id, const GenerateOptio
     w.end_array();
   }
   w.key("finish_reason").value(finish_reason_name(g.finish_reason)).end_object();
-  out << w.finish() << "\n" << std::flush;
+  return w.finish();
 }
 
 // One line of measurements.jsonl (docs/SPEC.md §6.7).
-void write_measurement(std::ostream& out, const io::Query& query, const GenerateOptions& options,
-                       const Generation& g, const measure::QueryMeter& meter,
-                       const measure::QueryMeter::Reading& r, std::ostream& log) {
-  // A mean power far above the power limit cannot be real: the counter must have jumped. NVML's
-  // counter once gave such a rate on the measurement GPU, with no CUDA context open.
-  const double mean_power_mw = static_cast<double>(r.energy_mj) / (r.wall_ms / 1000);
-  if (r.gpu.power_limit_mw && mean_power_mw > 1.5 * *r.gpu.power_limit_mw) {
+std::string measurement_record(const io::Query& query, const GenerateOptions& options,
+                               const Generation& g, double idle_power_mw, const measure::Reading& r,
+                               std::ostream& log) {
+  if (const auto mw = measure::impossible_mean_power_mw(r)) {
+    // Seen once on the measurement GPU, with no CUDA context open (observed, not logged).
     log << "warning: query " << query.query_id << ": the energy counter gives a mean power of "
-        << static_cast<long long>(mean_power_mw / 1000) << " W, above the power limit of "
-        << *r.gpu.power_limit_mw / 1000 << " W" << std::endl;
+        << static_cast<long long>(*mw / 1000) << " W, above 1.5 times the power limit of "
+        << *r.gpu.power_limit_mw / 1000 << " W; it must have jumped" << std::endl;
   }
-  const measure::Measurement m{.query_id = query.query_id,
-                               .seed = options.seed,
-                               .prompt_tokens = static_cast<std::int64_t>(query.prompt_ids.size()),
-                               .output_tokens = static_cast<std::int64_t>(g.output_ids.size()),
-                               .time = r.time,
-                               .wall_ms = r.wall_ms,
-                               .energy_mj = r.energy_mj,
-                               .idle_power_mw = meter.idle_power_mw(),
-                               .gpu = r.gpu};
-  out << measure::measurement_json(m) << "\n" << std::flush;
+  return measure::measurement_json(
+      {.query_id = query.query_id,
+       .seed = options.seed,
+       .prompt_tokens = static_cast<std::int64_t>(query.prompt_ids.size()),
+       .output_tokens = static_cast<std::int64_t>(g.output_ids.size()),
+       .idle_power_mw = idle_power_mw,
+       .reading = r});
 }
 
 }  // namespace
@@ -127,6 +144,10 @@ void generate(const GenerateOptions& options, std::ostream& log) {
   if (options.measure && options.batch != 1) {
     throw std::runtime_error(
         "--measure needs --batch 1: online runs are measured one query at a time");
+  }
+  if (options.measure && options.logit_hashes) {
+    throw std::runtime_error(
+        "--measure cannot take --logit-hashes: logit hashes never run on a measured path");
   }
   if (options.measure && options.idle_window.count() <= 0) {
     throw std::runtime_error("the idle window of --measure must be positive");
@@ -170,15 +191,9 @@ void generate(const GenerateOptions& options, std::ostream& log) {
   // Every check has passed. Open the output before the slow weight upload, so a directory that
   // cannot be written fails in milliseconds rather than after it.
   fs::create_directories(options.out_dir);
-  const fs::path partial_path = options.out_dir / "outputs.jsonl.partial";
-  std::ofstream out(partial_path);
-  if (!out) throw std::runtime_error("cannot write " + partial_path.string());
-  const fs::path measurements_partial = options.out_dir / "measurements.jsonl.partial";
-  std::ofstream measurements;
-  if (options.measure) {
-    measurements.open(measurements_partial);
-    if (!measurements) throw std::runtime_error("cannot write " + measurements_partial.string());
-  }
+  PartialFile out(out_path);
+  std::optional<PartialFile> measurements;
+  if (options.measure) measurements.emplace(measurements_path);
 
   log << "loading weights from " << options.model_dir.string() << std::endl;
   model::Qwen2 model(
@@ -200,7 +215,8 @@ void generate(const GenerateOptions& options, std::ostream& log) {
     line << std::fixed << std::setprecision(2) << "measuring on " << meter->nvml().device_name()
          << ", driver " << meter->nvml().driver_version() << ": idle power "
          << meter->idle_power_mw() / 1000 << " W over "
-         << std::chrono::duration<double>(options.idle_window).count() << " s";
+         << std::chrono::duration<double>(options.idle_window).count()
+         << " s, after as long to settle";
     log << line.str() << std::endl;
   }
 
@@ -223,14 +239,12 @@ void generate(const GenerateOptions& options, std::ostream& log) {
         decode_batch(model, cache, slots, spec.eos_ids, max_new, options.logit_hashes,
                      meter ? &meter->timer() : nullptr);
     if (meter) {  // One query: --measure runs at batch 1.
-      write_measurement(measurements, spec.queries[first], options, results[0], *meter,
-                        meter->end(), log);
-      if (!measurements) throw std::runtime_error("cannot write " + measurements_partial.string());
+      measurements->write_line(measurement_record(spec.queries[first], options, results[0],
+                                                  meter->idle_power_mw(), meter->end(), log));
     }
     for (std::size_t k = 0; k < count; ++k) {
       tokens += static_cast<std::int64_t>(results[k].output_ids.size());
-      write_record(out, spec.queries[first + k].query_id, options, results[k]);
-      if (!out) throw std::runtime_error("cannot write " + partial_path.string());
+      out.write_line(output_record(spec.queries[first + k].query_id, options, results[k]));
       log << "[" << first + k + 1 << "/" << total << "] query " << spec.queries[first + k].query_id
           << ": " << results[k].output_ids.size() << " tokens, "
           << finish_reason_name(results[k].finish_reason) << std::endl;
@@ -241,12 +255,8 @@ void generate(const GenerateOptions& options, std::ostream& log) {
   std::ostringstream speed;  // Formatted here, so that `log` keeps its own settings.
   speed << std::fixed << std::setprecision(1) << seconds << " s, " << tokens / seconds;
   log << "generated " << tokens << " tokens in " << speed.str() << " tokens/s" << std::endl;
-  out.close();
-  fs::rename(partial_path, out_path);
-  if (options.measure) {
-    measurements.close();
-    fs::rename(measurements_partial, measurements_path);
-  }
+  out.commit();
+  if (measurements) measurements->commit();
 }
 
 }  // namespace nanoinfer::runtime
