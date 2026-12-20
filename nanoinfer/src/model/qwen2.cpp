@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <stdexcept>
 #include <string>
 #include <utility>
@@ -22,7 +23,8 @@ namespace {
 using kernels::Bf16;
 using kernels::kMaxRows;
 
-constexpr cudaStream_t kStream = nullptr;
+// The smallest length bucket: shorter sequences share one graph per row count.
+constexpr int kMinGraphLength = 256;
 
 const Bf16* bf16(const DeviceTensor& t) { return reinterpret_cast<const Bf16*>(t.data); }
 
@@ -74,8 +76,13 @@ std::size_t Qwen2::workspace_bytes(const ModelConfig& config, int max_length) {
   return Sizes(config, max_length).bytes();
 }
 
-Qwen2::Qwen2(Qwen2Weights weights, int max_length)
-    : weights_(std::move(weights)), max_length_(max_length) {
+int Qwen2::graph_bucket(int length, int max_length) {
+  const auto bucket = std::bit_ceil(static_cast<unsigned>(std::max(length, kMinGraphLength)));
+  return static_cast<int>(std::min<unsigned>(bucket, static_cast<unsigned>(max_length)));
+}
+
+Qwen2::Qwen2(Qwen2Weights weights, int max_length, Launch launch)
+    : weights_(std::move(weights)), max_length_(max_length), launch_mode_(launch) {
   const ModelConfig& c = weights_.config;
   require(max_length >= 1 && max_length <= c.max_position_embeddings,
           "a length of " + std::to_string(max_length) + " tokens is outside [1, " +
@@ -93,7 +100,8 @@ Qwen2::Qwen2(Qwen2Weights weights, int max_length)
   attention_scratch_ = DeviceArray<float>(n.attention_scratch);
   logits_ = DeviceArray<float>(n.logits);
 
-  kernels::rope_inv_freq(c.rope_theta, static_cast<int>(c.head_dim), inv_freq_.get(), kStream);
+  kernels::rope_inv_freq(c.rope_theta, static_cast<int>(c.head_dim), inv_freq_.get(),
+                         stream_.get());
 }
 
 void Qwen2::forward(runtime::KvCache& cache, runtime::KvCache::Sequence s,
@@ -107,10 +115,33 @@ void Qwen2::forward(runtime::KvCache& cache, runtime::KvCache::Sequence s,
   forward(cache, std::span(tokens).first(ids.size()));
 }
 
-void Qwen2::forward(runtime::KvCache& cache, std::span<const Token> tokens) {
+void Qwen2::require_cache_fits(const runtime::KvCache& cache) const {
   const ModelConfig& c = weights_.config;
   require(cache.layers() == c.num_layers && cache.width() == c.kv_dim(),
           "the KV cache was made for another model");
+}
+
+std::size_t Qwen2::capture_graphs(runtime::KvCache& cache, int rows) {
+  require_cache_fits(cache);
+  require(rows >= 1 && rows <= kMaxRows,
+          "graphs are for 1 to " + std::to_string(kMaxRows) + " rows, not " + std::to_string(rows));
+  if (launch_mode_ != Launch::kCudaGraphs) return 0;
+  std::size_t free_before = 0, free_after = 0, total = 0;
+  check_cuda(cudaMemGetInfo(&free_before, &total), "cudaMemGetInfo");
+  for (int r = 1; r <= rows; ++r) {
+    for (int length = graph_bucket(1, max_length_);;
+         length = graph_bucket(length + 1, max_length_)) {
+      graph(cache, r, length);
+      if (length == max_length_) break;
+    }
+  }
+  check_cuda(cudaMemGetInfo(&free_after, &total), "cudaMemGetInfo");
+  return free_before > free_after ? free_before - free_after : 0;
+}
+
+void Qwen2::forward(runtime::KvCache& cache, std::span<const Token> tokens) {
+  const ModelConfig& c = weights_.config;
+  require_cache_fits(cache);
   require(!tokens.empty() && tokens.size() <= kMaxRows,
           "forward() takes 1 to " + std::to_string(kMaxRows) + " tokens");
   const int rows = static_cast<int>(tokens.size());
@@ -168,19 +199,57 @@ void Qwen2::forward(runtime::KvCache& cache, std::span<const Token> tokens) {
                         cudaMemcpyHostToDevice),
              "copying where the sequences are");
 
+  const bool decode_step = run_count == rows;  // Each token is of a different sequence.
+  if (launch_mode_ == Launch::kCudaGraphs && decode_step) {
+    graph(cache, rows, max_len).launch(stream_.get());
+  } else {
+    run_kernels(cache, rows, max_len);
+  }
+  rows_ = rows;
+  for (int i = 0; i < run_count; ++i) {  // Only once every kernel has been launched.
+    cache.write(runs[i].s, runs[i].first, runs[i].count);
+  }
+}
+
+const runtime::CudaGraph& Qwen2::graph(runtime::KvCache& cache, int rows, int max_len) {
+  const std::size_t layers = weights_.layers.size();
+  bool same_cache = graph_cache_.size() == 2 * layers;
+  for (std::size_t l = 0; same_cache && l < layers; ++l) {
+    same_cache = graph_cache_[2 * l] == cache.keys(l) && graph_cache_[2 * l + 1] == cache.values(l);
+  }
+  if (!same_cache) {
+    graphs_.clear();
+    graph_cache_.clear();
+    for (std::size_t l = 0; l < layers; ++l) {
+      graph_cache_.push_back(cache.keys(l));
+      graph_cache_.push_back(cache.values(l));
+    }
+  }
+  const int length = graph_bucket(max_len, max_length_);
+  const auto [it, fresh] = graphs_.try_emplace({rows, length});
+  if (fresh) {
+    try {
+      it->second =
+          runtime::CudaGraph::capture(stream_.get(), [&] { run_kernels(cache, rows, length); });
+    } catch (...) {
+      graphs_.erase(it);
+      throw;
+    }
+  }
+  return it->second;
+}
+
+void Qwen2::run_kernels(runtime::KvCache& cache, int rows, int max_len) {
+  const ModelConfig& c = weights_.config;
   const int hidden = static_cast<int>(c.hidden_size);
   kernels::embedding(bf16(weights_.embed_tokens), static_cast<int>(c.vocab_size), hidden,
-                     ids_.get(), rows, hidden_.get(), kStream);
+                     ids_.get(), rows, hidden_.get(), stream_.get());
   for (std::size_t layer = 0; layer < weights_.layers.size(); ++layer) {
     attention_block(cache, layer, rows, max_len);
     mlp_block(layer, rows);
   }
   kernels::rmsnorm(hidden_.get(), bf16(weights_.final_norm), hidden, rows,
-                   static_cast<float>(c.rms_norm_eps), hidden_.get(), kStream);
-  rows_ = rows;
-  for (int i = 0; i < run_count; ++i) {  // Only once every kernel has been launched.
-    cache.write(runs[i].s, runs[i].first, runs[i].count);
-  }
+                   static_cast<float>(c.rms_norm_eps), hidden_.get(), stream_.get());
 }
 
 void Qwen2::attention_block(runtime::KvCache& cache, std::size_t layer, int rows, int max_len) {
@@ -192,22 +261,24 @@ void Qwen2::attention_block(runtime::KvCache& cache, std::size_t layer, int rows
   Bf16* v_cache = cache.values(layer);
 
   kernels::rmsnorm(hidden_.get(), bf16(w.input_norm), hidden, rows,
-                   static_cast<float>(c.rms_norm_eps), normed_.get(), kStream);
-  kernels::gemv(linear(w.q_proj, &w.q_bias), normed_.get(), rows, q_.get(), kStream);
-  kernels::gemv(linear(w.k_proj, &w.k_bias), normed_.get(), rows, k_.get(), kStream);
-  kernels::gemv(linear(w.v_proj, &w.v_bias), normed_.get(), rows, v_.get(), kStream);
+                   static_cast<float>(c.rms_norm_eps), normed_.get(), stream_.get());
+  kernels::gemv(linear(w.q_proj, &w.q_bias), normed_.get(), rows, q_.get(), stream_.get());
+  kernels::gemv(linear(w.k_proj, &w.k_bias), normed_.get(), rows, k_.get(), stream_.get());
+  kernels::gemv(linear(w.v_proj, &w.v_bias), normed_.get(), rows, v_.get(), stream_.get());
   kernels::rope(q_.get(), positions_.get(), inv_freq_.get(), rows, shape.heads, shape.head_dim,
-                q_.get(), kStream);
+                q_.get(), stream_.get());
   kernels::rope(k_.get(), positions_.get(), inv_freq_.get(), rows, shape.kv_heads, shape.head_dim,
-                k_.get(), kStream);
+                k_.get(), stream_.get());
   // All rows are stored before attention runs; it ignores positions after each row's own.
-  kernels::kv_store(k_.get(), width, sequences_.get(), positions_.get(), rows, k_cache, kStream);
-  kernels::kv_store(v_.get(), width, sequences_.get(), positions_.get(), rows, v_cache, kStream);
+  kernels::kv_store(k_.get(), width, sequences_.get(), positions_.get(), rows, k_cache,
+                    stream_.get());
+  kernels::kv_store(v_.get(), width, sequences_.get(), positions_.get(), rows, v_cache,
+                    stream_.get());
   kernels::attention(shape, q_.get(), {.k = k_cache, .v = v_cache}, sequences_.get(),
                      positions_.get(), rows, max_len, attention_scratch_.get(), attn_.get(),
-                     kStream);
-  kernels::gemv(linear(w.o_proj), attn_.get(), rows, out_.get(), kStream);
-  kernels::residual_add(hidden_.get(), out_.get(), hidden, rows, hidden_.get(), kStream);
+                     stream_.get());
+  kernels::gemv(linear(w.o_proj), attn_.get(), rows, out_.get(), stream_.get());
+  kernels::residual_add(hidden_.get(), out_.get(), hidden, rows, hidden_.get(), stream_.get());
 }
 
 void Qwen2::mlp_block(std::size_t layer, int rows) {
@@ -215,9 +286,9 @@ void Qwen2::mlp_block(std::size_t layer, int rows) {
   const Qwen2LayerWeights& w = weights_.layers[layer];
   const int hidden = static_cast<int>(c.hidden_size);
   kernels::rmsnorm(hidden_.get(), bf16(w.post_attention_norm), hidden, rows,
-                   static_cast<float>(c.rms_norm_eps), normed_.get(), kStream);
-  kernels::mlp(mlp_weights(w), normed_.get(), rows, mlp_scratch_.get(), out_.get(), kStream);
-  kernels::residual_add(hidden_.get(), out_.get(), hidden, rows, hidden_.get(), kStream);
+                   static_cast<float>(c.rms_norm_eps), normed_.get(), stream_.get());
+  kernels::mlp(mlp_weights(w), normed_.get(), rows, mlp_scratch_.get(), out_.get(), stream_.get());
+  kernels::residual_add(hidden_.get(), out_.get(), hidden, rows, hidden_.get(), stream_.get());
 }
 
 const float* Qwen2::logits(int first_row, int rows) {
@@ -225,7 +296,7 @@ const float* Qwen2::logits(int first_row, int rows) {
           "logits() asks for rows that the last forward() did not compute");
   kernels::gemv(linear(weights_.lm_head),
                 hidden_.get() + static_cast<std::size_t>(first_row) * weights_.config.hidden_size,
-                rows, logits_.get(), kStream);
+                rows, logits_.get(), stream_.get());
   return logits_.get();
 }
 

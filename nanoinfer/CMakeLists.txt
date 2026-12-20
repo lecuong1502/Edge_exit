@@ -62,6 +62,7 @@ add_library(nanoinfer
   src/model/device_weights.cpp
   src/model/qwen2.cpp
   src/runtime/generate.cpp
+  src/runtime/cuda_graph.cpp
   src/runtime/decode.cpp
   src/runtime/kv_cache.cpp
   src/version.cpp
@@ -89,6 +90,7 @@ if(BUILD_TESTING)
     tests/device_query_test.cpp
     tests/device_weights_test.cpp
     tests/generate_test.cpp
+    tests/cuda_graphs_test.cpp
     tests/decode_test.cpp
     tests/kv_cache_test.cpp
     tests/kv_fork_test.cpp
@@ -149,6 +151,11 @@ if(BUILD_TESTING)
   add_test(NAME nanoinfer_cli.generate_bad_batch COMMAND nanoinfer_cli generate --batch 17)
   set_tests_properties(nanoinfer_cli.generate_bad_batch PROPERTIES
     PASS_REGULAR_EXPRESSION "--batch needs 1 to 16, not 17")
+  # Taken as an option: the command goes on to the next problem.
+  add_test(NAME nanoinfer_cli.generate_no_cuda_graphs
+    COMMAND nanoinfer_cli generate --no-cuda-graphs --out x --model y)
+  set_tests_properties(nanoinfer_cli.generate_no_cuda_graphs PROPERTIES
+    PASS_REGULAR_EXPRESSION "generate needs --spec")
   add_test(NAME nanoinfer_cli.generate_bad_seed COMMAND nanoinfer_cli generate --seed -1)
   set_tests_properties(nanoinfer_cli.generate_bad_seed PROPERTIES
     PASS_REGULAR_EXPRESSION "--seed needs an unsigned 64-bit integer, not '-1'")

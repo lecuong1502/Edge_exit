@@ -5,30 +5,51 @@
 // Keys and values live in a runtime::KvCache, so the same model serves main sequences and their
 // side branches. Prefill and decode are the same call with a different number of tokens, and give
 // the same bits (docs/SPEC.md §4.4). One call can also take a token of each sequence of a static
-// batch, each at its own position, and a row's results never depend on the other rows. Work runs
-// on the default stream of the current CUDA device.
+// batch, each at its own position, and a row's results never depend on the other rows.
+//
+// Work runs on the model's own stream, which synchronizes with the legacy default stream, so
+// cudaMemcpy() of a result waits for the call that made it. By default a decode step, a forward()
+// whose tokens are each of a different sequence, launches a CUDA graph captured once per row count
+// and length bucket (graph_bucket()); it gives the bits of launching each kernel. Prefill, with
+// several tokens of one sequence, launches each kernel (docs/SPEC.md §4.3).
 
 #include <cstddef>
 #include <cstdint>
+#include <map>
 #include <span>
+#include <utility>
+#include <vector>
 
 #include "nanoinfer/device_array.h"
 #include "nanoinfer/kernels/kernel.h"
 #include "nanoinfer/model/config.h"
 #include "nanoinfer/model/device_weights.h"
+#include "nanoinfer/runtime/cuda_graph.h"
 #include "nanoinfer/runtime/kv_cache.h"
 
 namespace nanoinfer::model {
 
 class Qwen2 {
  public:
+  // How forward() launches its kernels. Both give the same bits.
+  enum class Launch {
+    kCudaGraphs,  // Decode steps launch a captured graph per row count and length bucket.
+    kDirect,      // Every call launches each kernel, as when capturing a graph.
+  };
+
   // Device memory of the buffers a model with this config needs for positions below max_length.
   static std::size_t workspace_bytes(const ModelConfig& config, int max_length);
+
+  // The length bucket of a forward() whose largest position + 1 is `length`, for a model made for
+  // `max_length` positions: the smallest power of two that is at least `length` and at least 256,
+  // or max_length if that is smaller. Attention's grid covers the bucket; blocks past a row's
+  // position do nothing, so the bucket changes no bit.
+  static int graph_bucket(int length, int max_length);
 
   // Allocates every intermediate buffer for positions below `max_length`, so that nothing is
   // allocated while running. Throws std::invalid_argument if max_length exceeds the model's
   // maximum positions, and std::runtime_error, naming the sizes, if the device lacks memory.
-  Qwen2(Qwen2Weights weights, int max_length);
+  Qwen2(Qwen2Weights weights, int max_length, Launch launch = Launch::kCudaGraphs);
 
   // One token of one sequence, at its position.
   struct Token {
@@ -58,13 +79,36 @@ class Qwen2 {
   const ModelConfig& config() const { return weights_.config; }
   int max_length() const { return max_length_; }
 
+  // Captures, for `cache`, the graph of every decode step of 1 to `rows` rows and every length
+  // bucket up to max_length(), unless they exist, so that running needs no more device memory. A
+  // decode step captures its graph if it is missing. Returns how much free device memory fell
+  // meanwhile, which the driver counts in pages, so small graphs may show 0 (always 0 with
+  // Launch::kDirect). Throws std::invalid_argument if rows is outside
+  // [1, kMaxRows] or the cache is for another model, and std::runtime_error if the device lacks
+  // memory for a graph.
+  std::size_t capture_graphs(runtime::KvCache& cache, int rows);
+
+  // CUDA graphs captured so far for the current cache. Using another cache drops them, since a
+  // graph holds the cache's device pointers.
+  std::size_t cuda_graph_count() const { return graphs_.size(); }
+
  private:
+  void require_cache_fits(const runtime::KvCache& cache) const;
+  // Every kernel of forward() after the inputs are on the device, for rows whose largest
+  // position + 1 is at most max_len.
+  void run_kernels(runtime::KvCache& cache, int rows, int max_len);
   void attention_block(runtime::KvCache& cache, std::size_t layer, int rows, int max_len);
   void mlp_block(std::size_t layer, int rows);
+  // The graph of run_kernels(cache, rows, graph_bucket(max_len)), captured if it is new.
+  const runtime::CudaGraph& graph(runtime::KvCache& cache, int rows, int max_len);
 
+  runtime::Stream stream_;
   Qwen2Weights weights_;
   int max_length_ = 0;
-  int rows_ = 0;  // Of the last forward().
+  Launch launch_mode_;
+  int rows_ = 0;                                              // Of the last forward().
+  std::map<std::pair<int, int>, runtime::CudaGraph> graphs_;  // By (rows, length bucket).
+  std::vector<const kernels::Bf16*> graph_cache_;             // Keys and values of each layer.
 
   DeviceArray<float> inv_freq_;
   DeviceArray<std::int32_t> ids_, positions_;   // [kMaxRows]

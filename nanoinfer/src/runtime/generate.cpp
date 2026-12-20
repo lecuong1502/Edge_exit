@@ -1,9 +1,12 @@
 #include "nanoinfer/runtime/generate.h"
 
 #include <algorithm>
+#include <chrono>
 #include <cstdio>
 #include <fstream>
+#include <iomanip>
 #include <limits>
+#include <sstream>
 #include <stdexcept>
 #include <string>
 
@@ -136,8 +139,22 @@ void generate(const GenerateOptions& options, std::ostream& log) {
   if (!out) throw std::runtime_error("cannot write " + partial_path.string());
 
   log << "loading weights from " << options.model_dir.string() << std::endl;
-  model::Qwen2 model(model::load_qwen2(options.model_dir), capacity);
+  model::Qwen2 model(
+      model::load_qwen2(options.model_dir), capacity,
+      options.cuda_graphs ? model::Qwen2::Launch::kCudaGraphs : model::Qwen2::Launch::kDirect);
   KvCache cache(model.config(), kv_size);
+  if (options.cuda_graphs) {  // All of them now, so that a lack of memory shows at once.
+    const std::size_t bytes = model.capture_graphs(cache, batch);
+    log << "CUDA graphs: " << model.cuda_graph_count() << " captured, for 1 to " << batch
+        << " rows, " << mib(bytes) << std::endl;
+  } else {
+    log << "CUDA graphs: off" << std::endl;
+  }
+
+  // Wall-clock time from the first prefill to the last token, after the graphs are captured. A
+  // rough speed for the log only; measured runs time with CUDA events (docs/SPEC.md §4.3, §6.7).
+  const auto start = std::chrono::steady_clock::now();
+  std::int64_t tokens = 0;
   const std::size_t total = spec.queries.size();
   for (std::size_t first = 0; first < total; first += batch) {
     const std::size_t count = std::min<std::size_t>(batch, total - first);
@@ -151,6 +168,7 @@ void generate(const GenerateOptions& options, std::ostream& log) {
     const std::vector<Generation> results =
         decode_batch(model, cache, slots, spec.eos_ids, max_new, options.logit_hashes);
     for (std::size_t k = 0; k < count; ++k) {
+      tokens += static_cast<std::int64_t>(results[k].output_ids.size());
       write_record(out, spec.queries[first + k].query_id, options, results[k]);
       if (!out) throw std::runtime_error("cannot write " + partial_path.string());
       log << "[" << first + k + 1 << "/" << total << "] query " << spec.queries[first + k].query_id
@@ -158,6 +176,11 @@ void generate(const GenerateOptions& options, std::ostream& log) {
           << finish_reason_name(results[k].finish_reason) << std::endl;
     }
   }
+  const double seconds =
+      std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
+  std::ostringstream speed;  // Formatted here, so that `log` keeps its own settings.
+  speed << std::fixed << std::setprecision(1) << seconds << " s, " << tokens / seconds;
+  log << "generated " << tokens << " tokens in " << speed.str() << " tokens/s" << std::endl;
   out.close();
   fs::rename(partial_path, out_path);
 }
