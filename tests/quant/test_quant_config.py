@@ -11,6 +11,8 @@ def test_the_committed_config_has_every_precision_of_the_matrix():
     assert sorted(cfg.precisions) == ["fp8", "w3", "w4-awq", "w4-gptq"]
     awq, gptq, w3 = cfg.precision("w4-awq"), cfg.precision("w4-gptq"), cfg.precision("w3")
     assert (awq.method, awq.num_bits, awq.symmetric, awq.group_size) == ("awq", 4, False, 128)
+    assert awq.calibration_seq_len == 512 and gptq.calibration_seq_len is None
+    assert cfg.calibration.seq_len == 2048
     assert (gptq.method, gptq.num_bits, gptq.symmetric, gptq.group_size) == ("gptq", 4, True, 128)
     assert (w3.method, w3.num_bits, w3.symmetric, w3.group_size) == ("gptq", 3, True, 128)
     assert not cfg.precision("fp8").needs_calibration and awq.needs_calibration

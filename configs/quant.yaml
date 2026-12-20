@@ -7,6 +7,9 @@ precisions:
   w4-awq:   # INT4, group 128, asymmetric (a zero point per group), as AWQ makes them.
     method: awq
     weights: {num_bits: 4, symmetric: false, group_size: 128}
+    # AWQ's own length (AutoAWQ's default, and llm-compressor's AWQ examples). It caches the
+    # inputs of its layers for every calibration token, which at 2048 tokens filled 23 GB of RAM.
+    calibration_seq_len: 512
   w4-gptq:  # INT4, group 128, symmetric.
     method: gptq
     weights: {num_bits: 4, symmetric: true, group_size: 128}
@@ -22,8 +25,8 @@ precisions:
 ignore: [lm_head]
 
 # Generic web text, as the tools' defaults and the GPTQ paper use; it shares no text with the
-# benchmarks. `samples` windows of `seq_len` tokens, each from a random document that is long
-# enough, drawn with `seed`.
+# benchmarks. `samples` windows of `seq_len` tokens (or a precision's `calibration_seq_len`),
+# each from a random document that is long enough, drawn with `seed`.
 calibration:
   repo: allenai/c4
   revision: 1588ec454efa1a09f29cd18ddd04fe05fc8653a2

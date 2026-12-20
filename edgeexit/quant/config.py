@@ -19,6 +19,7 @@ class Precision:
     num_bits: int | None = None  # integer weights only
     symmetric: bool | None = None
     group_size: int | None = None
+    calibration_seq_len: int | None = None  # overrides the calibration's seq_len
 
     @property
     def needs_calibration(self) -> bool:
@@ -86,9 +87,10 @@ def _precision(code: str, raw: dict[str, Any]) -> Precision:
     if method not in METHODS:
         raise ConfigError(f"precision {code}: method must be one of {METHODS}, not {method!r}")
     if method == "fp8-dynamic":
-        if "weights" in raw:
-            raise ConfigError(f"precision {code}: fp8-dynamic takes no weights settings")
+        if "weights" in raw or "calibration_seq_len" in raw:
+            raise ConfigError(f"precision {code}: fp8-dynamic takes no weights or calibration")
         return Precision(code=code, method=method)
+    seq_len = raw.get("calibration_seq_len")
     w = raw.get("weights") or {}
     bits = _positive(w.get("num_bits"), f"precision {code}: num_bits")
     if bits not in (3, 4):
@@ -101,6 +103,9 @@ def _precision(code: str, raw: dict[str, Any]) -> Precision:
         num_bits=bits,
         symmetric=w["symmetric"],
         group_size=_positive(w.get("group_size"), f"precision {code}: group_size"),
+        calibration_seq_len=None
+        if seq_len is None
+        else _positive(seq_len, f"precision {code}: calibration_seq_len"),
     )
 
 

@@ -64,16 +64,18 @@ def ids_sha256(windows: Sequence[Sequence[int]]) -> str:
     return hashlib.sha256(json.dumps([list(w) for w in windows]).encode()).hexdigest()
 
 
-def calibration(cfg: QuantConfig, tokenizer: Any) -> tuple[list[list[int]], dict[str, Any]]:
+def calibration(
+    cfg: QuantConfig, tokenizer: Any, seq_len: int
+) -> tuple[list[list[int]], dict[str, Any]]:
     cal = cfg.calibration
     texts = data.read_c4(data.fetch(cal.source))
     ids = data.calibration_windows(
-        texts, encoder(tokenizer), samples=cal.samples, seq_len=cal.seq_len, seed=cal.seed
+        texts, encoder(tokenizer), samples=cal.samples, seq_len=seq_len, seed=cal.seed
     )
     record = {
         **cal.source.as_dict(),
         "samples": cal.samples,
-        "seq_len": cal.seq_len,
+        "seq_len": seq_len,
         "seed": cal.seed,
         "selection": "random windows of random documents longer than seq_len (GPTQ's C4 draw)",
         "ids_sha256": ids_sha256(ids),
@@ -102,16 +104,20 @@ def build(args: argparse.Namespace, cfg: QuantConfig) -> int:
     for name in args.model or main_models():
         model = load_model(name)
         src = snapshot(model)
-        cal_ids = cal_record = None
+        windows: dict[int, tuple[list[list[int]], dict[str, Any]]] = {}  # by seq_len
         for code in codes:
             precision = cfg.precision(code)
             out = args.root / name / code
             if already_built(out, model, code):  # a rerun after a failure goes on from here
                 print(f"{name}: {code} is built already in {out}", flush=True)
                 continue
-            if precision.needs_calibration and cal_ids is None:
-                print(f"{name}: drawing calibration windows", flush=True)
-                cal_ids, cal_record = calibration(cfg, AutoTokenizer.from_pretrained(src))
+            cal_ids = cal_record = None
+            if precision.needs_calibration:
+                seq_len = precision.calibration_seq_len or cfg.calibration.seq_len
+                if seq_len not in windows:
+                    print(f"{name}: drawing calibration windows of {seq_len} tokens", flush=True)
+                    windows[seq_len] = calibration(cfg, AutoTokenizer.from_pretrained(src), seq_len)
+                cal_ids, cal_record = windows[seq_len]
             print(f"{name}: building {code} into {out}", flush=True)
             start = time.monotonic()
             m = build_quantized_model(
@@ -121,8 +127,8 @@ def build(args: argparse.Namespace, cfg: QuantConfig) -> int:
                 ignore=cfg.ignore,
                 model_id=model.model_id,
                 model_revision=model.revision,
-                calibration_ids=cal_ids if precision.needs_calibration else None,
-                calibration=cal_record if precision.needs_calibration else None,
+                calibration_ids=cal_ids,
+                calibration=cal_record,
             )
             print(
                 f"{name}: built {code} in {time.monotonic() - start:.0f} s, "
