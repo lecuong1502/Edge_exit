@@ -1,4 +1,4 @@
-"""Golden-file reference models for quantized checkpoints (docs/SPEC.md §6.8, issue #15)."""
+"""Golden-file reference models for quantized models (docs/SPEC.md §6.8, issue #15)."""
 
 import json
 
@@ -17,7 +17,7 @@ from edgeexit.oracle.quantized import fp8_input, reference_models, unpack_rows  
 
 
 @pytest.fixture(scope="module")
-def checkpoints(tmp_path_factory):
+def quantized(tmp_path_factory):
     root = tmp_path_factory.mktemp("quantized")
     src = tiny_model_dir(root / "bf16")
     for code in ("w4-awq", "w4-gptq", "w3", "fp8"):
@@ -37,9 +37,9 @@ def test_unpacking_follows_the_bit_stream_layout_of_compressed_tensors(bits):
 
 
 @pytest.mark.parametrize("code", ["w4-awq", "w4-gptq", "w3", "fp8"])
-def test_the_reference_holds_the_weights_transformers_decompresses(checkpoints, code):
-    m16, m32, info = reference_models(checkpoints / code)
-    hf = transformers.AutoModelForCausalLM.from_pretrained(checkpoints / code, dtype=torch.bfloat16)
+def test_the_reference_holds_the_weights_transformers_decompresses(quantized, code):
+    m16, m32, info = reference_models(quantized / code)
+    hf = transformers.AutoModelForCausalLM.from_pretrained(quantized / code, dtype=torch.bfloat16)
     ids = torch.randint(0, 512, (1, 12), generator=torch.Generator().manual_seed(0))
     with torch.no_grad():
         ours, theirs, ref = m16(ids).logits, hf(ids).logits, m32(ids).logits  # hf decompresses
@@ -54,17 +54,36 @@ def test_the_reference_holds_the_weights_transformers_decompresses(checkpoints, 
     assert (info["input_quantization"] is not None) == (code == "fp8")
 
 
-def test_fp8_input_scales_each_row_to_the_e4m3_range():
+def test_fp8_input_scales_each_row_in_bf16_to_the_e4m3_range():
     x = torch.tensor([[448.0, 1.0, -2.0], [0.0, 0.0, 0.0], [1.0, 0.3, 0.0]])
     y = fp8_input(x)
+    assert y.dtype == torch.float32
     assert torch.equal(y[0], x[0])  # s = 1: these are E4M3 values already
     assert torch.equal(y[1], x[1])  # a zero row stays zero
-    s = 1.0 / 448.0
-    assert y[2, 1] == (torch.tensor(0.3 / s).to(torch.float8_e4m3fn).float() * s)
+    s = torch.tensor(1.0, dtype=torch.bfloat16) / 448  # rounded to BF16
+    q = (torch.tensor(0.3).to(torch.bfloat16) / s).to(torch.float8_e4m3fn).to(torch.bfloat16)
+    assert y[2, 1] == (q * s).float()
 
 
-def test_golden_files_of_a_quantized_checkpoint_keep_its_exact_weights(checkpoints, tmp_path):
-    m16, m32, info = reference_models(checkpoints / "w4-gptq")
+def test_fp8_input_is_what_compressed_tensors_applies(quantized):
+    hf = transformers.AutoModelForCausalLM.from_pretrained(quantized / "fp8", dtype=torch.bfloat16)
+    with torch.no_grad():
+        hf(torch.tensor([[1, 2]]))  # decompresses the weights
+        layer = hf.model.layers[0].mlp.down_proj
+        x = (torch.randn(32, 256, generator=torch.Generator().manual_seed(0)) * 4).to(
+            torch.bfloat16
+        )
+        x[3] = 0
+        quantized_input = layer(x)
+        scheme = layer.quantization_scheme
+        scheme.input_activations, keep = None, scheme.input_activations
+        ours = layer(fp8_input(x))
+        scheme.input_activations = keep
+    assert torch.equal(quantized_input, ours)
+
+
+def test_golden_files_of_a_quantized_model_keep_its_exact_weights(quantized, tmp_path):
+    m16, m32, info = reference_models(quantized / "w4-gptq")
     index = generate_golden(
         m16,
         {"p": [1, 2, 3, 4]},
@@ -72,7 +91,7 @@ def test_golden_files_of_a_quantized_checkpoint_keep_its_exact_weights(checkpoin
         provenance={"model_id": "test/tiny", "model_revision": "a" * 40},
         threads=2,
         reference=m32,
-        weights=info["weights"],
+        weights_dtype=info["weights"],
     )
     params = {t["param_name"]: t for c in index["cases"] for t in c["tensors"] if "param_name" in t}
     assert params["model.layers.0.self_attn.q_proj.weight"]["dtype"] == "f32"
@@ -82,16 +101,19 @@ def test_golden_files_of_a_quantized_checkpoint_keep_its_exact_weights(checkpoin
     assert on_disk["reference"]["weights_dtype"].startswith("dequantized")
 
 
-def test_the_oracle_cli_writes_golden_files_for_a_checkpoint(checkpoints, tmp_path, monkeypatch):
+def test_the_oracle_cli_writes_golden_files_for_a_quantized_model(quantized, tmp_path, monkeypatch):
     import edgeexit.oracle.__main__ as cli
 
     # The toy tokenizer knows none of the prompts' words; the prompts' ids are not under test.
     monkeypatch.setattr(cli, "tokenize_prompts", lambda _tok: {p: [1, 2, 3] for p in cli.PROMPTS})
     out = tmp_path / "golden"
-    oracle_main(["--checkpoint", str(checkpoints / "fp8"), "--out", str(out), "--threads", "2"])
+    oracle_main(["--quantized", str(quantized / "fp8"), "--out", str(out), "--threads", "2"])
     index = json.loads((out / "index.json").read_text())
     assert index["precision"] == "fp8" and index["model_id"] == "test/tiny"
     assert index["quantization"]["input_quantization"].startswith("dynamic per-token FP8")
-    assert {c["name"] for c in index["cases"]} >= {"q_proj", "mlp", "model/plain"}
+    cases = {c["name"]: c for c in index["cases"]}
+    assert set(cases) >= {"q_proj", "mlp", "model/plain"}
+    assert cases["q_proj"]["attrs"]["input_quantization"].startswith("dynamic per-token FP8")
+    assert "input_quantization" not in cases["rmsnorm"]["attrs"]
     with pytest.raises(SystemExit, match="manifest"):
-        oracle_main(["--checkpoint", str(checkpoints / "fp8"), "--revision", "main"])
+        oracle_main(["--quantized", str(quantized / "fp8"), "--revision", "main"])

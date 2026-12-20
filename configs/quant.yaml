@@ -1,4 +1,4 @@
-# Quantized checkpoints for the main matrix (docs/SPEC.md §4.2, issue #15), built with
+# Quantized models for the main matrix (docs/SPEC.md §4.2, issue #15), built with
 # llm-compressor by `python -m edgeexit.quant build`, and their perplexity check.
 
 # The precision codes of `nanoinfer generate --precision`. Each quantizes every Linear layer of

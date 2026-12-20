@@ -7,7 +7,7 @@ from pathlib import Path
 from typing import Any
 
 from edgeexit.paths import CONFIG_DIR
-from edgeexit.runspec.config import ConfigError, _is_revision, _load_yaml
+from edgeexit.runspec.config import ConfigError, is_revision, load_yaml
 
 METHODS = ("awq", "gptq", "fp8-dynamic")
 
@@ -67,7 +67,7 @@ class QuantConfig:
 
 
 def _source(raw: dict[str, Any], where: str) -> Source:
-    if not _is_revision(raw.get("revision")):
+    if not is_revision(raw.get("revision")):
         raise ConfigError(f"{where}.revision must be a 40-character commit hash")
     try:
         return Source(repo=str(raw["repo"]), revision=raw["revision"], file=str(raw["file"]))
@@ -105,7 +105,7 @@ def _precision(code: str, raw: dict[str, Any]) -> Precision:
 
 
 def load_quant_config(path: Path = CONFIG_DIR / "quant.yaml") -> QuantConfig:
-    raw = _load_yaml(path)
+    raw = load_yaml(path)
     try:
         cal, ppl = raw["calibration"], raw["perplexity"]
         precisions = {code: _precision(code, p) for code, p in raw["precisions"].items()}

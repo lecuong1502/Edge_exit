@@ -660,7 +660,8 @@ def generate_golden(
     provenance: Mapping[str, Any],
     threads: int,
     reference: PreTrainedModel | None = None,
-    weights: str = "bfloat16",
+    weights_dtype: str = "bfloat16",
+    linear_attrs: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Write every op case and one model case per prompt to ``out``; return the index.
 
@@ -670,8 +671,9 @@ def generate_golden(
 
     ``reference`` is the FP32 reference model, by default ``model`` upcast exactly. A quantized
     checkpoint passes its own (``edgeexit.oracle.quantized``), whose dequantized weights BF16
-    cannot hold; the parameter files then come from it, in FP32 where they must. ``weights``
-    describes the weights for the index.
+    cannot hold; the parameter files then come from it, in FP32 where they must.
+    ``weights_dtype`` describes the weights for the index, and ``linear_attrs`` are added to the
+    attrs of the cases whose layers are quantized (``linear`` and ``mlp``).
     """
     out = Path(out)
     if out.exists() and any(out.iterdir()):
@@ -703,6 +705,9 @@ def generate_golden(
 
         with torch.inference_mode():
             cases = _op_cases(model, m32, param_name) + _model_cases(model, m32, prompts)
+            for case in cases:
+                if case.op in ("linear", "mlp"):
+                    case.attrs = {**case.attrs, **(linear_attrs or {})}
             index_cases = _write_cases(cases, out, params)
     finally:
         torch.set_num_threads(prev_threads)
@@ -718,7 +723,7 @@ def generate_golden(
         "reference": {
             "framework": "transformers",
             "device": "cpu",
-            "weights_dtype": weights,
+            "weights_dtype": weights_dtype,
             "compute_dtype": "float32",
             "attn_implementation": "eager",
             "torch_num_threads": threads,

@@ -1,7 +1,7 @@
-"""Build one quantized checkpoint with llm-compressor (docs/SPEC.md §4.2, issue #15).
+"""Build one quantized model with llm-compressor (docs/SPEC.md §4.2, issue #15).
 
 The output is a Hugging Face model directory in llm-compressor's compressed-tensors format,
-with the source's tokenizer and a ``manifest.json`` of kind ``checkpoint``. The manifest
+with the source's tokenizer and a ``manifest.json`` of kind ``quantized_model``. The manifest
 records the tool and its version, the method and the quantization settings as written into
 ``config.json``, the calibration data, and the dtype the LM head was left at, read from the
 weight files themselves (Part G depends on it: RESEARCH_PLAN.md §6.3).
@@ -34,26 +34,26 @@ def safetensors_header(path: Path) -> dict[str, Any]:
         return json.loads(f.read(size))
 
 
-def lm_head_dtype(checkpoint: Path) -> str:
-    """The dtype of the LM head's weights in ``checkpoint``, as stored.
+def lm_head_dtype(model_dir: Path) -> str:
+    """The dtype of the LM head's weights in ``model_dir``, as stored.
 
     A tied LM head is the embedding matrix. An integer-quantized one is ``int<bits>``.
     """
     tensors: dict[str, Any] = {}
-    for f in sorted(checkpoint.glob("*.safetensors")):
+    for f in sorted(model_dir.glob("*.safetensors")):
         tensors.update(safetensors_header(f))
-    config = json.loads((checkpoint / "config.json").read_text())
+    config = json.loads((model_dir / "config.json").read_text())
     if "lm_head.weight" in tensors:
         return _DTYPES[tensors["lm_head.weight"]["dtype"]]
     if "lm_head.weight_packed" in tensors:
         groups = config["quantization_config"]["config_groups"].values()
         bits = {g["weights"]["num_bits"] for g in groups}
         if len(bits) != 1:
-            raise ValueError(f"{checkpoint}: cannot tell the LM head's bits among {bits}")
+            raise ValueError(f"{model_dir}: cannot tell the LM head's bits among {bits}")
         return f"int{bits.pop()}"
     if config.get("tie_word_embeddings") and "model.embed_tokens.weight" in tensors:
         return _DTYPES[tensors["model.embed_tokens.weight"]["dtype"]]
-    raise ValueError(f"{checkpoint}: found no LM head weights")
+    raise ValueError(f"{model_dir}: found no LM head weights")
 
 
 def recipe(precision: Precision, ignore: Sequence[str]) -> Any:
@@ -88,7 +88,7 @@ def _versions() -> dict[str, str]:
     return versions
 
 
-def build_checkpoint(
+def build_quantized_model(
     model_dir: Path,
     out: Path,
     precision: Precision,
@@ -139,7 +139,7 @@ def build_checkpoint(
 
     config = json.loads((partial / "config.json").read_text())
     manifest = new_manifest(
-        "checkpoint",
+        "quantized_model",
         model_id=model_id,
         model_revision=model_revision,
         precision=precision.code,

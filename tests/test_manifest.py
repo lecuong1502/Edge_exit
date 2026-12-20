@@ -49,7 +49,7 @@ def test_round_trip_records_schema_and_file_hashes(tmp_path):
 def test_kinds_match_the_spec():
     assert KINDS == (
         "runspec",
-        "checkpoint",
+        "quantized_model",
         "traces",
         "signals",
         "answers",
@@ -58,7 +58,7 @@ def test_kinds_match_the_spec():
     )
 
 
-def test_a_checkpoint_manifest_records_how_it_was_quantized(tmp_path):
+def test_a_quantized_model_manifest_records_how_it_was_quantized(tmp_path):
     fields = {
         "model_id": "org/model",
         "model_revision": "a" * 40,
@@ -70,10 +70,10 @@ def test_a_checkpoint_manifest_records_how_it_was_quantized(tmp_path):
         "libraries": {"torch": "2.15.0"},
     }
     (tmp_path / "model.safetensors").write_bytes(b"x")
-    write_manifest(tmp_path, new_manifest("checkpoint", **fields), files=["model.safetensors"])
-    assert read_manifest(tmp_path, kind="checkpoint")["quantization"]["method"] == "gptq"
+    write_manifest(tmp_path, new_manifest("quantized_model", **fields), files=["model.safetensors"])
+    assert read_manifest(tmp_path, kind="quantized_model")["quantization"]["method"] == "gptq"
     with pytest.raises(ManifestError, match="quantization"):
-        new_manifest("checkpoint", **{k: v for k, v in fields.items() if k != "quantization"})
+        new_manifest("quantized_model", **{k: v for k, v in fields.items() if k != "quantization"})
 
 
 def test_new_manifest_rejects_unknown_kind_and_missing_fields():

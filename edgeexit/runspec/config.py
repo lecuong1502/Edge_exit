@@ -17,7 +17,7 @@ class ConfigError(ValueError):
     """A config file is missing, malformed, or inconsistent."""
 
 
-def _load_yaml(path: Path) -> dict[str, Any]:
+def load_yaml(path: Path) -> dict[str, Any]:
     try:
         data = yaml.safe_load(path.read_text())
     except FileNotFoundError as e:
@@ -27,7 +27,7 @@ def _load_yaml(path: Path) -> dict[str, Any]:
     return data
 
 
-def _is_revision(value: object) -> bool:
+def is_revision(value: object) -> bool:
     return isinstance(value, str) and len(value) == 40 and all(c in string.hexdigits for c in value)
 
 
@@ -96,10 +96,10 @@ def load_model(name: str, config_dir: Path = CONFIG_DIR) -> ModelConfig:
     path = config_dir / "models" / f"{name}.yaml"
     if not path.exists():
         raise ConfigError(f"no model config {name!r}; known: {model_names(config_dir)}")
-    raw = _load_yaml(path)
+    raw = load_yaml(path)
     if raw.get("name") != name:
         raise ConfigError(f"{path}: name {raw.get('name')!r} must match the file name")
-    if not _is_revision(raw.get("revision")):
+    if not is_revision(raw.get("revision")):
         raise ConfigError(f"{path}: revision must be a 40-character commit hash")
     if raw.get("role") not in ("main", "extension"):
         raise ConfigError(f"{path}: role must be main or extension")
@@ -135,11 +135,11 @@ BENCHMARK_FORMATS = ("math500", "gsm8k", "aime", "gpqa")
 
 
 def load_benchmarks(path: Path = CONFIG_DIR / "benchmarks.yaml") -> dict[str, BenchmarkConfig]:
-    raw = _load_yaml(path)
+    raw = load_yaml(path)
     prompts = raw.get("prompts", {})
     out = {}
     for name, b in raw.get("benchmarks", {}).items():
-        if not _is_revision(b.get("revision")):
+        if not is_revision(b.get("revision")):
             raise ConfigError(f"{path}: {name}.revision must be a 40-character commit hash")
         if b.get("format") not in BENCHMARK_FORMATS:
             raise ConfigError(f"{path}: {name}.format must be one of {BENCHMARK_FORMATS}")
@@ -222,7 +222,7 @@ def _strings(path: Path, raw: dict[str, Any], key: str) -> list[InsertedString]:
 
 
 def load_runspec_config(path: Path = CONFIG_DIR / "runspec.yaml") -> RunSpecConfig:
-    raw = _load_yaml(path)
+    raw = load_yaml(path)
     cues = []
     for c in raw.get("cues", []):
         if c.get("match") not in ("word", "substring"):

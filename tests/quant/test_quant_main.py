@@ -10,7 +10,7 @@ def test_builds_the_main_matrix_by_default():
     assert main_models() == ["openreasoning-nemotron-1.5b", "qwen3-1.7b", "r1-distill-qwen-1.5b"]
 
 
-def test_perplexity_refuses_a_missing_checkpoint_before_any_slow_step(tmp_path):
+def test_perplexity_refuses_a_missing_quantized_model_before_any_slow_step(tmp_path):
     with pytest.raises(FileNotFoundError, match="w4-gptq"):
         main(
             [

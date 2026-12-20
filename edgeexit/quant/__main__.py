@@ -1,16 +1,16 @@
-"""Build the quantized checkpoints of the main matrix, and check their perplexity (issue #15).
+"""Build the quantized models of the main matrix, and check their perplexity (issue #15).
 
     uv run --group quant --group ml python -m edgeexit.quant build [--model NAME ...]
         [--precision CODE ...] [--root DIR]
     uv run --group quant --group ml python -m edgeexit.quant perplexity [--model NAME ...]
         [--precision CODE ...] [--root DIR] [--out DIR]
 
-``build`` writes ``<root>/<model>/<precision>/`` (default root: ``data/checkpoints``) for each
+``build`` writes ``<root>/<model>/<precision>/`` (default root: ``data/quantized``) for each
 model (default: every main-matrix model) and precision of ``configs/quant.yaml``.
 
-``perplexity`` scores each model's BF16 snapshot and its built checkpoints over the sources of
+``perplexity`` scores each model's BF16 snapshot and its quantized models over the sources of
 ``configs/quant.yaml``, and writes ``results.json`` into a new run directory under
-``data/quant/perplexity/``, named by its run ID. It also prints the table as Markdown.
+``data/perplexity/``, named by its run ID. It also prints the table as Markdown.
 """
 
 from __future__ import annotations
@@ -34,8 +34,8 @@ from edgeexit.quant.config import QuantConfig, load_quant_config
 from edgeexit.runspec.config import ModelConfig, load_model, model_names
 
 BF16 = "bf16"
-CHECKPOINT_ROOT = DATA_DIR / "checkpoints"
-PERPLEXITY_ROOT = DATA_DIR / "quant" / "perplexity"
+QUANTIZED_ROOT = DATA_DIR / "quantized"
+PERPLEXITY_ROOT = DATA_DIR / "perplexity"
 
 
 def main_models() -> list[str]:
@@ -84,7 +84,7 @@ def calibration(cfg: QuantConfig, tokenizer: Any) -> tuple[list[list[int]], dict
 def build(args: argparse.Namespace, cfg: QuantConfig) -> int:
     from transformers import AutoTokenizer
 
-    from edgeexit.quant.build import build_checkpoint
+    from edgeexit.quant.build import build_quantized_model
 
     codes = args.precision or list(cfg.precisions)
     for name in args.model or main_models():
@@ -99,7 +99,7 @@ def build(args: argparse.Namespace, cfg: QuantConfig) -> int:
                 cal_ids, cal_record = calibration(cfg, AutoTokenizer.from_pretrained(src))
             print(f"{name}: building {code} into {out}", flush=True)
             start = time.monotonic()
-            m = build_checkpoint(
+            m = build_quantized_model(
                 src,
                 out,
                 precision,
@@ -159,13 +159,15 @@ def perplexity(args: argparse.Namespace, cfg: QuantConfig) -> int:
 
     codes = args.precision or [BF16, *cfg.precisions]
     names = args.model or main_models()
-    # Every checkpoint must exist before the first slow step.
+    # Every quantized model must exist before the first slow step.
     for name in names:
         for code in codes:
             if code != BF16:
                 cfg.precision(code)
                 if not (args.root / name / code / MANIFEST_NAME).exists():
-                    raise FileNotFoundError(f"no checkpoint {args.root / name / code}; build it")
+                    raise FileNotFoundError(
+                        f"no quantized model {args.root / name / code}; build it"
+                    )
     commit = repo_commit()
     run_id = f"ppl-{datetime.now():%Y%m%d-%H%M%S}-{commit[:7]}"
     out = (args.out or PERPLEXITY_ROOT) / run_id
@@ -181,7 +183,7 @@ def perplexity(args: argparse.Namespace, cfg: QuantConfig) -> int:
                 path = args.root / name / code
                 read_manifest(
                     path,
-                    kind="checkpoint",
+                    kind="quantized_model",
                     expect={
                         "model_id": model_cfg.model_id,
                         "model_revision": model_cfg.revision,
@@ -197,8 +199,8 @@ def perplexity(args: argparse.Namespace, cfg: QuantConfig) -> int:
                 "model_id": model_cfg.model_id,
                 "model_revision": model_cfg.revision,
                 "precision": code,
-                "checkpoint": str(path),
-                "checkpoint_manifest_sha256": manifest_sha,
+                "path": str(path),
+                "manifest_sha256": manifest_sha,
             }
             for source, w in windows.items():
                 row[source] = {**score(model, w), "ids_sha256": ids_sha256(w)}
@@ -252,7 +254,7 @@ def main(argv: list[str] | None = None) -> int:
         p = sub.add_parser(command)
         p.add_argument("--model", action="append", help="model config name (repeatable)")
         p.add_argument("--precision", action="append", help="precision code (repeatable)")
-        p.add_argument("--root", type=Path, default=CHECKPOINT_ROOT, help="checkpoint root")
+        p.add_argument("--root", type=Path, default=QUANTIZED_ROOT, help="quantized model root")
         if command == "perplexity":
             p.add_argument("--out", type=Path, help=f"run directory parent ({PERPLEXITY_ROOT})")
     args = parser.parse_args(argv)

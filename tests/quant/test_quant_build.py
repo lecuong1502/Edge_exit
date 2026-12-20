@@ -1,4 +1,4 @@
-"""Quantized checkpoints built with llm-compressor (docs/SPEC.md §4.2, issue #15)."""
+"""Quantized models built with llm-compressor (docs/SPEC.md §4.2, issue #15)."""
 
 import json
 
@@ -9,7 +9,7 @@ torch = pytest.importorskip("torch")
 transformers = pytest.importorskip("transformers")
 
 from edgeexit.manifest import read_manifest  # noqa: E402
-from edgeexit.quant.build import build_checkpoint, lm_head_dtype, safetensors_header  # noqa: E402
+from edgeexit.quant.build import build_quantized_model, lm_head_dtype, safetensors_header  # noqa: E402
 from edgeexit.quant.config import load_quant_config  # noqa: E402
 
 VOCAB = 512
@@ -59,7 +59,7 @@ def build(src, out, code, **overrides):
         "calibration": CALIBRATION if precision.needs_calibration else None,
     }
     kwargs.update(overrides)
-    return build_checkpoint(src, out, precision, **kwargs)
+    return build_quantized_model(src, out, precision, **kwargs)
 
 
 @pytest.fixture(scope="module")
@@ -81,7 +81,9 @@ def test_builds_each_precision_with_a_manifest_and_a_bf16_lm_head(
 ):
     out = tmp_path / code
     build(src, out, code)
-    m = read_manifest(out, kind="checkpoint", expect={"precision": code, "lm_head_dtype": "bf16"})
+    m = read_manifest(
+        out, kind="quantized_model", expect={"precision": code, "lm_head_dtype": "bf16"}
+    )
     assert m["quantization"]["tool"] == "llmcompressor" and m["quantization"]["method"] == method
     group = m["quantization"]["quantization_config"]["config_groups"]["group_0"]
     assert group["weights"]["num_bits"] == bits and m["quantization"]["ignore"] == ["lm_head"]

@@ -1,13 +1,13 @@
 """Regenerate every golden file for one model (docs/SPEC.md §6.8).
 
     uv run --group ml python -m edgeexit.oracle [--model ID] [--revision REV] [--out DIR]
-    uv run --group ml python -m edgeexit.oracle --checkpoint DIR [--out DIR]
+    uv run --group ml python -m edgeexit.oracle --quantized DIR [--out DIR]
 
 Downloads the checkpoint into the Hugging Face cache if needed, tokenizes the fixed prompts
 below, and writes op cases and model cases under ``data/golden/<org>--<name>/``.
 
-``--checkpoint`` takes a quantized checkpoint built by ``edgeexit.quant`` instead, and writes
-``data/golden/<org>--<name>--<precision>/``. Its reference uses the checkpoint's dequantized
+``--quantized`` takes a quantized model built by ``edgeexit.quant`` instead, and writes
+``data/golden/<org>--<name>--<precision>/``. Its reference uses the model's dequantized
 weights (``edgeexit/oracle/quantized.py``).
 """
 
@@ -64,9 +64,9 @@ def main(argv: list[str] | None = None) -> int:
         "main for other models)",
     )
     parser.add_argument(
-        "--checkpoint",
+        "--quantized",
         type=Path,
-        help="a quantized checkpoint built by edgeexit.quant, instead of --model",
+        help="a quantized model built by edgeexit.quant, instead of --model",
     )
     parser.add_argument("--out", type=Path, help="output directory (default: data/golden/...)")
     parser.add_argument("--threads", type=int, default=DEFAULT_THREADS, help="torch CPU threads")
@@ -76,7 +76,7 @@ def main(argv: list[str] | None = None) -> int:
         help="replace an existing golden set: write a new one beside it, then swap it in",
     )
     args = parser.parse_args(argv)
-    if args.checkpoint is not None:
+    if args.quantized is not None:
         return _quantized(args, argv)
     revision = args.revision or (DEFAULT_REVISION if args.model == DEFAULT_MODEL else "main")
 
@@ -133,19 +133,19 @@ def _quantized(args: argparse.Namespace, argv: list[str] | None) -> int:
     from edgeexit.oracle.quantized import reference_models
 
     if args.revision is not None or args.model != DEFAULT_MODEL:
-        raise SystemExit("--checkpoint takes its model from the checkpoint's manifest")
-    ckpt = args.checkpoint
-    manifest = read_manifest(ckpt, kind="checkpoint")
+        raise SystemExit("--quantized takes its model ID and revision from its manifest")
+    model_dir = args.quantized
+    manifest = read_manifest(model_dir, kind="quantized_model")
     out = args.out or default_output_dir(f"{manifest['model_id']}--{manifest['precision']}")
-    tokenizer = AutoTokenizer.from_pretrained(ckpt)
-    m16, m32, info = reference_models(ckpt)
+    tokenizer = AutoTokenizer.from_pretrained(model_dir)
+    m16, m32, info = reference_models(model_dir)
     prompts = tokenize_prompts(tokenizer)
     provenance = {
         "model_id": manifest["model_id"],
         "model_revision": manifest["model_revision"],
         "precision": manifest["precision"],
         "checkpoint_sha256": manifest["checkpoint_sha256"],
-        "checkpoint_manifest_sha256": file_sha256(ckpt / MANIFEST_NAME),
+        "manifest_sha256": file_sha256(model_dir / MANIFEST_NAME),
         "quantization": {**manifest["quantization"], **info},
         "prompts": {
             name: {"text": text, "chat_template": chat, "num_tokens": len(prompts[name])}
@@ -153,7 +153,16 @@ def _quantized(args: argparse.Namespace, argv: list[str] | None) -> int:
         },
         "command": "python -m edgeexit.oracle " + " ".join(argv or sys.argv[1:]),
     }
-    return _write(args, m16, prompts, out, provenance, reference=m32, weights=info["weights"])
+    return _write(
+        args,
+        m16,
+        prompts,
+        out,
+        provenance,
+        reference=m32,
+        weights_dtype=info["weights"],
+        linear_attrs={"input_quantization": info["input_quantization"]},
+    )
 
 
 if __name__ == "__main__":

@@ -1,6 +1,6 @@
-"""Perplexity of a checkpoint over token windows (configs/quant.yaml, issue #15).
+"""Perplexity of a model over token windows (configs/quant.yaml, issue #15).
 
-Hugging Face Transformers runs the checkpoint: a compressed-tensors checkpoint is loaded with
+Hugging Face Transformers runs the model: a compressed-tensors model is loaded with
 its weights decompressed to BF16, and an FP8 one also quantizes each Linear layer's input to
 FP8 per token, as its config asks. The LM head runs over a few positions at a time, so that
 the logits of a 2048-token window of a 152K vocabulary need not fit at once.
