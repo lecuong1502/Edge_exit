@@ -1,9 +1,12 @@
-// The Qwen2 graph with W4 and W3 linear layers on a tiny random model (label "gpu"). The real
+// The Qwen2 graph with quantized linear layers on a tiny random model (label "gpu"). The real
 // models are in qwen2_test.cpp and kernels/quantized_layers_test.cpp.
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <cmath>
+#include <cstring>
 #include <numeric>
+#include <ostream>
 #include <string>
 #include <vector>
 
@@ -46,9 +49,12 @@ class QuantizedModel : public ::testing::TestWithParam<const char*> {
   }();
 };
 
+// Its inputs are not quantized, so the BF16 twin computes the same function.
+using IntegerModel = QuantizedModel;
+
 // The BF16 twin holds the same weights exactly, so only the order of the sums differs. A layout
 // or packing mistake anywhere in the graph would change the logits by far more.
-TEST_P(QuantizedModel, ComputesWhatItsDequantizedTwinDoes) {
+TEST_P(IntegerModel, ComputesWhatItsDequantizedTwinDoes) {
   const QuantizedPair dirs = write_quantized_pair("twin", GetParam());
   Qwen2 quantized(load_qwen2(dirs.quantized), 64), bf16(load_qwen2(dirs.bf16), 64);
   const auto got = logits(quantized, ids_, kMaxRows), want = logits(bf16, ids_, kMaxRows);
@@ -84,10 +90,77 @@ TEST_P(QuantizedModel, KnowsItsSizeBeforeUploadingAndIsSmallerThanBf16) {
   const QuantizedPair dirs = write_quantized_pair("size", GetParam());
   const std::size_t bytes = nanoinfer::model::qwen2_weight_bytes(dirs.quantized);
   EXPECT_EQ(bytes, load_qwen2(dirs.quantized).storage.allocated_bytes());
-  EXPECT_LT(bytes, nanoinfer::model::qwen2_weight_bytes(dirs.bf16) / 2);
+  EXPECT_LT(bytes, nanoinfer::model::qwen2_weight_bytes(dirs.bf16) * 2 / 3);
 }
 
-INSTANTIATE_TEST_SUITE_P(Tiny, QuantizedModel, ::testing::Values("w4-awq", "w4-gptq", "w3"),
+// Where the graph must quantize the input of FP8 layers. The golden tolerances are too wide to
+// tell, so this makes one channel of that input so large that every other one is quantized to
+// exactly 0, and gives the layers no weight on that channel: they must then act as if all their
+// weights were 0.
+struct InputSite {
+  const char* name;
+  const char* loud;  // The tensor of layer 0 that makes channel 0 of the input large.
+  std::vector<const char*> readers;
+  std::vector<int> loud_channels;
+};
+void PrintTo(const InputSite& site, std::ostream* os) { *os << site.name; }
+
+class Fp8InputSite : public ::testing::TestWithParam<InputSite> {
+ protected:
+  // The logits with the loud channel or without it, and with the readers' weights or without them.
+  std::vector<float> run(bool loud, bool readers_are_zero) const {
+    const InputSite& site = GetParam();
+    const auto dirs = write_quantized_pair("fp8_input_site", "fp8", [&](auto& tensors) {
+      for (FakeTensor& t : tensors) {
+        if (loud && t.name == std::string("model.layers.0.") + site.loud) {
+          const Bf16 huge = nanoinfer::kernels::to_bf16(0x1p60f);
+          std::memcpy(t.data.data(), &huge, sizeof huge);
+        }
+        for (const char* reader : site.readers) {
+          if (t.name != std::string("model.layers.0.") + reader + ".weight") continue;
+          const std::int64_t in = t.shape[1];
+          for (std::size_t i = 0; i < t.data.size(); ++i) {
+            const bool is_loud =
+                std::ranges::count(site.loud_channels, static_cast<int>(i % in)) != 0;
+            if (readers_are_zero || is_loud) t.data[i] = 0;
+          }
+        }
+      }
+    });
+    Qwen2 m(load_qwen2(dirs.quantized), 64);
+    std::vector<std::int32_t> ids(20);
+    std::iota(ids.begin(), ids.end(), 30);
+    return logits(m, ids, kMaxRows);
+  }
+};
+
+TEST_P(Fp8InputSite, IsQuantized) {
+  const auto got = run(/*loud=*/true, /*readers_are_zero=*/false);
+  for (const float v : got) ASSERT_TRUE(std::isfinite(v));
+  EXPECT_TRUE(same_bits(got, run(true, true)));
+  // It is the quantization that silences the readers: without the loud channel they do matter.
+  EXPECT_FALSE(same_bits(run(false, false), run(false, true)));
+}
+
+INSTANTIATE_TEST_SUITE_P(
+    Tiny, Fp8InputSite,
+    ::testing::Values(
+        InputSite{"qkv",
+                  "input_layernorm.weight",
+                  {"self_attn.q_proj", "self_attn.k_proj", "self_attn.v_proj"},
+                  {0}},
+        // Heads 0 and 1 share the first KV head, so channel 0 of V reaches channels 0 and 32.
+        InputSite{"o", "self_attn.v_proj.weight_scale", {"self_attn.o_proj"}, {0, 32}},
+        InputSite{"gate_and_up",
+                  "post_attention_layernorm.weight",
+                  {"mlp.gate_proj", "mlp.up_proj"},
+                  {0}},
+        InputSite{"down", "mlp.up_proj.weight_scale", {"mlp.down_proj"}, {0}}),
+    [](const auto& info) { return std::string(info.param.name); });
+
+INSTANTIATE_TEST_SUITE_P(Tiny, IntegerModel, ::testing::Values("w4-awq", "w4-gptq", "w3"),
+                         precision_name);
+INSTANTIATE_TEST_SUITE_P(Tiny, QuantizedModel, ::testing::Values("w4-awq", "w4-gptq", "w3", "fp8"),
                          precision_name);
 
 }  // namespace

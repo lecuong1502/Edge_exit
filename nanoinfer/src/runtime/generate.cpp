@@ -73,6 +73,8 @@ std::string_view describe(model::WeightFormat format) {
       return "W4 weights with zero points";
     case model::WeightFormat::kW3:
       return "W3 weights";
+    case model::WeightFormat::kFp8:
+      return "FP8 weights";
   }
   throw std::logic_error("unknown weight format");
 }
@@ -82,9 +84,9 @@ model::WeightFormat weight_format(const std::string& precision) {
   if (precision == "w4-awq") return model::WeightFormat::kW4ZeroPoints;
   if (precision == "w4-gptq") return model::WeightFormat::kW4;
   if (precision == "w3") return model::WeightFormat::kW3;
+  if (precision == "fp8") return model::WeightFormat::kFp8;
   throw std::runtime_error("precision '" + precision +
-                           "' is not supported yet: only bf16, w4-awq, w4-gptq, and w3 (FP8 comes "
-                           "with #18)");
+                           "' is not supported: only bf16, fp8, w4-awq, w4-gptq, and w3");
 }
 
 // Checks that the weights are of the precision asked for, and reads a quantized model's manifest;

@@ -1,6 +1,7 @@
 """Golden-file reference models for quantized models (docs/SPEC.md §6.8, issue #15)."""
 
 import json
+from pathlib import Path
 
 import numpy as np
 import pytest
@@ -13,7 +14,12 @@ from test_quant_build import build, tiny_model_dir  # noqa: E402
 
 from edgeexit.oracle.__main__ import main as oracle_main  # noqa: E402
 from edgeexit.oracle.generate import generate_golden  # noqa: E402
-from edgeexit.oracle.quantized import fp8_input, reference_models, unpack_rows  # noqa: E402
+from edgeexit.oracle.quantized import (  # noqa: E402
+    fp8_input,
+    fp8_input_fixture,
+    reference_models,
+    unpack_rows,
+)
 
 
 @pytest.fixture(scope="module")
@@ -63,6 +69,11 @@ def test_fp8_input_scales_each_row_in_bf16_to_the_e4m3_range():
     s = torch.tensor(1.0, dtype=torch.bfloat16) / 448  # rounded to BF16
     q = (torch.tensor(0.3).to(torch.bfloat16) / s).to(torch.float8_e4m3fn).to(torch.bfloat16)
     assert y[2, 1] == (q * s).float()
+
+
+def test_the_committed_fp8_input_fixture_is_what_the_oracle_writes():
+    path = Path(__file__).parents[2] / "nanoinfer/tests/data/fp8_input.json"
+    assert path.read_text() == fp8_input_fixture()
 
 
 def test_fp8_input_is_what_compressed_tensors_applies(quantized):

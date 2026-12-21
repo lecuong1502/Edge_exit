@@ -137,6 +137,10 @@ LinearWeights linear_weights(const DeviceWeights& s, const ModelConfig& c, const
       w.weight = s.at(layer + ".weight_packed");
       w.groups = s.at(layer + ".weight_scale");
       break;
+    case WeightFormat::kFp8:
+      w.weight = s.at(layer + ".weight");
+      w.groups = s.at(layer + ".weight_scale");
+      break;
   }
   if (bias) w.bias = s.at(layer + ".bias");
   return w;
@@ -162,6 +166,7 @@ Qwen2Weights load_qwen2(const std::filesystem::path& model_dir) {
           groups = w4_groups(files, spec.name.substr(0, spec.name.size() - kW4GroupsSuffix.size()));
           return std::as_bytes(std::span(groups));
         }
+        if (spec.dtype == io::DType::kF8E4M3) check_fp8_weight(files.at(spec.name), spec.name);
         return files.at(spec.name).data;
       });
 

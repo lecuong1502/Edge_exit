@@ -2,8 +2,10 @@
 
 // SiLU-gated MLP: y = down @ (silu(gate @ x) * (up @ x)).
 //
-// Determinism: three gemv() calls (see gemv.h, gemv_w4.h, and gemv_w3.h) and one elementwise step
-// with no reductions. The gate and up outputs, and their gated product, are rounded to BF16.
+// Determinism: three gemv() calls (see the header of each format in linear.h) and one
+// elementwise step with no reductions. The gate and up outputs, and their gated product, are
+// rounded to BF16. FP8 layers read quantized inputs (fp8_input.h): x once for gate and up, and the
+// gated product for down.
 
 #include <cstddef>
 
@@ -18,11 +20,12 @@ struct MlpWeights {
   AnyLinear down;  // intermediate -> hidden
 };
 
-// BF16 values of scratch that mlp() needs.
+// BF16 values of scratch that mlp() needs; `quantized_input` as quantizes_input() says.
+std::size_t mlp_scratch_size(int hidden, int intermediate, bool quantized_input, int rows);
 std::size_t mlp_scratch_size(const MlpWeights& w, int rows);
 
 // x, y: [rows, hidden]; 1 <= rows <= kMaxRows. x and scratch must be 16-byte aligned, and the
-// sizes what the layers' formats need (gemv.h, gemv_w4.h, gemv_w3.h).
+// sizes what the layers' formats need (linear.h).
 void mlp(const MlpWeights& w, const Bf16* x, int rows, Bf16* scratch, Bf16* y, cudaStream_t stream);
 
 }  // namespace nanoinfer::kernels

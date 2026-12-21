@@ -414,14 +414,14 @@ TEST_F(Generate, RefusesToResumeARunWithOtherSettings) {
   EXPECT_EQ(lines(o.out_dir / "traces.jsonl").size(), 2u);
 }
 
-TEST_F(Generate, RefusesAPrecisionItCannotRunYet) {
+TEST_F(Generate, RefusesAPrecisionItDoesNotKnow) {
   GenerateOptions o = options();
-  o.precision = "fp8";
-  EXPECT_NE(error_of(o).find("'fp8' is not supported yet"), std::string::npos) << error_of(o);
+  o.precision = "int8";
+  EXPECT_NE(error_of(o).find("'int8' is not supported"), std::string::npos) << error_of(o);
   EXPECT_FALSE(fs::exists(o.out_dir));
 }
 
-// T3 with quantized weights through the CLI path (#16, #17), and what the manifest says of the
+// T3 with quantized weights through the CLI path (#16, #17, #18), and what the manifest says of the
 // model.
 TEST_F(Generate, RunsAQuantizedModelWithTheSameTracesAtEveryBatchSize) {
   FakeRunSpec five;
@@ -433,7 +433,7 @@ TEST_F(Generate, RunsAQuantizedModelWithTheSameTracesAtEveryBatchSize) {
                     ", 3], \"meta\": {}}\n";
   }
   const fs::path spec_dir = write_run_spec("gen_quantized_spec", five);
-  for (const std::string precision : {"w4-awq", "w4-gptq", "w3"}) {
+  for (const std::string precision : {"w4-awq", "w4-gptq", "w3", "fp8"}) {
     SCOPED_TRACE(precision);
     const QuantizedPair pair = write_quantized_pair("gen_quantized", precision);
     std::vector<std::string> files;
@@ -481,6 +481,8 @@ TEST_F(Generate, RefusesWeightsOfAnotherPrecisionModelOrBuild) {
   refused("precision w4-gptq needs W4 weights without zero points");
   o.precision = "w3";
   refused("precision w3 needs W3 weights");
+  o.precision = "fp8";
+  refused("precision fp8 needs FP8 weights");
   o.precision = "w4-awq";
   o.model_dir = pair.bf16;
   refused("has BF16 weights, but precision w4-awq needs W4 weights with zero points");

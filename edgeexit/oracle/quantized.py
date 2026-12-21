@@ -146,3 +146,37 @@ def reference_models(model_dir: Path) -> tuple[Any, Any, dict[str, Any]]:
         else None,
     }
     return m16.eval(), m32.eval(), info
+
+
+def fp8_input_fixture() -> str:
+    """``nanoinfer/tests/data/fp8_input.json``: rows of BF16 bits and what ``fp8_input`` gives.
+
+    The C++ rule (``nanoinfer/kernels/fp8.h``) must reproduce it bit for bit. To rewrite it::
+
+        python -c "from edgeexit.oracle.quantized import *; print(fp8_input_fixture(), end='')"
+    """
+    rng = np.random.default_rng(18)
+
+    def normal(scale: float) -> np.ndarray:
+        return (rng.standard_normal(64) * scale).astype(np.float32)
+
+    halves = np.arange(1, 65, dtype=np.float32) / 2
+    rows = {
+        "unit": normal(1.0),
+        "large": normal(1e4),
+        "small": normal(1e-6),
+        "wide range": normal(1.0) * np.exp2(rng.integers(-20, 6, 64)).astype(np.float32),
+        "one outlier": np.append(normal(1e-2)[:63], np.float32(300.0)),
+        "scale 1, ties": np.append(halves[:63] * 1.0625, np.float32(448.0)),
+        "scale 1, subnormal": np.append(halves[:63] * np.float32(2**-9), np.float32(448.0)),
+        "zero": np.zeros(64, np.float32),
+        "scale rounds to 0": np.array([1e-40, -1e-40, 0.0, 5e-39], np.float32),
+        "largest BF16": np.array([3.3895314e38, -1e38, 1.0, 0.0], np.float32),
+    }
+    lines = []
+    for name, x in rows.items():
+        xb = torch.from_numpy(x).to(torch.bfloat16)
+        y = fp8_input(xb[None].to(torch.float32))[0].to(torch.bfloat16)
+        bits = [t.view(torch.int16).to(torch.int32).bitwise_and(0xFFFF).tolist() for t in (xb, y)]
+        lines.append(f'  {{"name": {json.dumps(name)}, "x": {bits[0]}, "y": {bits[1]}}}')
+    return '{"rows": [\n' + ",\n".join(lines) + "\n]}\n"

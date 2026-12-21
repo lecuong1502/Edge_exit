@@ -3,7 +3,7 @@
 #include <cstdint>
 
 #include "gemv_args.h"
-#include "gemv_int.cuh"
+#include "gemv_quantized.cuh"
 
 namespace nanoinfer::kernels {
 
@@ -16,7 +16,7 @@ struct W4Weights {
     const uint2* words;  // One per chunk.
     const W4Group* groups;
     __device__ __forceinline__ float chunk(int c, float* q) const {
-      const W4Group group = groups[c / (kIntGroupSize / kIntChunk)];
+      const W4Group group = groups[c / (kIntGroupSize / kChunk)];
       const uint2 w = words[c];
       unpack_8_ints<4>(w.x, 8 + group.zero, q);
       unpack_8_ints<4>(w.y, 8 + group.zero, q + 8);
@@ -24,11 +24,11 @@ struct W4Weights {
     }
   };
   __device__ __forceinline__ Row row(int o, int in) const {
-    return {reinterpret_cast<const uint2*>(words) + static_cast<std::size_t>(o) * (in / kIntChunk),
+    return {reinterpret_cast<const uint2*>(words) + static_cast<std::size_t>(o) * (in / kChunk),
             groups + static_cast<std::size_t>(o) * (in / kIntGroupSize)};
   }
 };
-static_assert(kIntChunk == 2 * kW4InputsPerWord, "a chunk is the uint2 it is loaded as");
+static_assert(kChunk == 2 * kW4InputsPerWord, "a chunk is the uint2 it is loaded as");
 
 void check_gemv_args(const W4Linear& a, const Bf16* x, int rows) {
   check_gemv_int_args(a.in, a.out, x, rows);
@@ -38,7 +38,7 @@ void check_gemv_args(const W4Linear& a, const Bf16* x, int rows) {
 
 void gemv(const W4Linear& a, const Bf16* x, int rows, Bf16* y, cudaStream_t stream) {
   check_gemv_args(a, x, rows);
-  launch_gemv_int(W4Weights{a.weight, a.groups}, a.bias, x, a.in, a.out, rows, y, stream);
+  launch_gemv_quantized(W4Weights{a.weight, a.groups}, a.bias, x, a.in, a.out, rows, y, stream);
   check_launch("W4 gemv");
 }
 

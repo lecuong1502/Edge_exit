@@ -14,6 +14,7 @@
 
 #include "nanoinfer/io/sha256.h"
 #include "nanoinfer/kernels/bf16.h"
+#include "nanoinfer/kernels/fp8.h"
 #include "nanoinfer/model/config.h"
 #include "nanoinfer/model/qwen2_weights.h"
 #include "support/pack_bits.h"
@@ -112,7 +113,9 @@ struct QuantizedPair {
   std::filesystem::path bf16;
 };
 
-inline int precision_bits(const std::string& precision) { return precision == "w3" ? 3 : 4; }
+inline int precision_bits(const std::string& precision) {
+  return precision == "fp8" ? 8 : precision == "w3" ? 3 : 4;
+}
 
 // config.json of the pair, whose layers have 128 or 256 inputs; `precision` may be "bf16".
 inline std::string pair_config(const std::string& precision) {
@@ -120,7 +123,16 @@ inline std::string pair_config(const std::string& precision) {
     "num_hidden_layers": 2, "num_attention_heads": 4, "num_key_value_heads": 2,
     "vocab_size": 100, "max_position_embeddings": 512, "rms_norm_eps": 1e-06,
     "rope_theta": 10000.0, "tie_word_embeddings": false)";
-  if (precision != "bf16") {
+  if (precision == "fp8") {
+    s += R"(, "quantization_config": {"quant_method": "compressed-tensors",
+      "quantization_status": "compressed", "format": "float-quantized", "ignore": ["lm_head"],
+      "config_groups": {"group_0": {"targets": ["Linear"],
+      "input_activations": {"num_bits": 8, "type": "float", "strategy": "token", "dynamic": true,
+                            "symmetric": true},
+      "output_activations": null,
+      "weights": {"num_bits": 8, "type": "float", "strategy": "channel", "dynamic": false,
+                  "symmetric": true}}}})";
+  } else if (precision != "bf16") {
     s += R"(, "quantization_config": {"quant_method": "compressed-tensors",
       "quantization_status": "compressed", "format": "pack-quantized", "ignore": ["lm_head"],
       "config_groups": {"group_0": {"targets": ["Linear"], "input_activations": null,
@@ -132,7 +144,9 @@ inline std::string pair_config(const std::string& precision) {
   return s + "}";
 }
 
-// `precision` is "w4-awq", "w4-gptq", or "w3". `edit` may change the quantized model's tensors.
+// `precision` is "w4-awq", "w4-gptq", "w3", or "fp8". An FP8 model also quantizes its layers'
+// inputs, so it does not compute what the BF16 one does. `edit` may change the quantized model's
+// tensors.
 inline QuantizedPair write_quantized_pair(
     const std::string& name, const std::string& precision,
     const std::function<void(std::vector<FakeTensor>&)>& edit = nullptr) {
@@ -159,6 +173,23 @@ inline QuantizedPair write_quantized_pair(
       for (std::int64_t i = 0; i < n; ++i) v.push_back(kernels::to_bf16(normal(gen)));
       quantized.push_back({spec.name, "BF16", spec.shape, bytes_of(v)});
       bf16.push_back(quantized.back());
+      continue;
+    }
+    if (precision == "fp8") {
+      std::uniform_int_distribution<int> magnitude(0, 0x3F), sign(0, 1);  // Below 2.
+      std::vector<kernels::Fp8> weight;
+      std::vector<kernels::Bf16> scale, dense;
+      for (std::int64_t o = 0; o < spec.shape[0]; ++o) {
+        scale.push_back(kernels::to_bf16(std::ldexp(1.0f, 3 - shift(gen))));
+        for (std::int64_t i = 0; i < spec.shape[1]; ++i) {
+          weight.push_back({static_cast<std::uint8_t>(sign(gen) << 7 | magnitude(gen))});
+          dense.push_back(
+              kernels::to_bf16(kernels::to_float(weight.back()) * kernels::to_float(scale.back())));
+        }
+      }
+      quantized.push_back({spec.name, "F8_E4M3", spec.shape, bytes_of(weight)});
+      quantized.push_back({spec.name + "_scale", "BF16", {spec.shape[0], 1}, bytes_of(scale)});
+      bf16.push_back({spec.name, "BF16", spec.shape, bytes_of(dense)});
       continue;
     }
     const std::int64_t out = spec.shape[0], in = spec.shape[1], groups = in / kGroupSize;

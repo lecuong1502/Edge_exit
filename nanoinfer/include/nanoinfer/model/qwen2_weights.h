@@ -12,6 +12,9 @@
 // `weight_shape`, and with zero points `weight_zero_point`. The device holds `weight_packed` as it
 // is. For W3 it also holds `weight_scale` as it is (nanoinfer/kernels/w3_layout.h); for W4 it joins
 // the scales and zero points into `weight_groups` (w4_layout.h, and w4_groups() here).
+//
+// An FP8 model has FP8 E4M3 `weight`s and a `weight_scale` per output, and the device holds both as
+// they are.
 
 #include <cstdint>
 #include <stdexcept>
@@ -20,6 +23,7 @@
 #include <vector>
 
 #include "nanoinfer/io/safetensors.h"
+#include "nanoinfer/kernels/fp8.h"
 #include "nanoinfer/kernels/w4_layout.h"
 #include "nanoinfer/model/config.h"
 
@@ -38,12 +42,15 @@ struct TensorSpec {
 
 // Every tensor of the weight files: embeddings, then each layer, then the final norm and, unless
 // the embeddings are tied, the LM head. Per layer: input_layernorm, q/k/v projections with
-// biases, o_proj, post_attention_layernorm, gate/up/down projections. Throws WeightsError if a W4
-// or W3 model has a linear layer whose input size is not a multiple of 128.
+// biases, o_proj, post_attention_layernorm, gate/up/down projections. Throws WeightsError if a
+// linear layer's input size is not a multiple of 128 (W4, W3) or 16 (FP8).
 std::vector<TensorSpec> qwen2_tensor_specs(const ModelConfig& config);
 
 // Every tensor of the device layout, in upload order: the same as in the files for a BF16 model.
 std::vector<TensorSpec> qwen2_device_specs(const ModelConfig& config);
+
+// Throws WeightsError if an FP8 weight has a NaN, which the GEMV would misread (kernels/fp8.h).
+void check_fp8_weight(const io::TensorView& weight, const std::string& name);
 
 // What follows a W4 layer's name in the name of its scales and zero points on the device.
 inline constexpr std::string_view kW4GroupsSuffix = ".weight_groups";
