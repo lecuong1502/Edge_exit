@@ -9,8 +9,8 @@
 // changes the main sequence, which can go on decoding while the branch lives. Discarding the
 // branch returns its entries.
 //
-// The cache also checks every write before Qwen2::forward() runs it: positions must follow on from
-// what the sequence holds, stay within its entries, and leave the prefix of every live branch
+// The cache also checks every write before CausalLm::forward() runs it: positions must follow on
+// from what the sequence holds, stay within its entries, and leave the prefix of every live branch
 // alone.
 
 #include <cstddef>

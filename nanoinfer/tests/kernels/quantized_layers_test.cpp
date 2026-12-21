@@ -1,10 +1,9 @@
-// T1 (docs/SPEC.md §9) on layers of the real R1-Distill-Qwen-1.5B quantized models, and the FP8
-// kernels on layers of the real Qwen3-1.7B FP8 model (label "gpu"). Skips what is not on disk.
+// T1 (docs/SPEC.md §9) on layers of the real quantized models of every main-matrix model (label
+// "gpu"). Skips what is not on disk.
 #include <gtest/gtest.h>
 
 #include <cmath>
 #include <cstring>
-#include <filesystem>
 #include <memory>
 #include <optional>
 #include <string>
@@ -13,8 +12,7 @@
 #include "nanoinfer/io/safetensors.h"
 #include "nanoinfer/kernels/linear.h"
 #include "nanoinfer/kernels/mlp.h"
-#include "nanoinfer/model/qwen2_weights.h"
-#include "support/fp8_input.h"
+#include "nanoinfer/model/weight_specs.h"
 #include "support/pack_bits.h"
 
 namespace {
@@ -24,7 +22,6 @@ using nanoinfer::io::WeightSet;
 using nanoinfer::kernels::AnyLinear;
 using nanoinfer::kernels::Fp8;
 using nanoinfer::kernels::Fp8Linear;
-using nanoinfer::kernels::kMaxRows;
 using nanoinfer::kernels::quantizes_input;
 using nanoinfer::kernels::to_float;
 using nanoinfer::kernels::W3Linear;
@@ -73,7 +70,7 @@ std::vector<T> read(const WeightSet& files, const std::string& name) {
   return v;
 }
 
-// `layer`, such as "model.layers.0.mlp.up_proj", in the layout load_qwen2() uploads.
+// `layer`, such as "model.layers.0.mlp.up_proj", in the layout load_model() uploads.
 std::unique_ptr<Layer> upload(const WeightSet& files, const std::string& layer,
                               const std::string& precision) {
   const bool fp8 = precision == "fp8";
@@ -104,18 +101,18 @@ std::vector<Bf16> run(const Layer& layer, const std::vector<Bf16>& x) {
 }
 
 // T1 on layer 0 of the real quantized models.
-class QuantizedLayers : public GoldenKernel, public ::testing::WithParamInterface<const char*> {
+class QuantizedLayers : public GoldenKernel, public ::testing::WithParamInterface<ModelCase> {
  protected:
   void SetUp() override {
-    open_golden(GetParam());
+    open_golden(*GetParam().model, GetParam().precision);
     if (IsSkipped()) return;
-    const auto dir = quantized_model_dir(index());
-    if (!dir) GTEST_SKIP() << "no " << GetParam() << " model; see support/real_model.h";
+    const auto dir = quantized_model_dir(*GetParam().model, index());
+    if (!dir) GTEST_SKIP() << "no " << GetParam().precision << " model; see support/real_model.h";
     files_.emplace(WeightSet::open(*dir));
   }
 
   std::unique_ptr<Layer> layer0(const std::string& name) const {
-    return upload(*files_, "model.layers.0." + name, GetParam());
+    return upload(*files_, "model.layers.0." + name, GetParam().precision);
   }
 
   std::optional<WeightSet> files_;
@@ -128,7 +125,7 @@ TEST_P(QuantizedLayers, TheLayoutHoldsTheOraclesWeightsExactly) {
     SCOPED_TRACE(name);
     const std::string layer = "model.layers.0." + name;
     const std::vector<float> want = load("params/" + layer + ".weight").to_float();
-    const std::string precision = GetParam();
+    const std::string precision = GetParam().precision;
     const std::vector<Bf16> scale = read<Bf16>(*files_, layer + ".weight_scale");
     const std::size_t out = files_->at(layer + ".weight_scale").shape[0], in = want.size() / out;
     std::vector<float> got;
@@ -183,51 +180,8 @@ TEST_P(QuantizedLayers, T1MlpWithinTolerance) {
   expect_close(load("mlp/y"), y.host());
 }
 
-INSTANTIATE_TEST_SUITE_P(R1Distill, QuantizedLayers,
-                         ::testing::Values("w4-awq", "w4-gptq", "w3", "fp8"), precision_name);
-
-// Qwen3-1.7B has no golden set until its graph exists (#19), so its FP8 layers are checked against
-// an FP64 sum on the host, and for batch invariance.
-TEST(Qwen3Fp8Layers, MatchTheHostAndDoNotDependOnTheOtherRows) {
-  const auto dir =
-      std::filesystem::path(env_or("EDGEEXIT_QUANTIZED_DIR", EDGEEXIT_DEFAULT_QUANTIZED_DIR))
-          .parent_path() /
-      "qwen3-1.7b" / "fp8";
-  if (!std::filesystem::exists(dir / "manifest.json")) GTEST_SKIP() << "no model at " << dir;
-  const WeightSet files = WeightSet::open(dir);
-  for (const std::string name :
-       {"model.layers.0.self_attn.q_proj", "model.layers.0.self_attn.k_proj",
-        "model.layers.0.self_attn.o_proj", "model.layers.0.mlp.gate_proj",
-        "model.layers.27.mlp.down_proj"}) {
-    SCOPED_TRACE(name);
-    const auto layer = upload(files, name, "fp8");
-    const int in = layer->in, out = layer->out;
-    const auto x = random_bf16(static_cast<std::size_t>(kMaxRows) * in, 70);
-    const auto y = run(*layer, x);
-    for (int r = 0; r < kMaxRows; ++r) {
-      ASSERT_TRUE(same_bits(run(*layer, slice(x, r * in, in)), slice(y, r * out, out)))
-          << "row " << r;
-    }
-
-    const auto weight = read<Fp8>(files, name + ".weight");
-    const auto scale = read<Bf16>(files, name + ".weight_scale");
-    for (int r = 0; r < 2; ++r) {
-      const std::vector<float> input = to_floats(fp8_input_on_host(slice(x, r * in, in)));
-      for (int o = 0; o < out; ++o) {
-        double sum = 0, size = 0;
-        for (int i = 0; i < in; ++i) {
-          const double term = double(to_float(weight[std::size_t(o) * in + i])) * input[i];
-          sum += term;
-          size += std::abs(term);
-        }
-        // Half a BF16 ulp, and the rounding of an FP32 sum.
-        const double want = sum * to_float(scale[o]);
-        ASSERT_NEAR(to_float(y[r * out + o]), want,
-                    std::abs(want) / 256 + size * to_float(scale[o]) * 1e-5)
-            << "row " << r << ", output " << o;
-      }
-    }
-  }
-}
+INSTANTIATE_TEST_SUITE_P(MainMatrix, QuantizedLayers,
+                         ::testing::ValuesIn(main_matrix_at({"w4-awq", "w4-gptq", "w3", "fp8"})),
+                         case_name);
 
 }  // namespace

@@ -7,7 +7,7 @@
 #include <utility>
 
 #include "nanoinfer/device_array.h"
-#include "nanoinfer/model/qwen2_weights.h"
+#include "nanoinfer/model/weight_specs.h"
 
 namespace nanoinfer::model {
 
@@ -148,20 +148,20 @@ LinearWeights linear_weights(const DeviceWeights& s, const ModelConfig& c, const
 
 }  // namespace
 
-std::size_t qwen2_weight_bytes(const std::filesystem::path& model_dir) {
+std::size_t model_weight_bytes(const std::filesystem::path& model_dir) {
   const ModelConfig config = load_model_config(model_dir);
-  check_qwen2_weights(config, io::WeightSet::open(model_dir));
-  return DeviceWeights::bytes_needed(qwen2_device_specs(config));
+  check_weight_files(config, io::WeightSet::open(model_dir));
+  return DeviceWeights::bytes_needed(device_tensor_specs(config));
 }
 
-Qwen2Weights load_qwen2(const std::filesystem::path& model_dir) {
-  Qwen2Weights w;
+ModelWeights load_model(const std::filesystem::path& model_dir) {
+  ModelWeights w;
   w.config = load_model_config(model_dir);
   const io::WeightSet files = io::WeightSet::open(model_dir);
-  check_qwen2_weights(w.config, files);
+  check_weight_files(w.config, files);
   std::vector<kernels::W4Group> groups;  // Of the W4 layer being uploaded.
   w.storage = DeviceWeights::upload(
-      qwen2_device_specs(w.config), [&](const TensorSpec& spec) -> std::span<const std::byte> {
+      device_tensor_specs(w.config), [&](const TensorSpec& spec) -> std::span<const std::byte> {
         if (spec.name.ends_with(kW4GroupsSuffix)) {
           groups = w4_groups(files, spec.name.substr(0, spec.name.size() - kW4GroupsSuffix.size()));
           return std::as_bytes(std::span(groups));
@@ -178,12 +178,17 @@ Qwen2Weights load_qwen2(const std::filesystem::path& model_dir) {
       return linear_weights(s, w.config, p + layer, bias);
     };
     const bool qkv_bias = w.config.attention_bias;
-    w.layers.push_back(Qwen2LayerWeights{
+    auto qk_norm = [&](const char* name) {
+      return w.config.qk_norm ? std::optional(s.at(p + name)) : std::nullopt;
+    };
+    w.layers.push_back(LayerWeights{
         .input_norm = s.at(p + "input_layernorm.weight"),
         .q_proj = linear("self_attn.q_proj", qkv_bias),
         .k_proj = linear("self_attn.k_proj", qkv_bias),
         .v_proj = linear("self_attn.v_proj", qkv_bias),
         .o_proj = linear("self_attn.o_proj"),
+        .q_norm = qk_norm("self_attn.q_norm.weight"),
+        .k_norm = qk_norm("self_attn.k_norm.weight"),
         .post_attention_norm = s.at(p + "post_attention_layernorm.weight"),
         .gate_proj = linear("mlp.gate_proj"),
         .up_proj = linear("mlp.up_proj"),

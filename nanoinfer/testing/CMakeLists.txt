@@ -14,6 +14,6 @@ if(BUILD_TESTING)
   add_executable(nanoinfer_golden_model_tests tests/golden_model_test.cpp)
   target_link_libraries(nanoinfer_golden_model_tests PRIVATE nanoinfer_testing GTest::gtest_main)
   target_compile_definitions(nanoinfer_golden_model_tests PRIVATE
-    EDGEEXIT_DEFAULT_GOLDEN_DIR="${EDGEEXIT_DEFAULT_GOLDEN_DIR}")
+    EDGEEXIT_DEFAULT_DATA_DIR="${EDGEEXIT_DEFAULT_DATA_DIR}")
   gtest_discover_tests(nanoinfer_golden_model_tests)
 endif()

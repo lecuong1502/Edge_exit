@@ -23,6 +23,7 @@ import importlib.metadata
 import json
 import platform
 import shutil
+import sys
 import zlib
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
@@ -31,7 +32,6 @@ from typing import TYPE_CHECKING, Any
 
 import numpy as np
 import torch
-from transformers.models.qwen2.modeling_qwen2 import apply_rotary_pos_emb, eager_attention_forward
 
 from edgeexit.oracle import logit_hash, sampling
 from edgeexit.oracle.golden import DTYPES, GoldenTensor, Role, write_tensor
@@ -60,6 +60,8 @@ OP_CASES = (
     "sample",
     "logit_hash",
 )
+QK_NORM_OP_CASES = ("q_norm",)  # After OP_CASES, for a model with QK-norm (Qwen3).
+MODEL_TYPES = ("qwen2", "qwen3")
 
 _CONFIG_FIELDS = (
     "model_type",
@@ -157,6 +159,7 @@ def _op_cases(m16, m32, param_name: Callable[[torch.nn.Parameter], str]) -> list
     nh, nkv, hd = cfg.num_attention_heads, cfg.num_key_value_heads, _head_dim(cfg)
     hidden, vocab = cfg.hidden_size, cfg.vocab_size
     theta = float(cfg.rope_parameters["rope_theta"])
+    hf = sys.modules[type(m16).__module__]  # The model's own modeling code.
     cases = []
 
     def layer0(m):
@@ -210,7 +213,7 @@ def _op_cases(m16, m32, param_name: Callable[[torch.nn.Parameter], str]) -> list
         def rope(m, dt, which, q=q, k=k, pos=pos):
             qd, kd = q.to(dt), k.to(dt)
             cos, sin = m.model.rotary_emb(qd, pos)
-            qo, ko = apply_rotary_pos_emb(
+            qo, ko = hf.apply_rotary_pos_emb(
                 qd.transpose(0, 1)[None], kd.transpose(0, 1)[None], cos, sin
             )
             return (qo if which == "q" else ko)[0].transpose(0, 1)
@@ -244,7 +247,7 @@ def _op_cases(m16, m32, param_name: Callable[[torch.nn.Parameter], str]) -> list
         def attention(m, dt, q=q, k=k, v=v, masked=masked):
             attn = layer0(m).self_attn
             mask = torch.zeros(masked.shape, dtype=dt).masked_fill(masked, torch.finfo(dt).min)
-            out, _ = eager_attention_forward(
+            out, _ = hf.eager_attention_forward(
                 attn,
                 q.to(dt).transpose(0, 1)[None],
                 k.to(dt).transpose(0, 1)[None],
@@ -252,7 +255,7 @@ def _op_cases(m16, m32, param_name: Callable[[torch.nn.Parameter], str]) -> list
                 mask[None, None],
                 scaling=attn.scaling,
             )
-            return out[0]  # eager_attention_forward returns [batch, tokens, heads, head_dim]
+            return out[0]  # It returns [batch, tokens, heads, head_dim]
 
         cases.append(
             _Case(
@@ -287,7 +290,7 @@ def _op_cases(m16, m32, param_name: Callable[[torch.nn.Parameter], str]) -> list
         )
     )
 
-    # A linear layer with a bias: the query projection.
+    # A linear layer, with a bias if the model has one: the query projection.
     rng = _rng("q_proj")
     x_t, x = _bf16_input(rng, (5, hidden))
     q_proj = layer0(m16).self_attn.q_proj
@@ -299,7 +302,7 @@ def _op_cases(m16, m32, param_name: Callable[[torch.nn.Parameter], str]) -> list
             tensors={
                 "x": x_t,
                 "weight": param_name(q_proj.weight),
-                "bias": param_name(q_proj.bias),
+                **({"bias": param_name(q_proj.bias)} if q_proj.bias is not None else {}),
                 "y": _ref_and_lowp(
                     lambda m, dt, x=x: layer0(m).self_attn.q_proj(x.to(dt)), m16, m32
                 ),
@@ -346,6 +349,27 @@ def _op_cases(m16, m32, param_name: Callable[[torch.nn.Parameter], str]) -> list
     cases.append(_softmax_entropy_case(m32, hidden, vocab))
     cases.append(_sample_case(m32, hidden, vocab))
     cases.append(_logit_hash_case(m32, hidden, vocab))
+
+    # QK-norm: RMSNorm over each head's queries, so its rows are [tokens * heads, head_dim].
+    if hasattr(layer0(m16).self_attn, "q_norm"):
+        rng = _rng("q_norm")
+        x_t, x = _bf16_input(rng, (3 * nh, hd), 4.0)
+        q_norm = layer0(m16).self_attn.q_norm
+        cases.append(
+            _Case(
+                "q_norm",
+                "rmsnorm",
+                "bf16",
+                attrs={"eps": float(q_norm.variance_epsilon)},
+                tensors={
+                    "x": x_t,
+                    "weight": param_name(q_norm.weight),
+                    "y": _ref_and_lowp(
+                        lambda m, dt, x=x: layer0(m).self_attn.q_norm(x.to(dt)), m16, m32
+                    ),
+                },
+            )
+        )
     return cases
 
 
@@ -561,8 +585,8 @@ def _model_cases(m16, m32, prompts: Mapping[str, Sequence[int]]) -> list[_Case]:
 
 def _check_supported(model) -> None:
     cfg = model.config
-    if cfg.model_type != "qwen2":
-        raise NotImplementedError(f"golden files support qwen2 only, not {cfg.model_type!r}")
+    if cfg.model_type not in MODEL_TYPES:
+        raise NotImplementedError(f"golden files support {MODEL_TYPES}, not {cfg.model_type!r}")
     if cfg.rope_parameters.get("rope_type", "default") != "default" or cfg.hidden_act != "silu":
         raise NotImplementedError("golden files support default RoPE and SiLU only")
     not_bf16 = [n for n, p in model.named_parameters() if p.dtype != torch.bfloat16]

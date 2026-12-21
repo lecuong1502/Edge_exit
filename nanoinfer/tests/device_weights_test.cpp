@@ -12,7 +12,7 @@
 
 #include "nanoinfer/io/json.h"
 #include "nanoinfer/io/safetensors.h"
-#include "support/fake_qwen2.h"
+#include "support/fake_model.h"
 #include "support/real_model.h"
 
 namespace {
@@ -20,8 +20,8 @@ namespace {
 using nanoinfer::io::WeightSet;
 using nanoinfer::model::DeviceTensor;
 using nanoinfer::model::DeviceWeights;
-using nanoinfer::model::load_qwen2;
-using nanoinfer::model::Qwen2Weights;
+using nanoinfer::model::load_model;
+using nanoinfer::model::ModelWeights;
 using nanoinfer::model::TensorSpec;
 
 // Two tensors of the tiny model: 16 and 160 bytes.
@@ -39,9 +39,9 @@ std::vector<std::byte> read_back(const DeviceTensor& t) {
 }
 
 // Every tensor is 256-byte aligned and holds exactly the bytes of its weight file.
-void expect_matches_files(const Qwen2Weights& w, const WeightSet& files) {
+void expect_matches_files(const ModelWeights& w, const WeightSet& files) {
   std::vector<std::string> names;
-  for (const auto& spec : nanoinfer::model::qwen2_tensor_specs(w.config)) {
+  for (const auto& spec : nanoinfer::model::file_tensor_specs(w.config)) {
     names.push_back(spec.name);
   }
   ASSERT_EQ(w.storage.size(), names.size());
@@ -58,7 +58,7 @@ void expect_matches_files(const Qwen2Weights& w, const WeightSet& files) {
 
 TEST(DeviceWeights, UploadsATinyQwen2ModelExactly) {
   const auto dir = nanoinfer::test_support::write_tiny_qwen2("dev_tiny");
-  const Qwen2Weights w = load_qwen2(dir);
+  const ModelWeights w = load_model(dir);
   expect_matches_files(w, WeightSet::open(dir));
   ASSERT_EQ(w.layers.size(), 2u);
   EXPECT_EQ(w.layers[1].k_proj.bias->data,
@@ -71,14 +71,14 @@ TEST(DeviceWeights, UploadsATinyQwen2ModelExactly) {
 TEST(DeviceWeights, KnowsTheSizeOfAModelBeforeUploadingIt) {
   for (const bool tied : {false, true}) {
     const auto dir = nanoinfer::test_support::write_tiny_qwen2("dev_size", tied);
-    EXPECT_EQ(nanoinfer::model::qwen2_weight_bytes(dir), load_qwen2(dir).storage.allocated_bytes());
+    EXPECT_EQ(nanoinfer::model::model_weight_bytes(dir), load_model(dir).storage.allocated_bytes());
   }
   EXPECT_EQ(DeviceWeights::bytes_needed(kNormAndEmbeddings), 2 * DeviceWeights::kAlignment);
 }
 
 TEST(DeviceWeights, TiedLmHeadSharesTheEmbeddings) {
   const auto dir = nanoinfer::test_support::write_tiny_qwen2("dev_tied", /*tied=*/true);
-  const Qwen2Weights w = load_qwen2(dir);
+  const ModelWeights w = load_model(dir);
   expect_matches_files(w, WeightSet::open(dir));
   EXPECT_EQ(w.lm_head.data, w.embed_tokens.data);
 }
@@ -110,16 +110,25 @@ TEST(DeviceWeights, PaddingIsZero) {
   }
 }
 
-TEST(DeviceWeights, UploadsRealR1DistillQwenExactly) {
-  const auto index_path = nanoinfer::test_support::golden_dir() / "index.json";
+class RealDeviceWeights
+    : public ::testing::TestWithParam<const nanoinfer::test_support::RealModel*> {};
+
+TEST_P(RealDeviceWeights, AreUploadedExactly) {
+  const auto index_path = nanoinfer::test_support::golden_dir(*GetParam()) / "index.json";
   if (!std::filesystem::exists(index_path)) GTEST_SKIP() << "no golden set";
   const auto index = nanoinfer::io::JsonDocument::read_file(index_path);
   const auto dir = nanoinfer::test_support::real_model_dir(index.root());
-  if (!dir) GTEST_SKIP() << "weights not in the HF cache; set EDGEEXIT_MODEL_DIR";
-  const Qwen2Weights w = load_qwen2(*dir);
+  if (!dir) GTEST_SKIP() << "weights not in the HF cache";
+  const ModelWeights w = load_model(*dir);
   EXPECT_EQ(w.layers.size(), 28u);
+  // Tied embeddings are on the device once, even if the files hold them twice, as Qwen3-1.7B's do.
+  EXPECT_EQ(w.lm_head.data == w.embed_tokens.data, w.config.tie_word_embeddings);
   expect_matches_files(w, WeightSet::open(*dir));
   std::cout << "uploaded " << (w.storage.allocated_bytes() >> 20) << " MiB\n";
 }
+
+INSTANTIATE_TEST_SUITE_P(MainMatrix, RealDeviceWeights,
+                         ::testing::ValuesIn(nanoinfer::test_support::kMainMatrix),
+                         nanoinfer::test_support::model_name);
 
 }  // namespace

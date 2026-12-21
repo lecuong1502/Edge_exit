@@ -1,6 +1,6 @@
 // Reads real golden files from `python -m edgeexit.oracle` (docs/SPEC.md §6.8) and checks two
 // op cases against a plain CPU reference. Skipped when the golden set is absent, as on CI.
-// Set EDGEEXIT_GOLDEN_DIR to test another golden set.
+// Set EDGEEXIT_DATA_DIR to read another data/ directory.
 #include <gtest/gtest.h>
 
 #include <cmath>
@@ -19,8 +19,9 @@ using nanoinfer::testing::GoldenTensor;
 using nanoinfer::testing::read_golden;
 
 fs::path golden_dir() {
-  const char* env = std::getenv("EDGEEXIT_GOLDEN_DIR");
-  return env != nullptr && *env != '\0' ? fs::path(env) : fs::path(EDGEEXIT_DEFAULT_GOLDEN_DIR);
+  const char* env = std::getenv("EDGEEXIT_DATA_DIR");
+  const fs::path data = env != nullptr && *env != '\0' ? env : EDGEEXIT_DEFAULT_DATA_DIR;
+  return data / "golden" / "deepseek-ai--DeepSeek-R1-Distill-Qwen-1.5B";
 }
 
 class GoldenModel : public ::testing::Test {

@@ -12,16 +12,16 @@
 #include <vector>
 
 #include "nanoinfer/kernels/kernel.h"
+#include "nanoinfer/model/causal_lm.h"
 #include "nanoinfer/model/device_weights.h"
-#include "nanoinfer/model/qwen2.h"
 #include "nanoinfer/runtime/kv_cache.h"
-#include "support/fake_qwen2.h"
+#include "support/fake_model.h"
 
 namespace {
 
 using nanoinfer::kernels::kMaxRows;
-using nanoinfer::model::load_qwen2;
-using nanoinfer::model::Qwen2;
+using nanoinfer::model::CausalLm;
+using nanoinfer::model::load_model;
 using nanoinfer::runtime::KvCache;
 using nanoinfer::runtime::KvCacheSize;
 using nanoinfer::test_support::write_runnable_qwen2;
@@ -64,7 +64,7 @@ class KvFork : public ::testing::Test {
   }
 
   std::map<int, Logits> last_;  // The last logits of each branch, by cache index.
-  Qwen2 model_{load_qwen2(write_runnable_qwen2("kv_fork")), kCapacity + kBranchCapacity};
+  CausalLm model_{load_model(write_runnable_qwen2("kv_fork")), kCapacity + kBranchCapacity};
   // Not a multiple of 64 (attention's chunk) or 16 (rows per call).
   const std::vector<std::int32_t> prompt_ = tokens(99, 1);
 };

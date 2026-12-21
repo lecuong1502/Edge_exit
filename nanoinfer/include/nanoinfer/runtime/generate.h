@@ -2,8 +2,8 @@
 
 // `nanoinfer generate`: runs the queries of a run spec (docs/SPEC.md §5).
 //
-// Qwen2 at BF16, FP8, W4, or W3, main sequences only, at batch 1 or as static batches. It writes
-// traces with a manifest (SPEC §6.3).
+// Qwen2 or Qwen3 at BF16, FP8, W4, or W3, main sequences only, at batch 1 or as static batches. It
+// writes traces with a manifest (SPEC §6.3).
 
 #include <chrono>
 #include <cstdint>

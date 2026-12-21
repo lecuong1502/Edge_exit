@@ -1,4 +1,4 @@
-#include "nanoinfer/model/qwen2_weights.h"
+#include "nanoinfer/model/weight_specs.h"
 
 #include <gtest/gtest.h>
 
@@ -7,14 +7,14 @@
 #include <vector>
 
 #include "nanoinfer/io/safetensors.h"
-#include "support/fake_qwen2.h"
+#include "support/fake_model.h"
 
 namespace {
 
 using nanoinfer::io::WeightSet;
-using nanoinfer::model::check_qwen2_weights;
+using nanoinfer::model::check_weight_files;
+using nanoinfer::model::file_tensor_specs;
 using nanoinfer::model::load_model_config;
-using nanoinfer::model::qwen2_tensor_specs;
 using nanoinfer::model::WeightFormat;
 using nanoinfer::model::WeightsError;
 using nanoinfer::test_support::FakeTensor;
@@ -28,7 +28,7 @@ void expect_rejected(const std::string& name, bool tied, const Edit& edit,
                      const std::vector<std::string>& needles) {
   const auto dir = write_tiny_qwen2(name, tied, edit);
   try {
-    check_qwen2_weights(load_model_config(dir), WeightSet::open(dir));
+    check_weight_files(load_model_config(dir), WeightSet::open(dir));
     FAIL() << "expected WeightsError";
   } catch (const WeightsError& e) {
     for (const auto& n : needles) {
@@ -41,9 +41,9 @@ FakeTensor& find(std::vector<FakeTensor>& ts, const std::string& name) {
   return *std::find_if(ts.begin(), ts.end(), [&](const FakeTensor& t) { return t.name == name; });
 }
 
-TEST(Qwen2Weights, SpecsFollowTheConfig) {
+TEST(WeightSpecs, SpecsFollowTheConfig) {
   const auto c = tiny_qwen2_config();
-  const auto specs = qwen2_tensor_specs(c);
+  const auto specs = file_tensor_specs(c);
   EXPECT_EQ(specs.size(), 1u + 12u * 2u + 2u);
   EXPECT_EQ(specs.front().name, "model.embed_tokens.weight");
   EXPECT_EQ(specs.front().shape, (std::vector<std::int64_t>{10, 8}));
@@ -52,17 +52,45 @@ TEST(Qwen2Weights, SpecsFollowTheConfig) {
   EXPECT_EQ(specs[4].shape, (std::vector<std::int64_t>{4, 8}));    // k_proj: [kv*head_dim, hidden]
   EXPECT_EQ(specs[12].shape, (std::vector<std::int64_t>{8, 16}));  // down_proj: [hidden, inter]
   EXPECT_EQ(specs.back().name, "lm_head.weight");
-  EXPECT_EQ(qwen2_tensor_specs(tiny_qwen2_config(/*tied=*/true)).back().name, "model.norm.weight");
+  EXPECT_EQ(file_tensor_specs(tiny_qwen2_config(/*tied=*/true)).back().name, "model.norm.weight");
 }
 
-TEST(Qwen2Weights, AcceptsMatchingWeights) {
+TEST(WeightSpecs, AQwen3ModelHasQkNormAndNoBias) {
+  auto c = tiny_qwen2_config();
+  c.architecture = nanoinfer::model::Architecture::kQwen3;
+  c.attention_bias = false;
+  c.qk_norm = true;
+  const auto specs = file_tensor_specs(c);
+  EXPECT_EQ(specs.size(), 1u + 11u * 2u + 2u);
+  for (const std::string name : {"q_norm", "k_norm"}) {
+    const auto it = std::find_if(specs.begin(), specs.end(), [&](const auto& s) {
+      return s.name == "model.layers.1.self_attn." + name + ".weight";
+    });
+    ASSERT_NE(it, specs.end()) << name;
+    EXPECT_EQ(it->shape, (std::vector<std::int64_t>{c.head_dim})) << name;
+  }
+  EXPECT_TRUE(std::none_of(specs.begin(), specs.end(),
+                           [](const auto& s) { return s.name.ends_with(".bias"); }));
+}
+
+// Qwen3-1.7B ties its embeddings, and its weight files still hold the LM head.
+TEST(WeightSpecs, ATiedModelMayHoldTheEmbeddingsTwice) {
+  const auto dir = write_tiny_qwen2("q2_tied_copy", true, [](std::vector<FakeTensor>& ts) {
+    FakeTensor copy = find(ts, "model.embed_tokens.weight");
+    copy.name = "lm_head.weight";
+    ts.push_back(copy);
+  });
+  EXPECT_NO_THROW(check_weight_files(load_model_config(dir), WeightSet::open(dir)));
+}
+
+TEST(WeightSpecs, AcceptsMatchingWeights) {
   for (bool tied : {false, true}) {
     const auto dir = write_tiny_qwen2(tied ? "q2_ok_tied" : "q2_ok", tied);
-    EXPECT_NO_THROW(check_qwen2_weights(load_model_config(dir), WeightSet::open(dir)));
+    EXPECT_NO_THROW(check_weight_files(load_model_config(dir), WeightSet::open(dir)));
   }
 }
 
-TEST(Qwen2Weights, ListsEveryProblem) {
+TEST(WeightSpecs, ListsEveryProblem) {
   expect_rejected(
       "q2_bad", false,
       [](std::vector<FakeTensor>& ts) {
@@ -82,7 +110,7 @@ TEST(Qwen2Weights, ListsEveryProblem) {
        "unexpected tensor model.layers.0.self_attn.rotary_emb.inv_freq"});
 }
 
-TEST(Qwen2Weights, SpecsOfAnIntegerModelFollowTheCompressedTensorsLayout) {
+TEST(WeightSpecs, SpecsOfAnIntegerModelFollowTheCompressedTensorsLayout) {
   using nanoinfer::io::DType;
   using Shape = std::vector<std::int64_t>;
   auto c = tiny_qwen2_config();
@@ -90,7 +118,7 @@ TEST(Qwen2Weights, SpecsOfAnIntegerModelFollowTheCompressedTensorsLayout) {
   c.intermediate_size = 384;
   c.head_dim = 128;  // Two heads and one KV head: q_proj is [256, 256], k_proj [128, 256].
   c.weight_format = WeightFormat::kW4ZeroPoints;
-  const auto specs = qwen2_tensor_specs(c);
+  const auto specs = file_tensor_specs(c);
   EXPECT_EQ(specs.size(), 1u + (5u + 7u * 4u) * 2u + 2u);
   auto expect = [&](const std::vector<nanoinfer::model::TensorSpec>& all, const std::string& name,
                     const Shape& shape, DType dtype) {
@@ -107,17 +135,17 @@ TEST(Qwen2Weights, SpecsOfAnIntegerModelFollowTheCompressedTensorsLayout) {
   expect(specs, "model.layers.0.self_attn.q_proj.bias", {256}, DType::kBF16);
   expect(specs, "lm_head.weight", {10, 256}, DType::kBF16);
 
-  const auto device = nanoinfer::model::qwen2_device_specs(c);
+  const auto device = nanoinfer::model::device_tensor_specs(c);
   EXPECT_EQ(device.size(), 1u + (5u + 7u * 2u) * 2u + 2u);
   expect(device, down + "_packed", {256, 48}, DType::kI32);
   expect(device, down + "_groups", {256, 3}, DType::kU32);
 
   c.weight_format = WeightFormat::kW4;
-  EXPECT_EQ(qwen2_tensor_specs(c).size(), 1u + (5u + 7u * 3u) * 2u + 2u);
+  EXPECT_EQ(file_tensor_specs(c).size(), 1u + (5u + 7u * 3u) * 2u + 2u);
 
   // W3 is uploaded as the files have it: 12 words and one scale per group of 128 inputs.
   c.weight_format = WeightFormat::kW3;
-  const auto w3 = qwen2_tensor_specs(c), w3_device = nanoinfer::model::qwen2_device_specs(c);
+  const auto w3 = file_tensor_specs(c), w3_device = nanoinfer::model::device_tensor_specs(c);
   EXPECT_EQ(w3.size(), 1u + (5u + 7u * 3u) * 2u + 2u);
   EXPECT_EQ(w3_device.size(), 1u + (5u + 7u * 2u) * 2u + 2u);
   for (const auto* specs : {&w3, &w3_device}) {
@@ -127,19 +155,19 @@ TEST(Qwen2Weights, SpecsOfAnIntegerModelFollowTheCompressedTensorsLayout) {
   expect(w3, down + "_shape", {2}, DType::kI64);
 
   c.intermediate_size = 320;  // down_proj would have a group of 64.
-  EXPECT_THROW((void)qwen2_tensor_specs(c), WeightsError);
+  EXPECT_THROW((void)file_tensor_specs(c), WeightsError);
   c.weight_format = WeightFormat::kW4;
-  EXPECT_THROW((void)qwen2_tensor_specs(c), WeightsError);
+  EXPECT_THROW((void)file_tensor_specs(c), WeightsError);
 }
 
-TEST(Qwen2Weights, SpecsOfAnFp8ModelAreTheFilesOnTheDeviceToo) {
+TEST(WeightSpecs, SpecsOfAnFp8ModelAreTheFilesOnTheDeviceToo) {
   using nanoinfer::io::DType;
   auto c = tiny_qwen2_config();
   c.hidden_size = 32;
   c.intermediate_size = 48;
   c.head_dim = 16;
   c.weight_format = WeightFormat::kFp8;
-  const auto specs = qwen2_tensor_specs(c), device = nanoinfer::model::qwen2_device_specs(c);
+  const auto specs = file_tensor_specs(c), device = nanoinfer::model::device_tensor_specs(c);
   EXPECT_EQ(specs.size(), 1u + (5u + 7u * 2u) * 2u + 2u);
   ASSERT_EQ(device.size(), specs.size());
   for (std::size_t i = 0; i < specs.size(); ++i) {
@@ -157,17 +185,17 @@ TEST(Qwen2Weights, SpecsOfAnFp8ModelAreTheFilesOnTheDeviceToo) {
   EXPECT_EQ((down + 1)->name, "model.layers.0.mlp.down_proj.weight_scale");
   EXPECT_EQ((down + 1)->shape, (std::vector<std::int64_t>{32, 1}));
   c.intermediate_size = 40;
-  EXPECT_THROW((void)qwen2_tensor_specs(c), WeightsError);
+  EXPECT_THROW((void)file_tensor_specs(c), WeightsError);
 }
 
-TEST(Qwen2Weights, RefusesAnFp8WeightWithANan) {
+TEST(WeightSpecs, RefusesAnFp8WeightWithANan) {
   const std::string name = "model.layers.1.self_attn.k_proj.weight";
   auto check = [&](char last) {
     const auto dir = write_quantized_pair("q2_fp8_nan", "fp8", [&](auto& tensors) {
                        find(tensors, name).data.back() = last;
                      }).quantized;
     const WeightSet files = WeightSet::open(dir);
-    check_qwen2_weights(load_model_config(dir), files);
+    check_weight_files(load_model_config(dir), files);
     nanoinfer::model::check_fp8_weight(files.at(name), name);
   };
   EXPECT_NO_THROW(check('\x7E'));
@@ -175,7 +203,7 @@ TEST(Qwen2Weights, RefusesAnFp8WeightWithANan) {
   EXPECT_THROW(check('\xFF'), WeightsError);
 }
 
-TEST(Qwen2Weights, JoinsTheScalesAndZeroPointsOfAW4Layer) {
+TEST(WeightSpecs, JoinsTheScalesAndZeroPointsOfAW4Layer) {
   using nanoinfer::kernels::to_float;
   // 10 outputs of 256 inputs: two groups each, and a second, partly used word of zero points.
   const std::string layer = "model.layers.0.mlp.up_proj";
@@ -216,7 +244,7 @@ TEST(Qwen2Weights, JoinsTheScalesAndZeroPointsOfAW4Layer) {
   }
 }
 
-TEST(Qwen2Weights, RefusesAWeightShapeThatIsNotTheLayersShape) {
+TEST(WeightSpecs, RefusesAWeightShapeThatIsNotTheLayersShape) {
   for (const std::string precision : {"w4-awq", "w4-gptq", "w3"}) {
     SCOPED_TRACE(precision);
     auto check = [&](std::int64_t in) {
@@ -225,7 +253,7 @@ TEST(Qwen2Weights, RefusesAWeightShapeThatIsNotTheLayersShape) {
                          find(tensors, "model.layers.1.mlp.down_proj.weight_shape").data =
                              std::string(reinterpret_cast<const char*>(shape.data()), 16);
                        }).quantized;
-      check_qwen2_weights(load_model_config(dir), WeightSet::open(dir));
+      check_weight_files(load_model_config(dir), WeightSet::open(dir));
     };
     EXPECT_NO_THROW(check(256));
     try {
@@ -241,7 +269,7 @@ TEST(Qwen2Weights, RefusesAWeightShapeThatIsNotTheLayersShape) {
   }
 }
 
-TEST(Qwen2Weights, RefusesAnLmHeadInATiedModel) {
+TEST(WeightSpecs, RefusesAnLmHeadInATiedModel) {
   expect_rejected("q2_tied_head", true,
                   [](std::vector<FakeTensor>& ts) {
                     ts.push_back({"lm_head.weight", "BF16", {10, 8}, std::string(160, '\0')});

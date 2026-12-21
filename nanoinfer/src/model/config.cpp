@@ -110,10 +110,26 @@ WeightFormat parse_weight_format(const JsonValue& q) {
   return WeightFormat::kW3;
 }
 
-ModelConfig parse_qwen2(const JsonValue& root) {
+// Refuses "layer_types" (written by newer transformers) if any layer is not plain full attention.
+void refuse_other_layer_types(const JsonValue& root) {
+  const auto types = root.find("layer_types");
+  if (!types || types->is_null()) return;
+  for (const JsonValue& t : types->elements()) {
+    if (t.as_string() != "full_attention") {
+      throw ConfigError("config.json has a layer of type '" + std::string(t.as_string()) +
+                        "'; NanoInfer implements only 'full_attention'");
+    }
+  }
+}
+
+ModelConfig parse_qwen(const JsonValue& root, Architecture architecture) {
   ModelConfig c;
-  c.architecture = Architecture::kQwen2;
-  c.attention_bias = true;  // Qwen2 always has Q, K, and V biases; no config field controls it.
+  c.architecture = architecture;
+  // Qwen2 always has Q, K, and V biases; no config field controls them. Qwen3's "attention_bias"
+  // would add one to the output projection too.
+  c.attention_bias = architecture == Architecture::kQwen2;
+  c.qk_norm = architecture == Architecture::kQwen3;
+  if (c.qk_norm) refuse_if_set(root, "attention_bias", "biases in Qwen3's attention");
   c.hidden_size = positive_int(root, "hidden_size");
   c.intermediate_size = positive_int(root, "intermediate_size");
   c.num_layers = positive_int(root, "num_hidden_layers");
@@ -122,7 +138,8 @@ ModelConfig parse_qwen2(const JsonValue& root) {
   c.vocab_size = positive_int(root, "vocab_size");
   c.max_position_embeddings = positive_int(root, "max_position_embeddings");
 
-  if (root.contains("head_dim")) {
+  // Qwen3Config defaults to a fixed 128, not to the quotient, so a Qwen3 config must say.
+  if (root.contains("head_dim") || architecture == Architecture::kQwen3) {
     c.head_dim = positive_int(root, "head_dim");
   } else if (c.hidden_size % c.num_heads != 0) {
     throw ConfigError("config.json: hidden_size " + std::to_string(c.hidden_size) +
@@ -145,8 +162,10 @@ ModelConfig parse_qwen2(const JsonValue& root) {
                       "'; NanoInfer implements only 'silu'");
   }
   refuse_if_set(root, "rope_scaling", "RoPE scaling");
+  refuse_if_set(root, "rope_parameters", "RoPE settings outside rope_theta");
   refuse_if_set(root, "use_sliding_window", "sliding-window attention");
   refuse_if_set(root, "use_mrope", "M-RoPE");
+  refuse_other_layer_types(root);
   if (const auto q = root.find("quantization_config"); q && !q->is_null()) {
     c.weight_format = parse_weight_format(*q);
   }
@@ -160,9 +179,10 @@ ModelConfig parse_model_config(const io::JsonValue& root) {
     if (!root.is_object()) throw ConfigError("config.json is not a JSON object");
     const auto type = root.find("model_type");
     if (!type) throw ConfigError("config.json lacks required field 'model_type'");
-    if (type->as_string() == "qwen2") return parse_qwen2(root);
+    if (type->as_string() == "qwen2") return parse_qwen(root, Architecture::kQwen2);
+    if (type->as_string() == "qwen3") return parse_qwen(root, Architecture::kQwen3);
     throw ConfigError("config.json has model_type '" + std::string(type->as_string()) +
-                      "'; NanoInfer supports only 'qwen2' so far (Qwen3 and Llama arrive with "
+                      "'; NanoInfer supports only 'qwen2' and 'qwen3' so far (Llama arrives with "
                       "milestone N3)");
   } catch (const io::JsonError& e) {
     throw ConfigError(std::string("config.json: ") + e.what());

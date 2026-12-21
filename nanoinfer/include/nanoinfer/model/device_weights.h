@@ -6,7 +6,7 @@
 // offset; padding is zero. Each tensor keeps the layout of its weight file: transformers'
 // [out_features, in_features], row-major, for BF16 linear weights. Kernels that need another
 // layout repack at load time: a W4 layer keeps its packed integers, and joins its scales and zero
-// points into `weight_groups` (nanoinfer/model/qwen2_weights.h). W3 and FP8 layers need no
+// points into `weight_groups` (nanoinfer/model/weight_specs.h). W3 and FP8 layers need no
 // repacking.
 
 #include <cstddef>
@@ -22,7 +22,7 @@
 
 #include "nanoinfer/io/safetensors.h"
 #include "nanoinfer/model/config.h"
-#include "nanoinfer/model/qwen2_weights.h"
+#include "nanoinfer/model/weight_specs.h"
 
 namespace nanoinfer::model {
 
@@ -79,29 +79,30 @@ struct LinearWeights {
   std::optional<DeviceTensor> bias;  // BF16 [out]
 };
 
-struct Qwen2LayerWeights {
+struct LayerWeights {
   DeviceTensor input_norm;
   LinearWeights q_proj, k_proj, v_proj, o_proj;
+  std::optional<DeviceTensor> q_norm, k_norm;  // BF16 [head_dim]; with ModelConfig::qk_norm.
   DeviceTensor post_attention_norm;
   LinearWeights gate_proj, up_proj, down_proj;
 };
 
 // The DeviceTensor fields point into `storage`: keep the whole struct together (moving the
 // struct is fine; moving `storage` out of it leaves the fields dangling).
-struct Qwen2Weights {
+struct ModelWeights {
   ModelConfig config;
   DeviceWeights storage;
   DeviceTensor embed_tokens;
-  std::vector<Qwen2LayerWeights> layers;
+  std::vector<LayerWeights> layers;
   DeviceTensor final_norm;
   DeviceTensor lm_head;  // The same memory as embed_tokens when the embeddings are tied.
 };
 
-// Reads config.json, checks the weight files against the Qwen2 layout in BF16 or, if the config
-// says so, W4, W3, or FP8, and uploads them to the current CUDA device.
-Qwen2Weights load_qwen2(const std::filesystem::path& model_dir);
+// Reads config.json, checks the weight files against the layout it implies in BF16 or, if the
+// config says so, W4, W3, or FP8, and uploads them to the current CUDA device.
+ModelWeights load_model(const std::filesystem::path& model_dir);
 
-// Device memory load_qwen2() would allocate, from the file headers alone; nothing is uploaded.
-std::size_t qwen2_weight_bytes(const std::filesystem::path& model_dir);
+// Device memory load_model() would allocate, from the file headers alone; nothing is uploaded.
+std::size_t model_weight_bytes(const std::filesystem::path& model_dir);
 
 }  // namespace nanoinfer::model

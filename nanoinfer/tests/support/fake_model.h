@@ -16,7 +16,7 @@
 #include "nanoinfer/kernels/bf16.h"
 #include "nanoinfer/kernels/fp8.h"
 #include "nanoinfer/model/config.h"
-#include "nanoinfer/model/qwen2_weights.h"
+#include "nanoinfer/model/weight_specs.h"
 #include "support/pack_bits.h"
 #include "support/safetensors_builder.h"
 
@@ -51,7 +51,7 @@ inline std::string tiny_qwen2_config_json(bool tied = false) {
 inline std::vector<FakeTensor> tiny_qwen2_tensors(const model::ModelConfig& config) {
   std::vector<FakeTensor> out;
   unsigned seed = 1;
-  for (const auto& spec : model::qwen2_tensor_specs(config)) {
+  for (const auto& spec : model::file_tensor_specs(config)) {
     std::size_t n = 1;
     for (auto d : spec.shape) n *= static_cast<std::size_t>(d);
     out.push_back({spec.name, "BF16", spec.shape, pattern_bytes(2 * n, seed++)});
@@ -88,7 +88,7 @@ inline std::filesystem::path write_runnable_qwen2(const std::string& name,
   std::mt19937 gen(50);
   std::normal_distribution<float> dist(0.0f, 0.5f);
   std::vector<FakeTensor> tensors;
-  for (const auto& spec : model::qwen2_tensor_specs(model::load_model_config(dir))) {
+  for (const auto& spec : model::file_tensor_specs(model::load_model_config(dir))) {
     std::size_t n = 1;
     for (auto d : spec.shape) n *= static_cast<std::size_t>(d);
     std::string data(2 * n, '\0');
@@ -165,7 +165,7 @@ inline QuantizedPair write_quantized_pair(
     return std::string(reinterpret_cast<const char*>(v.data()), v.size() * sizeof(v[0]));
   };
   std::vector<FakeTensor> quantized, bf16;
-  for (const auto& spec : model::qwen2_tensor_specs(model::load_model_config(dirs.bf16))) {
+  for (const auto& spec : model::file_tensor_specs(model::load_model_config(dirs.bf16))) {
     if (spec.name.find("_proj.weight") == std::string::npos) {
       std::int64_t n = 1;
       for (auto d : spec.shape) n *= d;

@@ -1,7 +1,8 @@
 #pragma once
 
-// The Qwen2 graph, with BF16 activations and BF16, FP8, W4, or W3 linear layers: tokens of
-// one sequence in, hidden states and logits out.
+// The decoder graph of Qwen2 and Qwen3, with BF16 activations and BF16, FP8, W4, or W3 linear
+// layers: tokens of one sequence in, hidden states and logits out. The model's config says which
+// parts it has: Qwen2 has biases on Q, K, and V, and Qwen3 has QK-norm instead.
 //
 // Keys and values live in a runtime::KvCache, so the same model serves main sequences and their
 // side branches. Prefill and decode are the same call with a different number of tokens, and give
@@ -30,7 +31,7 @@
 
 namespace nanoinfer::model {
 
-class Qwen2 {
+class CausalLm {
  public:
   // How forward() launches its kernels. Both give the same bits.
   enum class Launch {
@@ -50,7 +51,7 @@ class Qwen2 {
   // Allocates every intermediate buffer for positions below `max_length`, so that nothing is
   // allocated while running. Throws std::invalid_argument if max_length exceeds the model's
   // maximum positions, and std::runtime_error, naming the sizes, if the device lacks memory.
-  Qwen2(Qwen2Weights weights, int max_length, Launch launch = Launch::kCudaGraphs);
+  CausalLm(ModelWeights weights, int max_length, Launch launch = Launch::kCudaGraphs);
 
   // One token of one sequence, at its position.
   struct Token {
@@ -104,7 +105,7 @@ class Qwen2 {
   const runtime::CudaGraph& graph(runtime::KvCache& cache, int rows, int max_len);
 
   runtime::Stream stream_;
-  Qwen2Weights weights_;
+  ModelWeights weights_;
   int max_length_ = 0;
   Launch launch_mode_;
   int rows_ = 0;                                              // Of the last forward().
