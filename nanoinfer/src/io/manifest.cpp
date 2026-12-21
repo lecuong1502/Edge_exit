@@ -99,10 +99,13 @@ QuantizedModel read_quantized_model(const std::filesystem::path& dir) {
                    .precision = std::string(m.at("precision").as_string()),
                    .checkpoint_sha256 = {},
                    .manifest_sha256 = sha256_file_hex(path)};
+  const JsonValue files = m.at("files");
   for (const auto& [name, digest] : m.at("checkpoint_sha256").members()) {
+    if (!files.contains(name) || files.at(name).as_string() != digest.as_string()) {
+      fail("checkpoint_sha256 and files disagree on " + std::string(name));
+    }
     q.checkpoint_sha256.emplace(name, digest.as_string());
   }
-  const JsonValue files = m.at("files");
   if (!files.contains("config.json")) fail("does not list config.json");
   for (const auto& [name, digest] : files.members()) {
     const std::filesystem::path file = dir / name;

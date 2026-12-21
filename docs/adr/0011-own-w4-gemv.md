@@ -5,7 +5,7 @@ date: 2026-12-21
 
 # W4 runs on our own GEMV, not on Marlin
 
-ADR-0003 expected W4 to run on a vendored Marlin, audited or patched for batch and SM invariance. The audit ([`docs/research/marlin-audit.md`](../research/marlin-audit.md)) found that Marlin cuts each output's sum at places that depend on the SM count, and picks its tile shape from the batch size. Both could be pinned. But the original Marlin supports neither BF16 activations nor AWQ's zero points, so we would have to vendor vLLM's fork, replace its PyTorch host code, and carry patches to its partitioning.
+ADR-0003 expected W4 to run on a vendored Marlin, audited or patched for batch and SM invariance. The audit ([`docs/research/marlin-audit.md`](../research/marlin-audit.md)) found that Marlin cuts sums at places that depend on the SM count (the original for every output, vLLM's fork for part of them), and picks its tile shape from the batch size. Both could be pinned. But the original Marlin supports neither BF16 activations nor AWQ's zero points, so we would have to vendor vLLM's fork, replace its PyTorch host code, and carry patches to its partitioning.
 
 We write our own W4 GEMV instead (`nanoinfer/kernels/gemv_w4.h`), built like the BF16 one: one warp computes one output for all rows, in an order set only by the layer's input size, with no split-K, no atomics, and no tile choice. The author decided this on 2026-12-21 (issue #16).
 

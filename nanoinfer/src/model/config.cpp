@@ -5,6 +5,8 @@
 #include <optional>
 #include <string>
 
+#include "nanoinfer/kernels/w4_layout.h"
+
 namespace nanoinfer::model {
 
 namespace {
@@ -79,7 +81,7 @@ W4Format parse_w4(const JsonValue& q) {
     refuse("its weights have " + std::to_string(bits) + " bits (W3 comes with #17)");
   }
   if (w.at("type").as_string() != "int" || w.at("strategy").as_string() != "group" ||
-      w.at("group_size").as_int64() != 128 || w.at("dynamic").as_bool()) {
+      w.at("group_size").as_int64() != kernels::kW4GroupSize || w.at("dynamic").as_bool()) {
     refuse("its weights must be static integers in groups of 128");
   }
   return {.zero_points = !w.at("symmetric").as_bool()};

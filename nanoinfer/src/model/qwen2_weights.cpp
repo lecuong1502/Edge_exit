@@ -44,7 +44,8 @@ void add_linear_on_device(std::vector<TensorSpec>& specs, const ModelConfig& c,
   specs.push_back(
       {layer + ".weight_packed", {out, in / kernels::kW4InputsPerWord}, io::DType::kI32});
   static_assert(sizeof(kernels::W4Group) == sizeof(std::uint32_t));
-  specs.push_back({layer + ".weight_groups", {out, in / kernels::kW4GroupSize}, io::DType::kU32});
+  specs.push_back(
+      {layer + std::string(kW4GroupsSuffix), {out, in / kernels::kW4GroupSize}, io::DType::kU32});
 }
 
 // Every tensor, with each linear layer's weight as `linear` lays it out.

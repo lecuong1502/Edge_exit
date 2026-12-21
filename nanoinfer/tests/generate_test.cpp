@@ -423,14 +423,24 @@ TEST_F(Generate, RefusesAPrecisionItCannotRunYet) {
 
 // Issue #16: T3 with W4 weights through the CLI path, and what the manifest says of the model.
 TEST_F(Generate, RunsAW4ModelWithTheSameTracesAtEveryBatchSize) {
+  FakeRunSpec five;
+  five.query_count = 5;
+  five.queries.clear();
+  for (int id = 0; id < 5; ++id) {
+    five.queries += "{\"query_id\": " + std::to_string(id) +
+                    ", \"source_id\": \"q\", \"prompt_ids\": [" + std::to_string(10 + id) +
+                    ", 3], \"meta\": {}}\n";
+  }
+  const fs::path spec_dir = write_run_spec("gen_w4_spec", five);
   for (const bool zero_points : {true, false}) {
     const std::string precision = zero_points ? "w4-awq" : "w4-gptq";
     SCOPED_TRACE(precision);
     const W4Pair pair = write_w4_pair("gen_w4", zero_points);
     std::vector<std::string> files;
     for (const auto& [batch, graphs] :
-         {std::pair{1, true}, std::pair{2, true}, std::pair{2, false}}) {
+         {std::pair{1, true}, std::pair{4, true}, std::pair{3, false}}) {
       GenerateOptions o = options();
+      o.spec_dir = spec_dir;
       o.model_dir = pair.w4;
       o.precision = precision;
       o.greedy = false;

@@ -161,6 +161,8 @@ TEST(QuantizedModelManifest, GivesTheModelAndRefusesOneThatDoesNotMatchItsFiles)
   expect_refused("schema_version 2");
   with("\"config.json\"", "\"other.json\"");
   expect_refused("config.json");
+  with(q.checkpoint_sha256.at("model.safetensors"), std::string(64, '0'));
+  expect_refused("disagree on model.safetensors");
   write_file(manifest, good);
   const std::string config = read(pair.w4 / "config.json");
   write_file(pair.w4 / "config.json", config + " ");

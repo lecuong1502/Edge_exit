@@ -15,6 +15,7 @@
 #include <cstdint>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include "nanoinfer/io/safetensors.h"
@@ -42,6 +43,9 @@ std::vector<TensorSpec> qwen2_tensor_specs(const ModelConfig& config);
 
 // Every tensor of the device layout, in upload order: the same as in the files for a BF16 model.
 std::vector<TensorSpec> qwen2_device_specs(const ModelConfig& config);
+
+// What follows a W4 layer's name in the name of its scales and zero points on the device.
+inline constexpr std::string_view kW4GroupsSuffix = ".weight_groups";
 
 // The `weight_groups` of the W4 layer `layer` (such as "model.layers.0.mlp.up_proj"), from its
 // scales and, if it has them, its zero points. Checks that `weight_shape` agrees with the packed

@@ -1,6 +1,6 @@
 #pragma once
 
-// What every BF16 kernel in this directory has in common (docs/SPEC.md §4.7).
+// What every kernel in this directory has in common (docs/SPEC.md §4.7).
 //
 // Rows. Kernels work on `rows` activation vectors at once, where a row is one (sequence,
 // position) pair. In decode, the rows are the sequences of the static batch. In prefill, they are

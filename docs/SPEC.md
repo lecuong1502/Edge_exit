@@ -161,15 +161,15 @@ For a fixed (checkpoint, run spec, query, seed), the logits at every position ar
 
 Any kernel that cannot meet this is not allowed on the decode path. Prefill may use a different kernel only if the resulting KV cache and logits are still bitwise identical to processing the same tokens through the decode path; otherwise prefill uses the decode kernels.
 
-The BF16 engine prefills through the decode kernels: each call takes up to 16 consecutive prompt positions as its rows (§4.7), and gives the same bits as 16 decode steps.
+The engine prefills through the decode kernels: each call takes up to 16 consecutive prompt positions as its rows (§4.7), and gives the same bits as 16 decode steps.
 
 ### 4.5 Memory budget (6 GB measurement GPU, 32K context, batch 1)
 
-Rough estimates from `config.json` shapes, to be replaced by measured values:
+Rough estimates from `config.json` shapes, to be replaced by measured values. The R1-Distill weights are measured: `nanoinfer generate` prints 1554 MiB for W4-AWQ and W4-GPTQ (#16). Their embeddings and LM head are two separate BF16 tensors.
 
 | Model | Weights W4 (LM head BF16) | KV BF16 @ 32K | Fits? |
 |---|---|---|---|
-| R1-Distill-Qwen-1.5B | ≈ 1.1 GB | ≈ 0.94 GB | yes (B ≈ 4 for trace generation) |
+| R1-Distill-Qwen-1.5B | 1.63 GB (measured) | ≈ 0.94 GB | yes (B ≈ 4 for trace generation) |
 | Qwen3-1.7B | ≈ 1.3 GB | ≈ 3.7 GB | yes, B = 1 |
 | OpenReasoning-Nemotron-1.5B | ≈ 1.1 GB | ≈ 0.94 GB | yes |
 | Nemotron-Nano-4B | ≈ 3.4 GB incl. untied embeddings | ≈ 4.3 GB (≈ 2.1 GB with FP8 KV) | only with FP8 KV |
@@ -182,8 +182,8 @@ Rough estimates from `config.json` shapes, to be replaced by measured values:
 - **Weight files.** Safetensors files are mapped with `mmap`. If the model directory holds `model.safetensors`, that is the only file read; otherwise `model.safetensors.index.json` names the shard of every tensor, and each shard must hold exactly the tensors it is assigned (the order transformers uses). The reader is strict: tensors must tile the data section with no gap, overlap, or trailing bytes, and an unknown key or dtype, or a duplicate JSON key, is an error.
 - **Layout check.** The expected tensors, with their shapes, are derived from the config (`qwen2_tensor_specs`). Loading fails, reporting how many problems there are and the first 20 in full, on a missing tensor, an unexpected tensor, a wrong shape, or a wrong dtype. A tied model must not carry `lm_head.weight`.
 - **Device layout.** All tensors go into one device allocation, in spec order (embeddings, each layer, final norm, LM head), each at a 256-byte aligned offset, with zero padding. Each tensor keeps its file layout: `[out_features, in_features]` row-major for linear weights. A kernel that needs another layout repacks at load time, and that is recorded here:
-  - **W4 linear layers** (`nanoinfer/kernels/w4_layout.h`): `weight_packed` is uploaded as it is, `[out, in / 8]` 32-bit words. The scales and the zero points, which the file packs down each column, are joined into `weight_groups`: `[out, in / 128]` entries of a BF16 scale and a 16-bit zero point (0 for a symmetric model).
-  With tied embeddings, the LM head is the embedding tensor.
+  - **W4 linear layers** (`nanoinfer/kernels/w4_layout.h`): `weight_packed` is uploaded as it is, `[out, in / 8]` 32-bit words. The scales, and the zero points (which the file packs down each column), are joined into `weight_groups`: `[out, in / 128]` entries of a BF16 scale and a 16-bit zero point (0 for a symmetric model).
+- **Tied embeddings.** The LM head is the embedding tensor.
 - **Checksums.** `nanoinfer/io/sha256.h` computes the file SHA-256 that manifests record (`checkpoint_sha256`, §6.1).
 
 ### 4.7 Kernels
@@ -513,7 +513,7 @@ Methods without reference code are marked "reimplemented from paper", with every
   - `Qwen2Golden.RowsOfSeveralSequencesGiveTheBitsEachGivesAlone`: on the real weights at BF16, W4-AWQ, and W4-GPTQ (#16), one forward pass over four main sequences at different positions and a side branch, in either row order, and with one sequence leaving early. Every row's logits must be bitwise equal to that sequence's logits alone.
   - `DecodeBatch.*`: on a tiny random model, each slot of a static batch gets its tokens, logprobs, and logit hashes alone, with mixed prompt lengths, sampling settings, early EOS, and groupings.
   - `Generate.ABatchWritesWhatBatchOneWritesWithOrWithoutCudaGraphs`: `--batch 1`, `2`, and `4`, with CUDA graphs, and `--batch 1` and `4` without, write the same `traces.jsonl` and `logit_hashes.jsonl` bytes.
-  - `Generate.RunsAW4ModelWithTheSameTracesAtEveryBatchSize`: the same for W4, with and without zero points, at `--batch 1` and `2`.
+  - `Generate.RunsAW4ModelWithTheSameTracesAtEveryBatchSize`: the same for W4, with and without zero points, over five queries at `--batch 1`, `3`, and `4`.
   - `Generate.ResumesAnInterruptedRunWithoutChangingItsTraces`: a run interrupted after its first query and resumed at another batch size writes the bytes of an uninterrupted run.
   - `CudaGraphs.*`: on a tiny random model, graphs give the bits of direct launches for decode steps with changing static-batch rows, a side branch, both length buckets, and a second KV cache.
 - On the real model, run `nanoinfer generate --seed <n> --logit-hashes` over the same queries at `--batch 1`, `--batch 4`, and `--batch 3` (so each query has different neighbours), and compare the three `traces.jsonl` files, and the three `logit_hashes.jsonl` files, byte for byte with `cmp`. Equal files mean equal tokens, logprobs, and logit hashes at every generated position. The manifests differ only in `created_at`.

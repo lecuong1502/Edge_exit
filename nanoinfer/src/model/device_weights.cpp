@@ -120,14 +120,12 @@ const DeviceTensor& DeviceWeights::at(std::string_view name) const {
 
 namespace {
 
-constexpr std::string_view kGroupsSuffix = ".weight_groups";
-
 LinearWeights linear_weights(const DeviceWeights& s, const ModelConfig& c, const std::string& layer,
                              bool bias) {
   LinearWeights w;
   if (c.w4) {
     w.weight = s.at(layer + ".weight_packed");
-    w.groups = s.at(layer + std::string(kGroupsSuffix));
+    w.groups = s.at(layer + std::string(kW4GroupsSuffix));
   } else {
     w.weight = s.at(layer + ".weight");
   }
@@ -151,8 +149,8 @@ Qwen2Weights load_qwen2(const std::filesystem::path& model_dir) {
   std::vector<kernels::W4Group> groups;  // Of the W4 layer being uploaded.
   w.storage = DeviceWeights::upload(
       qwen2_device_specs(w.config), [&](const TensorSpec& spec) -> std::span<const std::byte> {
-        if (spec.name.ends_with(kGroupsSuffix)) {
-          groups = w4_groups(files, spec.name.substr(0, spec.name.size() - kGroupsSuffix.size()));
+        if (spec.name.ends_with(kW4GroupsSuffix)) {
+          groups = w4_groups(files, spec.name.substr(0, spec.name.size() - kW4GroupsSuffix.size()));
           return std::as_bytes(std::span(groups));
         }
         return files.at(spec.name).data;
