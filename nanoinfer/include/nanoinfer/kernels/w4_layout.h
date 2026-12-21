@@ -12,10 +12,10 @@
 #include <cstdint>
 
 #include "nanoinfer/kernels/bf16.h"
+#include "nanoinfer/kernels/int_layout.h"
 
 namespace nanoinfer::kernels {
 
-inline constexpr int kW4GroupSize = 128;    // Inputs that share a scale and a zero point.
 inline constexpr int kW4InputsPerWord = 8;  // 4-bit integers in a 32-bit word.
 
 struct W4Group {

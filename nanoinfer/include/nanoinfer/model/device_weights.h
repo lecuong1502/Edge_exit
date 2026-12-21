@@ -73,7 +73,7 @@ class DeviceWeights {
 struct LinearWeights {
   WeightFormat format = WeightFormat::kBf16;
   DeviceTensor weight;                 // BF16 [out, in], or packed integers in 32-bit words.
-  std::optional<DeviceTensor> scales;  // [out, in / 128]: W4: kernels::W4Group; W3: BF16.
+  std::optional<DeviceTensor> groups;  // [out, in / 128]: W4Group (W4) or a BF16 scale (W3).
   std::optional<DeviceTensor> bias;    // BF16 [out]
 };
 

@@ -9,9 +9,10 @@
 //
 // The weight is q * scale, which FP32 holds exactly.
 
+#include "nanoinfer/kernels/int_layout.h"
+
 namespace nanoinfer::kernels {
 
-inline constexpr int kW3GroupSize = 128;     // Inputs that share a scale.
 inline constexpr int kW3WordsPerGroup = 12;  // 128 * 3 / 32
 
 }  // namespace nanoinfer::kernels

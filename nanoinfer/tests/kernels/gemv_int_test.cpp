@@ -2,7 +2,9 @@
 // layers of the real models are in quantized_layers_test.cpp.
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <cmath>
+#include <numeric>
 #include <random>
 #include <stdexcept>
 #include <string>
@@ -101,6 +103,74 @@ TEST_P(GemvInt, GivesTheExactSumRoundedOnceWhenNothingElseRounds) {
       }
     }
     EXPECT_TRUE(same_bits(run(m, d_b.get(), x), want));
+  }
+}
+
+// One output for one row, on the host, in the order gemv_w4.h and gemv_w3.h document. With
+// `chunks_reversed`, each lane takes its chunks in the opposite order.
+float documented_sum(const Matrix& m, int o, const Bf16* x, bool chunks_reversed) {
+  constexpr int kChunk = 16, kLanes = 32;
+  const int chunks = m.in / kChunk;
+  std::vector<float> lanes(kLanes, 0.0f);
+  for (int i = 0; i < chunks; ++i) {
+    const int c = chunks_reversed ? chunks - 1 - i : i;
+    const int g = o * (m.in / kGroupSize) + c * kChunk / kGroupSize;
+    float s = 0.0f;
+    for (int j = c * kChunk; j < (c + 1) * kChunk; ++j) {
+      s = std::fmaf(static_cast<float>(m.q[o * m.in + j] - m.zero[g]), to_float(x[j]), s);
+    }
+    lanes[c % kLanes] = std::fmaf(to_float(m.scale[g]), s, lanes[c % kLanes]);
+  }
+  for (int offset = kLanes / 2; offset > 0; offset /= 2) {
+    std::vector<float> next = lanes;
+    for (int t = 0; t < kLanes; ++t) next[t] = lanes[t] + lanes[t ^ offset];
+    lanes = next;
+  }
+  return lanes[0];
+}
+
+// Every trace rests on the reduction order, so it is pinned here bit for bit. Rounding to BF16
+// would hide a change of order in an ordinary sum. So each input has a partner with the same x and
+// the opposite weight: the true sum is 0, and the output is the rounding error of the order alone.
+TEST_P(GemvInt, FollowsTheDocumentedReductionOrderBitForBit) {
+  for (const int in : {1536, 8960}) {
+    SCOPED_TRACE(in);
+    constexpr int kOut = 37, kRows = 2;
+    Matrix m(GetParam(), in, kOut, 28, /*exact=*/false);
+    std::mt19937 gen(29);
+    std::uniform_int_distribution<int> weight(-3, 3), exponent(-8, 8);
+    std::normal_distribution<float> normal;
+    std::vector<int> order(in);
+    std::iota(order.begin(), order.end(), 0);
+    std::shuffle(order.begin(), order.end(), gen);
+    const int groups = in / kGroupSize;
+    for (int o = 0; o < kOut; ++o) {
+      for (int g = 0; g < groups; ++g) {
+        m.scale[o * groups + g] = m.scale[o * groups];
+        m.zero[o * groups + g] /= 2;  // So that zero +- 3 is a 4-bit integer.
+      }
+      for (int i = 0; i < in; i += 2) {
+        const int a = order[i], b = order[i + 1], w = weight(gen);
+        m.q[o * in + a] = m.zero[o * groups + a / kGroupSize] + w;
+        m.q[o * in + b] = m.zero[o * groups + b / kGroupSize] - w;
+      }
+    }
+    std::vector<Bf16> x(kRows * in);
+    for (int r = 0; r < kRows; ++r) {
+      for (int i = 0; i < in; i += 2) {
+        const Bf16 v = to_bf16(std::ldexp(normal(gen), exponent(gen)));
+        x[r * in + order[i]] = x[r * in + order[i + 1]] = v;
+      }
+    }
+    std::vector<Bf16> want, reversed;
+    for (int r = 0; r < kRows; ++r) {
+      for (int o = 0; o < kOut; ++o) {
+        want.push_back(to_bf16(documented_sum(m, o, x.data() + r * in, false) + 0.0f));
+        reversed.push_back(to_bf16(documented_sum(m, o, x.data() + r * in, true) + 0.0f));
+      }
+    }
+    EXPECT_FALSE(same_bits(reversed, want)) << "the test cannot tell two orders apart";
+    EXPECT_TRUE(same_bits(run(m, nullptr, x), want));
   }
 }
 

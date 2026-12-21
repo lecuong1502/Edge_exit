@@ -490,6 +490,13 @@ TEST_F(Generate, RefusesWeightsOfAnotherPrecisionModelOrBuild) {
   o.spec_dir = write_run_spec("gen_spec_other", other);
   refused("is not the run spec's model");
   o.spec_dir = write_run_spec("gen_spec", {});
+  // The manifest names another precision than config.json's format.
+  const std::string manifest = read_all(pair.quantized / "manifest.json");
+  std::string relabelled = manifest;
+  relabelled.replace(relabelled.find("w4-awq"), 6, "w4-gptq");
+  write_file(pair.quantized / "manifest.json", relabelled);
+  refused("is a w4-gptq model, not w4-awq");
+  write_file(pair.quantized / "manifest.json", manifest);
   // The weights were changed after the manifest was written.
   std::string weights = read_all(pair.quantized / "model.safetensors");
   weights.back() ^= 1;

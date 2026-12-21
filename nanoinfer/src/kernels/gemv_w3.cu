@@ -25,22 +25,18 @@ struct W3Weights {
       const std::uint32_t rest = hi >> (16 * odd);                    // From bit 32 on.
       unpack_8_ints<3>(first, 4, q);
       unpack_8_ints<3>(__funnelshift_r(first, rest, 24), 4, q + 8);
-      return to_float(scales[c / (kW3GroupSize / kIntChunk)]);
+      return to_float(scales[c / (kIntGroupSize / kIntChunk)]);
     }
   };
   __device__ __forceinline__ Row row(int o, int in) const {
-    const std::size_t first_group = static_cast<std::size_t>(o) * (in / kW3GroupSize);
+    const std::size_t first_group = static_cast<std::size_t>(o) * (in / kIntGroupSize);
     return {words + first_group * kW3WordsPerGroup, scales + first_group};
   }
 };
-static_assert(kIntChunk * 3 == 48 && kW3GroupSize % (2 * kIntChunk) == 0);
+static_assert(kIntChunk * 3 == 48 && kIntGroupSize % (2 * kIntChunk) == 0);
 
 void check_gemv_args(const W3Linear& a, const Bf16* x, int rows) {
-  require(a.in > 0 && a.in % kW3GroupSize == 0,
-          "gemv: `in` of a W3 layer must be a positive multiple of 128");
-  require(a.out > 0, "gemv: `out` must be > 0");
-  require(rows >= 1 && rows <= kMaxRows, "gemv: rows must be in [1, kMaxRows]");
-  require(reinterpret_cast<std::uintptr_t>(x) % 16 == 0, "gemv: x must be 16-byte aligned");
+  check_gemv_int_args(a.in, a.out, x, rows);
 }
 
 void gemv(const W3Linear& a, const Bf16* x, int rows, Bf16* y, cudaStream_t stream) {

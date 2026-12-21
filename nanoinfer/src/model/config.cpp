@@ -5,8 +5,7 @@
 #include <optional>
 #include <string>
 
-#include "nanoinfer/kernels/w3_layout.h"
-#include "nanoinfer/kernels/w4_layout.h"
+#include "nanoinfer/kernels/int_layout.h"
 
 namespace nanoinfer::model {
 
@@ -81,10 +80,9 @@ WeightFormat parse_weight_format(const JsonValue& q) {
     refuse("its weights have " + std::to_string(bits) + " bits, expected 4 or 3");
   }
   if (w.at("type").as_string() != "int" || w.at("strategy").as_string() != "group" ||
-      w.at("group_size").as_int64() != kernels::kW4GroupSize || w.at("dynamic").as_bool()) {
+      w.at("group_size").as_int64() != kernels::kIntGroupSize || w.at("dynamic").as_bool()) {
     refuse("its weights must be static integers in groups of 128");
   }
-  static_assert(kernels::kW4GroupSize == kernels::kW3GroupSize);
   const bool symmetric = w.at("symmetric").as_bool();
   if (w.at("num_bits").as_int64() == 4) {
     return symmetric ? WeightFormat::kW4 : WeightFormat::kW4ZeroPoints;

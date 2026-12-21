@@ -7,6 +7,7 @@
 #include <utility>
 
 #include "common.cuh"
+#include "nanoinfer/kernels/int_layout.h"
 
 namespace nanoinfer::kernels {
 
@@ -75,6 +76,15 @@ __global__ void gemv_int_kernel(Weights weights, const Bf16* __restrict__ bias,
       if (lane == r) y[static_cast<std::size_t>(r) * out + o] = to_bf16(sum + b);
     }
   }
+}
+
+// What check_gemv_args() checks in every integer format.
+inline void check_gemv_int_args(int in, int out, const Bf16* x, int rows) {
+  require(in > 0 && in % kIntGroupSize == 0,
+          "gemv: `in` of a W4 or W3 layer must be a positive multiple of 128");
+  require(out > 0, "gemv: `out` must be > 0");
+  require(rows >= 1 && rows <= kMaxRows, "gemv: rows must be in [1, kMaxRows]");
+  require(reinterpret_cast<std::uintptr_t>(x) % 16 == 0, "gemv: x must be 16-byte aligned");
 }
 
 // One instantiation per row count, so the accumulators live in registers.

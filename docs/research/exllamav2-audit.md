@@ -12,7 +12,7 @@ Audit for issue #17. ADR-0003 allows a vendored kernel on the decode path only i
 |---|---|
 | Is a sum cut into parts? | **Yes, always.** Blocks split the inputs as well as the outputs (`gridDim.z` in `cuda/q_gemm.cu`), in steps of 32 or 64 inputs for the EXL2 format and 128 for GPTQ. |
 | Are there atomics in reductions? | **Yes.** Every block adds its partial sums to the FP16 output with `atomicAdd`, in whatever order the blocks finish (end of `cuda/q_gemm_kernel.cuh` and of `cuda/q_gemm_kernel_gptq.cuh`). So even two runs on one GPU may differ. |
-| Is a tile size chosen at run time? | **Yes.** For EXL2, the launcher times block sizes 32 and 64 on the first calls of each shape and row count, then keeps the faster one (`cuda/q_gemm_autotune.cuh`). |
+| Is a tile size chosen at run time? | **Yes.** For EXL2, the launcher times block sizes 32 and 64 on the first calls of each shape and row count, then keeps the faster one, or a fixed fallback if the timings are noisy or close (`cuda/q_gemm_autotune.cuh`). |
 | Does the path depend on the batch size? | **Yes.** Above 32 rows it can dequantize to FP16 and call cuBLAS instead (`MAX_Q_GEMM_ROWS`). |
 | Activations | FP16 only |
 | Can it read our W3 models? | **No.** The GPTQ kernel reads 4-bit integers only. The EXL2 kernel does read 3-bit integers, but a group's scale is `(s + 1)²` for a 4-bit integer `s`, times a maximum shared by all outputs, which cannot hold our BF16 scale per output and group. |

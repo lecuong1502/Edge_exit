@@ -4,7 +4,13 @@
 // 3-bit weights in groups of 128 (nanoinfer/kernels/w3_layout.h).
 //
 // Our own kernel, not exllamav2's: docs/adr/0012-own-w3-gemv.md. It is the W4 kernel with another
-// way to read the integers, so its reduction order is the one gemv_w4.h describes.
+// way to read the integers.
+//
+// Determinism: the sum for one output depends only on `in`, in the same order as gemv_w4.h's.
+// Inputs are taken in chunks of 16, all of one group. For each chunk, s = sum of q * x, added
+// element by element in order with fmaf(), starting from 0. Lane t of the warp takes chunks t,
+// t + 32, t + 64, ... and adds scale * s of each with fmaf(). The 32 lane sums are then added with
+// a fixed butterfly, and the bias is added last. q is exact, so no weight is ever rounded.
 
 #include <cstdint>
 

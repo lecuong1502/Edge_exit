@@ -2,8 +2,8 @@
 
 // SiLU-gated MLP: y = down @ (silu(gate @ x) * (up @ x)).
 //
-// Determinism: three gemv() calls (see gemv.h and gemv_w4.h) and one elementwise step with no
-// reductions. The gate and up outputs, and their gated product, are rounded to BF16.
+// Determinism: three gemv() calls (see gemv.h, gemv_w4.h, and gemv_w3.h) and one elementwise step
+// with no reductions. The gate and up outputs, and their gated product, are rounded to BF16.
 
 #include <cstddef>
 
@@ -22,7 +22,7 @@ struct MlpWeights {
 std::size_t mlp_scratch_size(const MlpWeights& w, int rows);
 
 // x, y: [rows, hidden]; 1 <= rows <= kMaxRows. x and scratch must be 16-byte aligned, and the
-// sizes what the layers' formats need (gemv.h, gemv_w4.h).
+// sizes what the layers' formats need (gemv.h, gemv_w4.h, gemv_w3.h).
 void mlp(const MlpWeights& w, const Bf16* x, int rows, Bf16* scratch, Bf16* y, cudaStream_t stream);
 
 }  // namespace nanoinfer::kernels

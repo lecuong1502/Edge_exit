@@ -33,7 +33,9 @@ kernels::AnyLinear linear(const LinearWeights& w) {
   const Bf16* bias = w.bias ? bf16(*w.bias) : nullptr;
   const int out = static_cast<int>(w.weight.shape.at(0));
   auto words = [&] { return reinterpret_cast<const std::uint32_t*>(w.weight.data); };
-  auto grouped_inputs = [&](int group) { return static_cast<int>(w.scales->shape.at(1)) * group; };
+  auto grouped_inputs = [&] {
+    return static_cast<int>(w.groups->shape.at(1)) * kernels::kIntGroupSize;
+  };
   switch (w.format) {
     case WeightFormat::kBf16:
       return kernels::Linear{.weight = bf16(w.weight),
@@ -43,15 +45,15 @@ kernels::AnyLinear linear(const LinearWeights& w) {
     case WeightFormat::kW4:
     case WeightFormat::kW4ZeroPoints:
       return kernels::W4Linear{.weight = words(),
-                               .groups = reinterpret_cast<const kernels::W4Group*>(w.scales->data),
+                               .groups = reinterpret_cast<const kernels::W4Group*>(w.groups->data),
                                .bias = bias,
-                               .in = grouped_inputs(kernels::kW4GroupSize),
+                               .in = grouped_inputs(),
                                .out = out};
     case WeightFormat::kW3:
       return kernels::W3Linear{.weight = words(),
-                               .scales = bf16(*w.scales),
+                               .scales = bf16(*w.groups),
                                .bias = bias,
-                               .in = grouped_inputs(kernels::kW3GroupSize),
+                               .in = grouped_inputs(),
                                .out = out};
   }
   throw std::logic_error("unknown weight format");

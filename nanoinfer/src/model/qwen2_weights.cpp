@@ -5,14 +5,11 @@
 #include <stdexcept>
 #include <string_view>
 
-#include "nanoinfer/kernels/w3_layout.h"
+#include "nanoinfer/kernels/int_layout.h"
 
 namespace nanoinfer::model {
 
 namespace {
-
-constexpr int kGroupSize = kernels::kW4GroupSize;  // Of every integer format.
-static_assert(kGroupSize == kernels::kW3GroupSize);
 
 // Element i of a tensor. Tensors of a mapped file may be unaligned, so it is copied out.
 template <typename T>
@@ -55,7 +52,7 @@ void add_linear_in_files(std::vector<TensorSpec>& specs, WeightFormat format,
     return;
   }
   const int bits = bits_per_weight(format);
-  const std::int64_t groups = in / kGroupSize;
+  const std::int64_t groups = in / kernels::kIntGroupSize;
   specs.push_back({layer + ".weight_packed", {out, packed_words(in, bits)}, io::DType::kI32});
   specs.push_back({layer + ".weight_scale", {out, groups}});
   if (format == WeightFormat::kW4ZeroPoints) {  // Packed like the weights, but down each column.
@@ -67,7 +64,7 @@ void add_linear_in_files(std::vector<TensorSpec>& specs, WeightFormat format,
 
 void add_linear_on_device(std::vector<TensorSpec>& specs, WeightFormat format,
                           const std::string& layer, std::int64_t out, std::int64_t in) {
-  const std::int64_t groups = in / kGroupSize;
+  const std::int64_t groups = in / kernels::kIntGroupSize;
   const TensorSpec packed = {
       layer + ".weight_packed", {out, packed_words(in, bits_per_weight(format))}, io::DType::kI32};
   switch (format) {
@@ -85,6 +82,7 @@ void add_linear_on_device(std::vector<TensorSpec>& specs, WeightFormat format,
       specs.push_back({layer + ".weight_scale", {out, groups}});
       return;
   }
+  throw std::logic_error("unknown weight format");
 }
 
 // Every tensor, with each linear layer's weight as `linear` lays it out.
@@ -92,7 +90,7 @@ std::vector<TensorSpec> tensor_specs(const ModelConfig& c, AddLinear add_linear)
   const std::int64_t h = c.hidden_size;
   std::vector<TensorSpec> specs;
   auto linear = [&](const std::string& layer, std::int64_t out, std::int64_t in) {
-    if (c.weight_format != WeightFormat::kBf16 && in % kGroupSize != 0) {
+    if (c.weight_format != WeightFormat::kBf16 && in % kernels::kIntGroupSize != 0) {
       throw WeightsError(layer + " has " + std::to_string(in) +
                          " inputs; a W4 or W3 layer needs a multiple of 128");
     }
