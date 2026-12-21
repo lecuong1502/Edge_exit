@@ -173,6 +173,9 @@ TEST(ModelConfig, RefusesFeaturesTheEngineDoesNotImplement) {
   expect_refused(with("model_type", ""), "model_type");
   expect_refused(with("hidden_act", "\"gelu\""), "hidden_act");
   expect_refused(with("rope_scaling", R"({"type": "yarn", "factor": 4.0})"), "rope_scaling");
+  // Newer transformers moves rope_theta here; ignoring it would leave the default theta.
+  expect_refused(with("rope_parameters", R"({"rope_type": "default", "rope_theta": 1000000})"),
+                 "rope_parameters");
   expect_refused(with("use_sliding_window", "true"), "use_sliding_window");
   expect_refused(with("use_mrope", "true"), "use_mrope");
 }

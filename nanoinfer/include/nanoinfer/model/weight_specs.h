@@ -43,8 +43,8 @@ struct TensorSpec {
 // Every tensor of the weight files: embeddings, then each layer, then the final norm and, unless
 // the embeddings are tied, the LM head. Per layer: input_layernorm, q/k/v projections with
 // biases (Qwen2), o_proj, q_norm and k_norm (Qwen3), post_attention_layernorm, gate/up/down
-// projections. Throws WeightsError if a
-// linear layer's input size is not a multiple of 128 (W4, W3) or 16 (FP8).
+// projections. Throws WeightsError if a linear layer's input size is not a multiple of 128 (W4,
+// W3) or 16 (FP8).
 std::vector<TensorSpec> file_tensor_specs(const ModelConfig& config);
 
 // Every tensor of the device layout, in upload order: the same as in the files for a BF16 model.
@@ -63,7 +63,7 @@ std::vector<kernels::W4Group> w4_groups(const io::WeightSet& files, const std::s
 // Throws WeightsError reporting every missing tensor, unexpected tensor, wrong shape, and wrong
 // dtype, and every `weight_shape` that is not its packed weights' shape: the count of all of them,
 // and the first 20 in full. A tied model may carry lm_head.weight only if it is the embeddings, bit
-// for bit, as in Qwen3-1.7B's own checkpoint; that copy is not uploaded. Otherwise it would be
+// for bit, as in Qwen3-1.7B's own weight files; that copy is not uploaded. Otherwise it would be
 // ignored, and the config and the weights disagree.
 void check_weight_files(const ModelConfig& config, const io::WeightSet& weights);
 

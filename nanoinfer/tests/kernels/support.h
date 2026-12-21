@@ -114,15 +114,17 @@ struct ModelCase {
 inline void PrintTo(const ModelCase& c, std::ostream* os) {
   *os << c.model->name << " " << c.precision;
 }
-inline std::vector<ModelCase> cases_of(const RealModel& model,
-                                       std::initializer_list<const char*> precisions) {
+// Every main-matrix model at each of `precisions`.
+inline std::vector<ModelCase> main_matrix_at(std::initializer_list<const char*> precisions) {
   std::vector<ModelCase> cases;
-  for (const char* p : precisions) cases.push_back({&model, p});
+  for (const RealModel* model : kMainMatrix) {
+    for (const char* p : precisions) cases.push_back({model, p});
+  }
   return cases;
 }
-// The precision alone: the instantiation's prefix names the model.
 inline std::string case_name(const ::testing::TestParamInfo<ModelCase>& info) {
-  return precision_name({info.param.precision, info.index});
+  return model_name({info.param.model, info.index}) + "_" +
+         precision_name({info.param.precision, info.index});
 }
 
 // T1 fixture: reads op cases of the real golden set (docs/SPEC.md §6.8); skips without one.

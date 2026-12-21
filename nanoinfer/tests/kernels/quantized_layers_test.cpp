@@ -180,12 +180,8 @@ TEST_P(QuantizedLayers, T1MlpWithinTolerance) {
   expect_close(load("mlp/y"), y.host());
 }
 
-constexpr std::initializer_list<const char*> kPrecisions = {"w4-awq", "w4-gptq", "w3", "fp8"};
-INSTANTIATE_TEST_SUITE_P(R1Distill, QuantizedLayers,
-                         ::testing::ValuesIn(cases_of(kR1Distill, kPrecisions)), case_name);
-INSTANTIATE_TEST_SUITE_P(Nemotron, QuantizedLayers,
-                         ::testing::ValuesIn(cases_of(kNemotron, kPrecisions)), case_name);
-INSTANTIATE_TEST_SUITE_P(Qwen3, QuantizedLayers, ::testing::ValuesIn(cases_of(kQwen3, kPrecisions)),
+INSTANTIATE_TEST_SUITE_P(MainMatrix, QuantizedLayers,
+                         ::testing::ValuesIn(main_matrix_at({"w4-awq", "w4-gptq", "w3", "fp8"})),
                          case_name);
 
 }  // namespace

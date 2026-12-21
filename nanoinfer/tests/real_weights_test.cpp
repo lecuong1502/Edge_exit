@@ -133,9 +133,7 @@ TEST_P(RealWeights, TensorBytesEqualTheGoldenParameters) {
 }
 
 INSTANTIATE_TEST_SUITE_P(MainMatrix, RealWeights,
-                         ::testing::Values(&nanoinfer::test_support::kR1Distill,
-                                           &nanoinfer::test_support::kNemotron,
-                                           &nanoinfer::test_support::kQwen3),
+                         ::testing::ValuesIn(nanoinfer::test_support::kMainMatrix),
                          nanoinfer::test_support::model_name);
 
 }  // namespace

@@ -202,13 +202,8 @@ TEST_P(ModelGolden, RefusesTokensAndPositionsItCannotTake) {
   EXPECT_THROW((void)model_->logits(0, 2), std::invalid_argument);  // Only one row was run.
 }
 
-constexpr std::initializer_list<const char*> kPrecisions = {"bf16", "w4-awq", "w4-gptq", "w3",
-                                                            "fp8"};
-INSTANTIATE_TEST_SUITE_P(R1Distill, ModelGolden,
-                         ::testing::ValuesIn(cases_of(kR1Distill, kPrecisions)), case_name);
-INSTANTIATE_TEST_SUITE_P(Nemotron, ModelGolden,
-                         ::testing::ValuesIn(cases_of(kNemotron, kPrecisions)), case_name);
-INSTANTIATE_TEST_SUITE_P(Qwen3, ModelGolden, ::testing::ValuesIn(cases_of(kQwen3, kPrecisions)),
-                         case_name);
+INSTANTIATE_TEST_SUITE_P(
+    MainMatrix, ModelGolden,
+    ::testing::ValuesIn(main_matrix_at({"bf16", "w4-awq", "w4-gptq", "w3", "fp8"})), case_name);
 
 }  // namespace

@@ -12,6 +12,7 @@
 
 #include <gtest/gtest.h>
 
+#include <array>
 #include <cstdlib>
 #include <filesystem>
 #include <optional>
@@ -37,6 +38,7 @@ inline constexpr RealModel kR1Distill{"r1-distill-qwen-1.5b",
 inline constexpr RealModel kNemotron{"openreasoning-nemotron-1.5b",
                                      "nvidia--OpenReasoning-Nemotron-1.5B"};
 inline constexpr RealModel kQwen3{"qwen3-1.7b", "Qwen--Qwen3-1.7B"};
+inline constexpr std::array<const RealModel*, 3> kMainMatrix{&kR1Distill, &kNemotron, &kQwen3};
 
 // The name of a test instance for a model: gtest allows only letters, digits, and '_' in it.
 inline std::string model_name(const ::testing::TestParamInfo<const RealModel*>& info) {

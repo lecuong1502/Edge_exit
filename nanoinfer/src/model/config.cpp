@@ -162,6 +162,7 @@ ModelConfig parse_qwen(const JsonValue& root, Architecture architecture) {
                       "'; NanoInfer implements only 'silu'");
   }
   refuse_if_set(root, "rope_scaling", "RoPE scaling");
+  refuse_if_set(root, "rope_parameters", "RoPE settings outside rope_theta");
   refuse_if_set(root, "use_sliding_window", "sliding-window attention");
   refuse_if_set(root, "use_mrope", "M-RoPE");
   refuse_other_layer_types(root);

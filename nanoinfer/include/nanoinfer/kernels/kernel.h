@@ -5,7 +5,8 @@
 // Rows. Kernels work on `rows` activation vectors at once, where a row is one (sequence,
 // position) pair. In decode, the rows are the sequences of the static batch. In prefill, they are
 // up to kMaxRows consecutive positions of one prompt. Both use the same kernels, so prefill is
-// bitwise identical to feeding the prompt through decode one token at a time.
+// bitwise identical to feeding the prompt through decode one token at a time. QK-norm is the
+// exception: there, RMSNorm takes each head of each pair as a row.
 //
 // Determinism (ADR-0003). The result for a row depends only on that row's inputs, its position,
 // and the model's shapes. It never depends on `rows`, on the other rows, on the grid size, or on

@@ -73,7 +73,7 @@ TEST(WeightSpecs, AQwen3ModelHasQkNormAndNoBias) {
                            [](const auto& s) { return s.name.ends_with(".bias"); }));
 }
 
-// Qwen3-1.7B's checkpoint ties the embeddings and still holds the LM head.
+// Qwen3-1.7B ties its embeddings, and its weight files still hold the LM head.
 TEST(WeightSpecs, ATiedModelMayHoldTheEmbeddingsTwice) {
   const auto dir = write_tiny_qwen2("q2_tied_copy", true, [](std::vector<FakeTensor>& ts) {
     FakeTensor copy = find(ts, "model.embed_tokens.weight");
