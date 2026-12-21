@@ -1,5 +1,5 @@
-// The Qwen2 graph with W4 linear layers on a tiny random model (label "gpu"). The real models are
-// in qwen2_test.cpp and kernels/gemv_w4_test.cpp.
+// The Qwen2 graph with W4 and W3 linear layers on a tiny random model (label "gpu"). The real
+// models are in qwen2_test.cpp and kernels/quantized_layers_test.cpp.
 #include <gtest/gtest.h>
 
 #include <cmath>
@@ -37,7 +37,7 @@ std::vector<float> logits(Qwen2& m, const std::vector<std::int32_t>& ids, int st
   return out;
 }
 
-class W4Model : public ::testing::TestWithParam<bool> {
+class QuantizedModel : public ::testing::TestWithParam<const char*> {
  protected:
   const std::vector<std::int32_t> ids_ = [] {
     std::vector<std::int32_t> v(40);
@@ -48,10 +48,10 @@ class W4Model : public ::testing::TestWithParam<bool> {
 
 // The BF16 twin holds the same weights exactly, so only the order of the sums differs. A layout
 // or packing mistake anywhere in the graph would change the logits by far more.
-TEST_P(W4Model, ComputesWhatItsDequantizedTwinDoes) {
-  const W4Pair dirs = write_w4_pair("w4_twin", /*zero_points=*/GetParam());
-  Qwen2 w4(load_qwen2(dirs.w4), 64), bf16(load_qwen2(dirs.bf16), 64);
-  const auto got = logits(w4, ids_, kMaxRows), want = logits(bf16, ids_, kMaxRows);
+TEST_P(QuantizedModel, ComputesWhatItsDequantizedTwinDoes) {
+  const QuantizedPair dirs = write_quantized_pair("twin", GetParam());
+  Qwen2 quantized(load_qwen2(dirs.quantized), 64), bf16(load_qwen2(dirs.bf16), 64);
+  const auto got = logits(quantized, ids_, kMaxRows), want = logits(bf16, ids_, kMaxRows);
   ASSERT_EQ(got.size(), want.size());
   double norm = 0, error = 0;
   for (std::size_t i = 0; i < got.size(); ++i) {
@@ -69,9 +69,10 @@ TEST_P(W4Model, ComputesWhatItsDequantizedTwinDoes) {
   }
 }
 
-TEST_P(W4Model, PrefillDecodeAndCudaGraphsGiveTheSameBits) {
-  const W4Pair dirs = write_w4_pair("w4_bits", GetParam());
-  Qwen2 graphs(load_qwen2(dirs.w4), 64), direct(load_qwen2(dirs.w4), 64, Qwen2::Launch::kDirect);
+TEST_P(QuantizedModel, PrefillDecodeAndCudaGraphsGiveTheSameBits) {
+  const QuantizedPair dirs = write_quantized_pair("bits", GetParam());
+  Qwen2 graphs(load_qwen2(dirs.quantized), 64),
+      direct(load_qwen2(dirs.quantized), 64, Qwen2::Launch::kDirect);
   const auto decode = logits(graphs, ids_, 1);
   EXPECT_GT(graphs.cuda_graph_count(), 0u);
   EXPECT_TRUE(same_bits(logits(direct, ids_, 1), decode));
@@ -79,14 +80,14 @@ TEST_P(W4Model, PrefillDecodeAndCudaGraphsGiveTheSameBits) {
   EXPECT_TRUE(same_bits(logits(graphs, ids_, kMaxRows), decode));
 }
 
-TEST_P(W4Model, KnowsItsSizeBeforeUploadingAndIsSmallerThanBf16) {
-  const W4Pair dirs = write_w4_pair("w4_size", GetParam());
-  const std::size_t bytes = nanoinfer::model::qwen2_weight_bytes(dirs.w4);
-  EXPECT_EQ(bytes, load_qwen2(dirs.w4).storage.allocated_bytes());
+TEST_P(QuantizedModel, KnowsItsSizeBeforeUploadingAndIsSmallerThanBf16) {
+  const QuantizedPair dirs = write_quantized_pair("size", GetParam());
+  const std::size_t bytes = nanoinfer::model::qwen2_weight_bytes(dirs.quantized);
+  EXPECT_EQ(bytes, load_qwen2(dirs.quantized).storage.allocated_bytes());
   EXPECT_LT(bytes, nanoinfer::model::qwen2_weight_bytes(dirs.bf16) / 2);
 }
 
-INSTANTIATE_TEST_SUITE_P(ZeroPoints, W4Model, ::testing::Bool(),
-                         [](const auto& info) { return info.param ? "Awq" : "Gptq"; });
+INSTANTIATE_TEST_SUITE_P(Tiny, QuantizedModel, ::testing::Values("w4-awq", "w4-gptq", "w3"),
+                         precision_name);
 
 }  // namespace

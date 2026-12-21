@@ -3,8 +3,8 @@
 // BF16 matrix-vector product for a small number of rows: y[r] = weight @ x[r] + bias.
 //
 // Used for the linear layers of a BF16 model and, with FP32 output, for every model's LM head (W4
-// layers: gemv_w4.h). One warp computes one output for all rows at once, so the weights are read
-// once whatever the number of rows.
+// and W3 layers: gemv_w4.h, gemv_w3.h). One warp computes one output for all rows at once, so the
+// weights are read once whatever the number of rows.
 //
 // Determinism: the sum for one output depends only on `in`. Inputs are taken in groups of 8, and
 // lane t of the warp adds groups t, t + 32, t + 64, ... element by element in order with fmaf().

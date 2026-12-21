@@ -5,7 +5,7 @@
 #include <optional>
 #include <string>
 
-#include "nanoinfer/kernels/w4_layout.h"
+#include "nanoinfer/kernels/int_layout.h"
 
 namespace nanoinfer::model {
 
@@ -42,13 +42,12 @@ void refuse_if_set(const JsonValue& root, std::string_view field, std::string_vi
                     "implement (" + std::string(why) + ")");
 }
 
-// The W4 format of a compressed-tensors quantization_config. Every field that changes how the
+// The W4 or W3 format of a compressed-tensors quantization_config. Every field that changes how the
 // weights are stored or what a layer computes must have the value `python -m edgeexit.quant build`
 // writes; the rest (the observer, for example) only says how the integers were chosen.
-W4Format parse_w4(const JsonValue& q) {
+WeightFormat parse_weight_format(const JsonValue& q) {
   auto refuse = [&](const std::string& why) {
-    throw ConfigError("config.json: " + q.path() +
-                      " is not a W4 format NanoInfer implements: " + why);
+    throw ConfigError("config.json: " + q.path() + " is not a format NanoInfer implements: " + why);
   };
   auto null_or_empty = [](const std::optional<JsonValue>& v) {
     return !v || v->is_null() || (v->is_object() && v->size() == 0);
@@ -77,14 +76,19 @@ W4Format parse_w4(const JsonValue& q) {
     if (!null_or_empty(group.find(field))) refuse(std::string("it quantizes ") + field);
   }
   const JsonValue w = group.at("weights");
-  if (const auto bits = w.at("num_bits").as_int64(); bits != 4) {
-    refuse("its weights have " + std::to_string(bits) + " bits (W3 comes with #17)");
+  if (const auto bits = w.at("num_bits").as_int64(); bits != 4 && bits != 3) {
+    refuse("its weights have " + std::to_string(bits) + " bits, expected 4 or 3");
   }
   if (w.at("type").as_string() != "int" || w.at("strategy").as_string() != "group" ||
-      w.at("group_size").as_int64() != kernels::kW4GroupSize || w.at("dynamic").as_bool()) {
+      w.at("group_size").as_int64() != kernels::kIntGroupSize || w.at("dynamic").as_bool()) {
     refuse("its weights must be static integers in groups of 128");
   }
-  return {.zero_points = !w.at("symmetric").as_bool()};
+  const bool symmetric = w.at("symmetric").as_bool();
+  if (w.at("num_bits").as_int64() == 4) {
+    return symmetric ? WeightFormat::kW4 : WeightFormat::kW4ZeroPoints;
+  }
+  if (!symmetric) refuse("its 3-bit weights have zero points");
+  return WeightFormat::kW3;
 }
 
 ModelConfig parse_qwen2(const JsonValue& root) {
@@ -124,7 +128,9 @@ ModelConfig parse_qwen2(const JsonValue& root) {
   refuse_if_set(root, "rope_scaling", "RoPE scaling");
   refuse_if_set(root, "use_sliding_window", "sliding-window attention");
   refuse_if_set(root, "use_mrope", "M-RoPE");
-  if (const auto q = root.find("quantization_config"); q && !q->is_null()) c.w4 = parse_w4(*q);
+  if (const auto q = root.find("quantization_config"); q && !q->is_null()) {
+    c.weight_format = parse_weight_format(*q);
+  }
   return c;
 }
 

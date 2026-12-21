@@ -32,15 +32,31 @@ const Bf16* bf16(const DeviceTensor& t) { return reinterpret_cast<const Bf16*>(t
 kernels::AnyLinear linear(const LinearWeights& w) {
   const Bf16* bias = w.bias ? bf16(*w.bias) : nullptr;
   const int out = static_cast<int>(w.weight.shape.at(0));
-  const int columns = static_cast<int>(w.weight.shape.at(1));
-  if (w.groups) {
-    return kernels::W4Linear{.weight = reinterpret_cast<const std::uint32_t*>(w.weight.data),
-                             .groups = reinterpret_cast<const kernels::W4Group*>(w.groups->data),
+  auto words = [&] { return reinterpret_cast<const std::uint32_t*>(w.weight.data); };
+  auto grouped_inputs = [&] {
+    return static_cast<int>(w.groups->shape.at(1)) * kernels::kIntGroupSize;
+  };
+  switch (w.format) {
+    case WeightFormat::kBf16:
+      return kernels::Linear{.weight = bf16(w.weight),
                              .bias = bias,
-                             .in = columns * kernels::kW4InputsPerWord,
+                             .in = static_cast<int>(w.weight.shape.at(1)),
                              .out = out};
+    case WeightFormat::kW4:
+    case WeightFormat::kW4ZeroPoints:
+      return kernels::W4Linear{.weight = words(),
+                               .groups = reinterpret_cast<const kernels::W4Group*>(w.groups->data),
+                               .bias = bias,
+                               .in = grouped_inputs(),
+                               .out = out};
+    case WeightFormat::kW3:
+      return kernels::W3Linear{.weight = words(),
+                               .scales = bf16(*w.groups),
+                               .bias = bias,
+                               .in = grouped_inputs(),
+                               .out = out};
   }
-  return kernels::Linear{.weight = bf16(w.weight), .bias = bias, .in = columns, .out = out};
+  throw std::logic_error("unknown weight format");
 }
 
 kernels::MlpWeights mlp_weights(const Qwen2LayerWeights& w) {

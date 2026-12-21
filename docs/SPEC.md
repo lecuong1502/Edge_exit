@@ -61,7 +61,7 @@ This document specifies what we build to answer the research questions in [`RESE
 │   ├── src/
 │   │   ├── io/                     # safetensors (mmap), run spec reader, trace/signal writers
 │   │   ├── model/                  # qwen2, qwen3, llama graphs
-│   │   ├── kernels/                # rmsnorm, rope, attention, gemv, w4 gemv, fp8 gemv, online softmax/entropy, bep
+│   │   ├── kernels/                # rmsnorm, rope, attention, gemv, w4 and w3 gemv, fp8 gemv, online softmax/entropy, bep
 │   │   ├── runtime/                # static KV cache, CUDA graphs, static batch, Philox sampler
 │   │   ├── signals/                # signal extractors
 │   │   ├── steering/               # logits processors (NoWait, logit penalty)
@@ -101,7 +101,7 @@ Shapes above come from the models' `config.json`. The engine reads them from the
 | BF16 | BF16 | BF16 | own |
 | FP8 | FP8 E4M3 (W8A8) | BF16 | own FP8 GEMV (cuBLASLt only if proven invariant) |
 | W4-AWQ, W4-GPTQ | INT4, group 128 | BF16 | own W4 GEMV (#16, ADR-0011; Marlin was audited and not vendored) |
-| W3 | INT3 GPTQ, group 128, uniform | BF16 | to be chosen in #17: exllamav2's GPTQ path reads 4-bit weights only, and its 3-bit EXL2 format mixes bit widths |
+| W3 | INT3 GPTQ, group 128, uniform | BF16 | own W3 GEMV (#17, ADR-0012; exllamav2 was audited and not vendored) |
 | W4-AWQ + KV8 | INT4 | FP8 | extension subset only |
 
 The LM head stays BF16, as the builder's example recipes leave it (below). Its dtype, read from the written weights, is recorded in the manifest, because Part G depends on it (`RESEARCH_PLAN.md` §6.3).
@@ -178,11 +178,12 @@ Rough estimates from `config.json` shapes, to be replaced by measured values. Th
 
 `nanoinfer_core` (`nanoinfer/src/io/`, and the config and tensor layout in `nanoinfer/src/model/`) has no CUDA dependency, so CI builds and tests it. The upload to the device and the model graphs live in the CUDA library.
 
-- **Config.** `config.json` gives every shape: hidden size, intermediate size, layers, heads, KV heads, `head_dim` (or hidden size / heads), vocabulary, maximum positions, `rms_norm_eps`, `rope_theta`, and tied embeddings. Shape fields are required, even those `Qwen2Config` could default, so a truncated config cannot load as a different model; other fields take `Qwen2Config` defaults. Only `model_type: qwen2` is accepted until the Qwen3 and Llama graphs exist (N3). Features the engine does not implement are refused, not ignored: `rope_scaling`, `use_sliding_window`, `use_mrope`, and any `hidden_act` other than `silu`. A `quantization_config` must be the W4 format that `edgeexit.quant` writes (§4.2): compressed-tensors `pack-quantized`, INT4 in groups of 128, every Linear layer but the LM head, and no activation or KV cache quantization. `symmetric` says whether there are zero points.
+- **Config.** `config.json` gives every shape: hidden size, intermediate size, layers, heads, KV heads, `head_dim` (or hidden size / heads), vocabulary, maximum positions, `rms_norm_eps`, `rope_theta`, and tied embeddings. Shape fields are required, even those `Qwen2Config` could default, so a truncated config cannot load as a different model; other fields take `Qwen2Config` defaults. Only `model_type: qwen2` is accepted until the Qwen3 and Llama graphs exist (N3). Features the engine does not implement are refused, not ignored: `rope_scaling`, `use_sliding_window`, `use_mrope`, and any `hidden_act` other than `silu`. A `quantization_config` must be the W4 or W3 format that `edgeexit.quant` writes (§4.2): compressed-tensors `pack-quantized`, INT4 or INT3 in groups of 128, every Linear layer but the LM head, and no activation or KV cache quantization. `symmetric` says whether there are zero points, which only W4 may have.
 - **Weight files.** Safetensors files are mapped with `mmap`. If the model directory holds `model.safetensors`, that is the only file read; otherwise `model.safetensors.index.json` names the shard of every tensor, and each shard must hold exactly the tensors it is assigned (the order transformers uses). The reader is strict: tensors must tile the data section with no gap, overlap, or trailing bytes, and an unknown key or dtype, or a duplicate JSON key, is an error.
-- **Layout check.** The expected tensors, with their shapes, are derived from the config (`qwen2_tensor_specs`). Loading fails, reporting how many problems there are and the first 20 in full, on a missing tensor, an unexpected tensor, a wrong shape, or a wrong dtype. A tied model must not carry `lm_head.weight`.
+- **Layout check.** The expected tensors, with their shapes, are derived from the config (`qwen2_tensor_specs`). Loading fails, reporting how many problems there are and the first 20 in full, on a missing tensor, an unexpected tensor, a wrong shape, a wrong dtype, or a `weight_shape` that is not the shape of its layer's packed weights. A tied model must not carry `lm_head.weight`.
 - **Device layout.** All tensors go into one device allocation, in spec order (embeddings, each layer, final norm, LM head), each at a 256-byte aligned offset, with zero padding. Each tensor keeps its file layout: `[out_features, in_features]` row-major for linear weights. A kernel that needs another layout repacks at load time, and that is recorded here:
   - **W4 linear layers** (`nanoinfer/kernels/w4_layout.h`): `weight_packed` is uploaded as it is, `[out, in / 8]` 32-bit words. The scales, and the zero points (which the file packs down each column), are joined into `weight_groups`: `[out, in / 128]` entries of a BF16 scale and a 16-bit zero point (0 for a symmetric model).
+  - **W3 linear layers** (`nanoinfer/kernels/w3_layout.h`) are not repacked: `weight_packed` is `[out, in / 128 × 12]` 32-bit words, each row a little-endian stream of 3-bit integers, and `weight_scale` is `[out, in / 128]` in BF16.
 - **Tied embeddings.** The LM head is the embedding tensor.
 - **Checksums.** `nanoinfer/io/sha256.h` computes the file SHA-256 that manifests record (`checkpoint_sha256`, §6.1).
 
@@ -196,8 +197,8 @@ Public headers are in `nanoinfer/include/nanoinfer/kernels/`. `kernel.h` states 
 | `rmsnorm` | RMSNorm | hidden size |
 | `rope`, `rope_inv_freq` | rotary embedding; frequencies, once per model | — (no reductions) |
 | `gemv` | linear layers (BF16 output) and the LM head (FP32 logits) | input size |
-| `gemv` for W4 (`gemv_w4.h`) | linear layers with W4 weights (BF16 output) | input size |
-| `mlp` | SiLU-gated MLP, from three `gemv` calls in either format | input sizes |
+| `gemv` for W4 (`gemv_w4.h`) and W3 (`gemv_w3.h`) | linear layers with W4 or W3 weights (BF16 output) | input size |
+| `mlp` | SiLU-gated MLP, from three `gemv` calls in any of the formats | input sizes |
 | `attention` | causal GQA over the KV cache, for prefill and decode | the row's position, head dimension (not where tokens are stored) |
 | `kv_store` | writes keys or values into a sequence's own entries of the KV cache | — (exact copy) |
 | `residual_add` | residual connection | — (no reductions) |
@@ -207,7 +208,7 @@ Public headers are in `nanoinfer/include/nanoinfer/kernels/`. `kernel.h` states 
 | `logit_hash` | 64-bit hash of a row of logits, for bitwise comparison (T3, T4); runs only when asked for, never on a measured path | — (exact integer sum) |
 
 - **Rows.** A row is one (sequence, position) pair. `gemv`, `mlp`, and `attention` take up to 16 rows per call (`kMaxRows`); the others take any number. Decode passes one row per sequence of the static batch, prefill passes consecutive positions of one prompt. A row's result never depends on the other rows.
-- **W4.** `linear.h` picks the kernel of a layer's format, so the graphs do not depend on it. The W4 kernel takes 16 inputs of one group at a time and adds `scale × Σ (q − zero) × x`. `q − zero` is exact in FP32, so no weight is rounded.
+- **W4 and W3.** `linear.h` picks the kernel of a layer's format, so the graphs do not depend on it. The two formats share one kernel (`src/kernels/gemv_int.cuh`) and differ only in how a chunk of weights is read. It takes 16 inputs of one group at a time and adds `scale × Σ (q − zero) × x`. `q − zero` is exact in FP32, so no weight is rounded.
 - **Value types.** Activations between kernels are BF16, and arithmetic is FP32. Logits are FP32. `softmax_entropy` sums in FP64. `sample` finds the top-p threshold with FP32 masses and draws with an FP64 cumulative sum.
 - **KV cache layout.** One entry per token, `[entries, kv_heads, head_dim]` per layer, keys already rotated. Each row of a kernel call names its sequence's `KvSequence` (`kv_layout.h`): a sequence reads positions before `shared` from another sequence's entries, and keeps later positions in its own entries. `attention` takes an upper bound on the sequence length, which sets only the grid size, so captured graphs can use length buckets. Positions and `KvSequence` are read on the device.
 - **Reduction constants.** The softmax chunks (64 tokens in `attention`, 1024 logits in `softmax_entropy`), the load groups, the thread counts of reductions, and the 16-way threshold search in `sample` are compile-time constants. Changing one changes every trace.
@@ -216,7 +217,7 @@ Public headers are in `nanoinfer/include/nanoinfer/kernels/`. `kernel.h` states 
 
 ### 4.8 Qwen2 graph
 
-`nanoinfer/model/qwen2.h` runs the Qwen2 graph with BF16 activations, and with BF16 or W4 linear layers as `config.json` says (§4.6). The LM head is always BF16. `forward()` takes 1 to 16 tokens, each a row, of main sequences or side branches in a `runtime::KvCache` (§4.3). The tokens of one sequence must be one run of consecutive positions. So prefill (16 positions of one sequence) and a static-batch decode step (one position of each sequence) are the same call. Every buffer is allocated once, for a given maximum length. The weights, the KV cache, and the buffers each check free device memory before allocating, and a size that does not fit is refused with the sizes. `nanoinfer generate` checks their sum before it uploads the weights, so a run that cannot fit fails at once, and logs each size. The LM head runs separately, on the rows the caller asks for. All of it runs on the model's own CUDA stream. Decode steps run as CUDA graphs unless the model is made with `Launch::kDirect` (§4.3).
+`nanoinfer/model/qwen2.h` runs the Qwen2 graph with BF16 activations, and with BF16, W4, or W3 linear layers as `config.json` says (§4.6). The LM head is always BF16. `forward()` takes 1 to 16 tokens, each a row, of main sequences or side branches in a `runtime::KvCache` (§4.3). The tokens of one sequence must be one run of consecutive positions. So prefill (16 positions of one sequence) and a static-batch decode step (one position of each sequence) are the same call. Every buffer is allocated once, for a given maximum length. The weights, the KV cache, and the buffers each check free device memory before allocating, and a size that does not fit is refused with the sizes. `nanoinfer generate` checks their sum before it uploads the weights, so a run that cannot fit fails at once, and logs each size. The LM head runs separately, on the rows the caller asks for. All of it runs on the model's own CUDA stream. Decode steps run as CUDA graphs unless the model is made with `Launch::kDirect` (§4.3).
 
 ---
 
@@ -239,9 +240,9 @@ All CLIs take a config file plus overrides, and write outputs together with a ma
 | `python -m edgeexit.oracle.greedy --spec <runspec> --traces <file> --out <file> [--threads <n>] [--bf16-device cpu\|cuda]` | run spec, `traces.jsonl` | JSON report; fails on an unexplained mismatch (§6.9) |
 | `python -m edgeexit.probes`, `.fidelity`, `.eval`, `.analysis` | — | offline-tier entry points |
 
-**`nanoinfer generate` in detail** (#8, #10–#14): `nanoinfer generate --spec <dir> --model <dir> --out <dir> [--precision bf16\|w4-awq\|w4-gptq] [--seed <n>] [--greedy] [--max-new-tokens <n>] [--max-queries <n>] [--batch <n>] [--logit-hashes] [--no-cuda-graphs] [--measure [--idle-seconds <n>]]`.
-- It decodes the main sequence of each query at `--precision` (default `bf16`; W3 and FP8 come with #17 and #18), in static batches of `--batch` queries (1 to 16, default 1) taken in run-spec order. The batch size changes no output bit, only the time and the KV cache size: the cache holds `batch` × (longest prompt + token limit) tokens.
-- For W4, `--model` is a quantized model's directory (§4.2). Its manifest must be of the precision asked for and name the run spec's model and revision, and the SHA-256 of every file it lists must match.
+**`nanoinfer generate` in detail** (#8, #10–#14): `nanoinfer generate --spec <dir> --model <dir> --out <dir> [--precision bf16\|w4-awq\|w4-gptq\|w3] [--seed <n>] [--greedy] [--max-new-tokens <n>] [--max-queries <n>] [--batch <n>] [--logit-hashes] [--no-cuda-graphs] [--measure [--idle-seconds <n>]]`.
+- It decodes the main sequence of each query at `--precision` (default `bf16`; FP8 comes with #18), in static batches of `--batch` queries (1 to 16, default 1) taken in run-spec order. The batch size changes no output bit, only the time and the KV cache size: the cache holds `batch` × (longest prompt + token limit) tokens.
+- For W4 and W3, `--model` is a quantized model's directory (§4.2). Its manifest must be of the precision asked for and name the run spec's model and revision, and the SHA-256 of every file it lists must match.
 - It samples with the run spec's main settings and the key (seed, query_id, 0, position) (§4.3), or decodes greedily if the temperature is 0 or `--greedy` is given.
 - It writes `traces.jsonl` (§6.3) and, last, `manifest.json` (kind `traces`, §6.1). With `--logit-hashes` it also writes `logit_hashes.jsonl`, one record per query: `query_id`, `seed`, and `logit_hashes`. That field holds, for each output token, the `logit_hash` of the logits the token was chosen from, as 16 lowercase hexadecimal digits. The manifest lists every data file in the directory.
 - Its decode steps run as CUDA graphs (§4.3), captured before the first query, unless `--no-cuda-graphs` is given; either way gives the same output bits.
@@ -510,10 +511,10 @@ Methods without reference code are marked "reimplemented from paper", with every
 
 **T3 in practice** (#11, #14).
 - Unit tests, label `gpu`:
-  - `Qwen2Golden.RowsOfSeveralSequencesGiveTheBitsEachGivesAlone`: on the real weights at BF16, W4-AWQ, and W4-GPTQ (#16), one forward pass over four main sequences at different positions and a side branch, in either row order, and with one sequence leaving early. Every row's logits must be bitwise equal to that sequence's logits alone.
+  - `Qwen2Golden.RowsOfSeveralSequencesGiveTheBitsEachGivesAlone`: on the real weights at BF16, W4-AWQ, W4-GPTQ (#16), and W3 (#17), one forward pass over four main sequences at different positions and a side branch, in either row order, and with one sequence leaving early. Every row's logits must be bitwise equal to that sequence's logits alone.
   - `DecodeBatch.*`: on a tiny random model, each slot of a static batch gets its tokens, logprobs, and logit hashes alone, with mixed prompt lengths, sampling settings, early EOS, and groupings.
   - `Generate.ABatchWritesWhatBatchOneWritesWithOrWithoutCudaGraphs`: `--batch 1`, `2`, and `4`, with CUDA graphs, and `--batch 1` and `4` without, write the same `traces.jsonl` and `logit_hashes.jsonl` bytes.
-  - `Generate.RunsAW4ModelWithTheSameTracesAtEveryBatchSize`: the same for W4, with and without zero points, over five queries at `--batch 1`, `3`, and `4`.
+  - `Generate.RunsAQuantizedModelWithTheSameTracesAtEveryBatchSize`: the same for W4-AWQ, W4-GPTQ, and W3, over five queries at `--batch 1`, `3`, and `4`.
   - `Generate.ResumesAnInterruptedRunWithoutChangingItsTraces`: a run interrupted after its first query and resumed at another batch size writes the bytes of an uninterrupted run.
   - `CudaGraphs.*`: on a tiny random model, graphs give the bits of direct launches for decode steps with changing static-batch rows, a side branch, both length buckets, and a second KV cache.
 - On the real model, run `nanoinfer generate --seed <n> --logit-hashes` over the same queries at `--batch 1`, `--batch 4`, and `--batch 3` (so each query has different neighbours), and compare the three `traces.jsonl` files, and the three `logit_hashes.jsonl` files, byte for byte with `cmp`. Equal files mean equal tokens, logprobs, and logit hashes at every generated position. The manifests differ only in `created_at`.
@@ -570,6 +571,5 @@ The full protocol is in `RESEARCH_PLAN.md` §6.5. The facts below were verified 
 - `exitrules` must allow an exit position that differs from the trigger position: ROM triggers at a token and exits at the previous newline or sentence boundary.
 - The linear probe [12] needs an online chunk rule (paragraph boundary followed by a keyword) and an exit answer in place of the paper's LLM-extracted intermediate answer. Both are deviations to record.
 - Hidden states for LYNX are needed at several layers per cue, so `hidden/<layer>` must cover each probed layer (§6.4).
-- Whether W3 runs on a vendored kernel or on our own (#17). W4 runs on our own (ADR-0011).
 - Which reasoning-mode prompt and sampling settings to use for each model (taken from each model card and recorded in `configs/`).
 - License review for publishing traces of each model.

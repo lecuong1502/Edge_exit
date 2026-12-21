@@ -280,7 +280,7 @@ The system has two tiers (ADR-0002). The full layout and data contracts are in [
 │   ├── fidelity/       # run original method code for fidelity checks
 │   ├── eval/           # detokenize + grade (math-verify / boxed matching), pass@1
 │   └── analysis/       # Pareto, AE-AUC, Kendall tau, calibration (AUROC, ECE)
-├── third_party/        # vendored kernels (Marlin, exllamav2), pinned + licensed
+├── third_party/        # third-party code, pinned + licensed (listed in its README)
 └── data/               # git-ignored: checkpoints, traces, signals, results
 ```
 

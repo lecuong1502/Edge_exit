@@ -31,7 +31,7 @@ constexpr std::string_view kUsage =
     "                          from `python -m edgeexit.quant build`\n"
     "  --out <dir>             where to write traces.jsonl and manifest.json; a run that was\n"
     "                          interrupted there resumes, if its settings are the same\n"
-    "  --precision <code>      weight precision: bf16 (default), w4-awq, or w4-gptq\n"
+    "  --precision <code>      weight precision: bf16 (default), w4-awq, w4-gptq, or w3\n"
     "  --seed <n>              sampler seed (an unsigned 64-bit integer); needed to sample\n"
     "  --greedy                decode greedily, whatever sampling the run spec sets\n"
     "  --max-new-tokens <n>    token limit per query (default: the run spec's)\n"
