@@ -22,7 +22,7 @@
 #include "nanoinfer/io/sha256.h"
 #include "nanoinfer/io/trace.h"
 #include "nanoinfer/runtime/decode.h"
-#include "support/fake_qwen2.h"
+#include "support/fake_model.h"
 #include "support/fake_run_spec.h"
 
 namespace {
@@ -85,7 +85,7 @@ void expect_records_equal_decode(const GenerateOptions& o, const DecodeOptions& 
                                  std::optional<std::uint64_t> seed) {
   const auto out = Generate::lines(o.out_dir / "traces.jsonl");
   ASSERT_EQ(out.size(), 2u);
-  nanoinfer::model::Qwen2 model(nanoinfer::model::load_qwen2(o.model_dir), 64);
+  nanoinfer::model::CausalLm model(nanoinfer::model::load_model(o.model_dir), 64);
   nanoinfer::runtime::KvCache cache(model.config(), {.capacity = 64});
   const std::vector<std::vector<std::int32_t>> prompts = {{1, 2, 3}, {99}};
   const std::vector<std::int32_t> eos = {7, 9};

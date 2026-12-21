@@ -22,9 +22,9 @@
 #include "nanoinfer/io/trace.h"
 #include "nanoinfer/io/trace_dir.h"
 #include "nanoinfer/measure/meter.h"
+#include "nanoinfer/model/causal_lm.h"
 #include "nanoinfer/model/config.h"
 #include "nanoinfer/model/device_weights.h"
-#include "nanoinfer/model/qwen2.h"
 #include "nanoinfer/runtime/decode.h"
 #include "nanoinfer/runtime/kv_cache.h"
 
@@ -217,9 +217,9 @@ void generate(const GenerateOptions& options, std::ostream& log) {
                              std::to_string(config.max_position_embeddings) + " positions");
   }
   auto mib = [](std::size_t bytes) { return std::to_string(bytes >> 20) + " MiB"; };
-  const std::size_t weights = model::qwen2_weight_bytes(options.model_dir);
+  const std::size_t weights = model::model_weight_bytes(options.model_dir);
   const std::size_t kv = KvCache::bytes(config, kv_size);
-  const std::size_t buffers = model::Qwen2::workspace_bytes(config, capacity);
+  const std::size_t buffers = model::CausalLm::workspace_bytes(config, capacity);
   const std::string memory = "weights " + mib(weights) + ", KV cache for " + std::to_string(batch) +
                              " x " + std::to_string(capacity) + " tokens " + mib(kv) +
                              ", buffers " + mib(buffers);
@@ -274,9 +274,9 @@ void generate(const GenerateOptions& options, std::ostream& log) {
   }
 
   log << "loading weights from " << options.model_dir.string() << std::endl;
-  model::Qwen2 model(
-      model::load_qwen2(options.model_dir), capacity,
-      options.cuda_graphs ? model::Qwen2::Launch::kCudaGraphs : model::Qwen2::Launch::kDirect);
+  model::CausalLm model(model::load_model(options.model_dir), capacity,
+                        options.cuda_graphs ? model::CausalLm::Launch::kCudaGraphs
+                                            : model::CausalLm::Launch::kDirect);
   KvCache cache(model.config(), kv_size);
   if (options.cuda_graphs) {  // All of them now, so that a lack of memory shows at once.
     const std::size_t bytes = model.capture_graphs(cache, batch);

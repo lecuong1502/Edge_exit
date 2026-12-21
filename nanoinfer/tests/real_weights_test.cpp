@@ -13,7 +13,7 @@
 #include "nanoinfer/io/safetensors.h"
 #include "nanoinfer/io/sha256.h"
 #include "nanoinfer/model/config.h"
-#include "nanoinfer/model/qwen2_weights.h"
+#include "nanoinfer/model/weight_specs.h"
 #include "nanoinfer/testing/golden.h"
 #include "support/real_model.h"
 
@@ -66,10 +66,10 @@ TEST_F(RealWeights, ConfigMatchesTheGoldenIndex) {
 TEST_F(RealWeights, NamesShapesAndDtypesMatchTheQwen2Layout) {
   const ModelConfig c = nanoinfer::model::load_model_config(model_dir_);
   const WeightSet w = WeightSet::open(model_dir_);
-  nanoinfer::model::check_qwen2_weights(c, w);  // Throws on any mismatch.
-  EXPECT_EQ(w.names().size(), nanoinfer::model::qwen2_tensor_specs(c).size());
+  nanoinfer::model::check_weight_files(c, w);  // Throws on any mismatch.
+  EXPECT_EQ(w.names().size(), nanoinfer::model::file_tensor_specs(c).size());
 
-  // Spot checks written out by hand, independent of qwen2_tensor_specs: the shapes of
+  // Spot checks written out by hand, independent of file_tensor_specs: the shapes of
   // R1-Distill-Qwen-1.5B (docs/SPEC.md §4.1) in the transformers layout.
   using Shape = std::vector<std::int64_t>;
   EXPECT_EQ(w.names().size(), 1u + 28u * 12u + 2u);  // Untied: embeddings, layers, norm, head.

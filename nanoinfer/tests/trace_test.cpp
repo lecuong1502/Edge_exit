@@ -14,7 +14,7 @@
 #include "nanoinfer/io/manifest.h"
 #include "nanoinfer/io/sha256.h"
 #include "nanoinfer/io/trace.h"
-#include "support/fake_qwen2.h"
+#include "support/fake_model.h"
 
 namespace {
 

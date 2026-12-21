@@ -23,7 +23,7 @@ add_library(nanoinfer_core
   src/io/trace_dir.cpp
   src/measure/measurement.cpp
   src/model/config.cpp
-  src/model/qwen2_weights.cpp
+  src/model/weight_specs.cpp
 )
 target_include_directories(nanoinfer_core PUBLIC include)
 add_dependencies(nanoinfer_core nanoinfer_commit_source)
@@ -37,7 +37,7 @@ if(BUILD_TESTING)
     tests/measurement_test.cpp
     tests/model_config_test.cpp
     tests/philox_test.cpp
-    tests/qwen2_weights_test.cpp
+    tests/weight_specs_test.cpp
     tests/run_spec_test.cpp
     tests/safetensors_test.cpp
     tests/sha256_test.cpp
@@ -89,7 +89,7 @@ add_library(nanoinfer
   src/measure/nvml.cpp
   src/measure/phase_timer.cpp
   src/model/device_weights.cpp
-  src/model/qwen2.cpp
+  src/model/causal_lm.cpp
   src/runtime/generate.cpp
   src/runtime/cuda_graph.cpp
   src/runtime/decode.cpp
@@ -162,7 +162,7 @@ if(BUILD_TESTING)
 
   # T2 (docs/SPEC.md §9): the whole model against the golden set and the real weights (skipped when
   # either is absent).
-  add_executable(nanoinfer_model_tests tests/qwen2_test.cpp tests/quantized_model_test.cpp)
+  add_executable(nanoinfer_model_tests tests/causal_lm_test.cpp tests/quantized_model_test.cpp)
   target_include_directories(nanoinfer_model_tests PRIVATE tests)
   target_link_libraries(nanoinfer_model_tests PRIVATE
     nanoinfer nanoinfer_testing GTest::gtest_main)

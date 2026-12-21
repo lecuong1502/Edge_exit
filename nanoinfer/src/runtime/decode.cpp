@@ -97,7 +97,7 @@ class Chooser {
 
 }  // namespace
 
-std::vector<Generation> decode_batch(model::Qwen2& model, KvCache& cache,
+std::vector<Generation> decode_batch(model::CausalLm& model, KvCache& cache,
                                      std::span<const Slot> slots,
                                      std::span<const std::int32_t> eos_ids,
                                      std::int64_t max_new_tokens, bool logit_hashes,
@@ -185,7 +185,7 @@ std::vector<Generation> decode_batch(model::Qwen2& model, KvCache& cache,
   // Decode: each step runs the last token of every slot still going.
   while (true) {
     std::array<int, kernels::kMaxRows> rows{};
-    std::array<model::Qwen2::Token, kernels::kMaxRows> tokens{};
+    std::array<model::CausalLm::Token, kernels::kMaxRows> tokens{};
     int count = 0;
     for (int i = 0; i < n; ++i) {
       if (done[i]) continue;
@@ -204,7 +204,7 @@ std::vector<Generation> decode_batch(model::Qwen2& model, KvCache& cache,
   }
 }
 
-Generation decode(model::Qwen2& model, KvCache& cache, KvCache::Sequence s,
+Generation decode(model::CausalLm& model, KvCache& cache, KvCache::Sequence s,
                   std::span<const std::int32_t> prompt_ids, std::span<const std::int32_t> eos_ids,
                   std::int64_t max_new_tokens, const DecodeOptions& options) {
   const Slot slot{.sequence = s, .prompt_ids = prompt_ids, .options = options};

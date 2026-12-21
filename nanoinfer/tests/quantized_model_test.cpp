@@ -1,5 +1,5 @@
 // The Qwen2 graph with quantized linear layers on a tiny random model (label "gpu"). The real
-// models are in qwen2_test.cpp and kernels/quantized_layers_test.cpp.
+// models are in causal_lm_test.cpp and kernels/quantized_layers_test.cpp.
 #include <gtest/gtest.h>
 
 #include <algorithm>
@@ -11,21 +11,21 @@
 #include <vector>
 
 #include "kernels/support.h"
+#include "nanoinfer/model/causal_lm.h"
 #include "nanoinfer/model/device_weights.h"
-#include "nanoinfer/model/qwen2.h"
 #include "nanoinfer/runtime/kv_cache.h"
-#include "support/fake_qwen2.h"
+#include "support/fake_model.h"
 
 namespace {
 
 using namespace nanoinfer::test_support;
 using nanoinfer::kernels::kMaxRows;
-using nanoinfer::model::load_qwen2;
-using nanoinfer::model::Qwen2;
+using nanoinfer::model::CausalLm;
+using nanoinfer::model::load_model;
 using nanoinfer::runtime::KvCache;
 
 // The logits of every position of `ids`, `step` tokens per call.
-std::vector<float> logits(Qwen2& m, const std::vector<std::int32_t>& ids, int step) {
+std::vector<float> logits(CausalLm& m, const std::vector<std::int32_t>& ids, int step) {
   KvCache cache(m.config(), {.capacity = 64});
   std::vector<float> out;
   const int n = static_cast<int>(ids.size());
@@ -56,7 +56,7 @@ using IntegerModel = QuantizedModel;
 // or packing mistake anywhere in the graph would change the logits by far more.
 TEST_P(IntegerModel, ComputesWhatItsDequantizedTwinDoes) {
   const QuantizedPair dirs = write_quantized_pair("twin", GetParam());
-  Qwen2 quantized(load_qwen2(dirs.quantized), 64), bf16(load_qwen2(dirs.bf16), 64);
+  CausalLm quantized(load_model(dirs.quantized), 64), bf16(load_model(dirs.bf16), 64);
   const auto got = logits(quantized, ids_, kMaxRows), want = logits(bf16, ids_, kMaxRows);
   ASSERT_EQ(got.size(), want.size());
   double norm = 0, error = 0;
@@ -77,8 +77,8 @@ TEST_P(IntegerModel, ComputesWhatItsDequantizedTwinDoes) {
 
 TEST_P(QuantizedModel, PrefillDecodeAndCudaGraphsGiveTheSameBits) {
   const QuantizedPair dirs = write_quantized_pair("bits", GetParam());
-  Qwen2 graphs(load_qwen2(dirs.quantized), 64),
-      direct(load_qwen2(dirs.quantized), 64, Qwen2::Launch::kDirect);
+  CausalLm graphs(load_model(dirs.quantized), 64),
+      direct(load_model(dirs.quantized), 64, CausalLm::Launch::kDirect);
   const auto decode = logits(graphs, ids_, 1);
   EXPECT_GT(graphs.cuda_graph_count(), 0u);
   EXPECT_TRUE(same_bits(logits(direct, ids_, 1), decode));
@@ -88,9 +88,9 @@ TEST_P(QuantizedModel, PrefillDecodeAndCudaGraphsGiveTheSameBits) {
 
 TEST_P(QuantizedModel, KnowsItsSizeBeforeUploadingAndIsSmallerThanBf16) {
   const QuantizedPair dirs = write_quantized_pair("size", GetParam());
-  const std::size_t bytes = nanoinfer::model::qwen2_weight_bytes(dirs.quantized);
-  EXPECT_EQ(bytes, load_qwen2(dirs.quantized).storage.allocated_bytes());
-  EXPECT_LT(bytes, nanoinfer::model::qwen2_weight_bytes(dirs.bf16) * 2 / 3);
+  const std::size_t bytes = nanoinfer::model::model_weight_bytes(dirs.quantized);
+  EXPECT_EQ(bytes, load_model(dirs.quantized).storage.allocated_bytes());
+  EXPECT_LT(bytes, nanoinfer::model::model_weight_bytes(dirs.bf16) * 2 / 3);
 }
 
 // Where the graph must quantize the input of FP8 layers. The golden tolerances are too wide to
@@ -127,7 +127,7 @@ class Fp8InputSite : public ::testing::TestWithParam<InputSite> {
         }
       }
     });
-    Qwen2 m(load_qwen2(dirs.quantized), 64);
+    CausalLm m(load_model(dirs.quantized), 64);
     std::vector<std::int32_t> ids(20);
     std::iota(ids.begin(), ids.end(), 30);
     return logits(m, ids, kMaxRows);

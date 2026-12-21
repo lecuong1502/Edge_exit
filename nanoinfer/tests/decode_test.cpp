@@ -15,12 +15,12 @@
 #include "nanoinfer/kernels/softmax_entropy.h"
 #include "nanoinfer/measure/phase_timer.h"
 #include "nanoinfer/model/device_weights.h"
-#include "support/fake_qwen2.h"
+#include "support/fake_model.h"
 
 namespace {
 
-using nanoinfer::model::load_qwen2;
-using nanoinfer::model::Qwen2;
+using nanoinfer::model::CausalLm;
+using nanoinfer::model::load_model;
 using nanoinfer::runtime::decode;
 using nanoinfer::runtime::decode_batch;
 using nanoinfer::runtime::DecodeOptions;
@@ -36,7 +36,7 @@ class Decode : public ::testing::Test {
 
   // The token with the largest logit after `ids`, from a fresh run over the whole sequence, one
   // token at a time.
-  static std::int32_t next_token(Qwen2& m, const std::vector<std::int32_t>& ids) {
+  static std::int32_t next_token(CausalLm& m, const std::vector<std::int32_t>& ids) {
     KvCache cache(m.config(), {.capacity = kCapacity});
     for (std::size_t i = 0; i < ids.size(); ++i) {
       m.forward(cache, cache.main(0), std::span(ids).subspan(i, 1), static_cast<int>(i));
@@ -49,7 +49,7 @@ class Decode : public ::testing::Test {
   }
 
   // Greedy decoding of main sequence 0 of a fresh cache of kCapacity tokens.
-  static Generation greedy(Qwen2& m, std::span<const std::int32_t> prompt,
+  static Generation greedy(CausalLm& m, std::span<const std::int32_t> prompt,
                            std::span<const std::int32_t> eos, std::int64_t max_new_tokens,
                            const DecodeOptions& options = {}) {
     KvCache cache(m.config(), {.capacity = kCapacity});
@@ -57,7 +57,7 @@ class Decode : public ::testing::Test {
   }
 
   // The logits after `ids` from a fresh run over the whole sequence, one token at a time.
-  static std::vector<float> fresh_logits(Qwen2& m, const std::vector<std::int32_t>& ids) {
+  static std::vector<float> fresh_logits(CausalLm& m, const std::vector<std::int32_t>& ids) {
     KvCache cache(m.config(), {.capacity = kCapacity});
     for (std::size_t i = 0; i < ids.size(); ++i) {
       m.forward(cache, cache.main(0), std::span(ids).subspan(i, 1), static_cast<int>(i));
@@ -98,7 +98,7 @@ class Decode : public ::testing::Test {
 
   const DecodeOptions sampled_{.sampling = {0.9f, 0.95f, 20}, .seed = 11, .query_id = 4};
 
-  Qwen2 model_{load_qwen2(write_runnable_qwen2("greedy")), kCapacity};
+  CausalLm model_{load_model(write_runnable_qwen2("greedy")), kCapacity};
   // Longer than one prefill call takes, and not a multiple of it.
   const std::vector<std::int32_t> prompt_ = [] {
     std::vector<std::int32_t> p;
@@ -166,9 +166,9 @@ TEST_F(Decode, GreedyLogprobsAreTheChosenTokensUnderTheModel) {
 // A tied model must run like one whose LM head is a copy of its embeddings.
 TEST_F(Decode, ATiedModelUsesItsEmbeddingsAsTheLmHead) {
   using nanoinfer::test_support::LmHead;
-  Qwen2 tied(load_qwen2(write_runnable_qwen2("greedy_tied", LmHead::kTied)), kCapacity);
-  Qwen2 copied(load_qwen2(write_runnable_qwen2("greedy_copied", LmHead::kCopyOfEmbeddings)),
-               kCapacity);
+  CausalLm tied(load_model(write_runnable_qwen2("greedy_tied", LmHead::kTied)), kCapacity);
+  CausalLm copied(load_model(write_runnable_qwen2("greedy_copied", LmHead::kCopyOfEmbeddings)),
+                  kCapacity);
   const auto want = greedy(copied, prompt_, {}, 12).output_ids;
   EXPECT_EQ(greedy(tied, prompt_, {}, 12).output_ids, want);
   EXPECT_NE(greedy(model_, prompt_, {}, 12).output_ids, want);

@@ -8,7 +8,7 @@
 #include <string>
 
 #include "nanoinfer/model/config.h"
-#include "support/fake_qwen2.h"
+#include "support/fake_model.h"
 
 namespace {
 

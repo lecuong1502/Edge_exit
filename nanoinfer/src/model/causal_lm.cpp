@@ -1,4 +1,4 @@
-#include "nanoinfer/model/qwen2.h"
+#include "nanoinfer/model/causal_lm.h"
 
 #include <algorithm>
 #include <array>
@@ -65,7 +65,7 @@ kernels::AnyLinear linear(const LinearWeights& w) {
   throw std::logic_error("unknown weight format");
 }
 
-kernels::MlpWeights mlp_weights(const Qwen2LayerWeights& w) {
+kernels::MlpWeights mlp_weights(const LayerWeights& w) {
   return {.gate = linear(w.gate_proj), .up = linear(w.up_proj), .down = linear(w.down_proj)};
 }
 
@@ -99,21 +99,21 @@ struct Sizes {
 };
 
 void require(bool ok, const std::string& what) {
-  if (!ok) throw std::invalid_argument("Qwen2: " + what);
+  if (!ok) throw std::invalid_argument("CausalLm: " + what);
 }
 
 }  // namespace
 
-std::size_t Qwen2::workspace_bytes(const ModelConfig& config, int max_length) {
+std::size_t CausalLm::workspace_bytes(const ModelConfig& config, int max_length) {
   return Sizes(config, max_length).bytes();
 }
 
-int Qwen2::graph_bucket(int length, int max_length) {
+int CausalLm::graph_bucket(int length, int max_length) {
   const auto bucket = std::bit_ceil(static_cast<unsigned>(std::max(length, kMinGraphLength)));
   return static_cast<int>(std::min<unsigned>(bucket, static_cast<unsigned>(max_length)));
 }
 
-Qwen2::Qwen2(Qwen2Weights weights, int max_length, Launch launch)
+CausalLm::CausalLm(ModelWeights weights, int max_length, Launch launch)
     : weights_(std::move(weights)), max_length_(max_length), launch_mode_(launch) {
   const ModelConfig& c = weights_.config;
   require(max_length >= 1 && max_length <= c.max_position_embeddings,
@@ -136,8 +136,8 @@ Qwen2::Qwen2(Qwen2Weights weights, int max_length, Launch launch)
                          stream_.get());
 }
 
-void Qwen2::forward(runtime::KvCache& cache, runtime::KvCache::Sequence s,
-                    std::span<const std::int32_t> ids, int first_position) {
+void CausalLm::forward(runtime::KvCache& cache, runtime::KvCache::Sequence s,
+                       std::span<const std::int32_t> ids, int first_position) {
   require(!ids.empty() && ids.size() <= kMaxRows,
           "forward() takes 1 to " + std::to_string(kMaxRows) + " tokens");
   std::array<Token, kMaxRows> tokens{};
@@ -147,13 +147,13 @@ void Qwen2::forward(runtime::KvCache& cache, runtime::KvCache::Sequence s,
   forward(cache, std::span(tokens).first(ids.size()));
 }
 
-void Qwen2::require_cache_fits(const runtime::KvCache& cache) const {
+void CausalLm::require_cache_fits(const runtime::KvCache& cache) const {
   const ModelConfig& c = weights_.config;
   require(cache.layers() == c.num_layers && cache.width() == c.kv_dim(),
           "the KV cache was made for another model");
 }
 
-std::size_t Qwen2::capture_graphs(runtime::KvCache& cache, int rows) {
+std::size_t CausalLm::capture_graphs(runtime::KvCache& cache, int rows) {
   require_cache_fits(cache);
   require(rows >= 1 && rows <= kMaxRows,
           "graphs are for 1 to " + std::to_string(kMaxRows) + " rows, not " + std::to_string(rows));
@@ -171,7 +171,7 @@ std::size_t Qwen2::capture_graphs(runtime::KvCache& cache, int rows) {
   return free_before > free_after ? free_before - free_after : 0;
 }
 
-void Qwen2::forward(runtime::KvCache& cache, std::span<const Token> tokens) {
+void CausalLm::forward(runtime::KvCache& cache, std::span<const Token> tokens) {
   const ModelConfig& c = weights_.config;
   require_cache_fits(cache);
   require(!tokens.empty() && tokens.size() <= kMaxRows,
@@ -217,7 +217,7 @@ void Qwen2::forward(runtime::KvCache& cache, std::span<const Token> tokens) {
       run_layout[i] = cache.check_write(runs[i].s, runs[i].first, runs[i].count);
     }
   } catch (const std::invalid_argument& e) {
-    throw std::invalid_argument(std::string("Qwen2: ") + e.what());
+    throw std::invalid_argument(std::string("CausalLm: ") + e.what());
   }
   for (int r = 0; r < rows; ++r) sequences[r] = run_layout[run_of_row[r]];
 
@@ -243,7 +243,7 @@ void Qwen2::forward(runtime::KvCache& cache, std::span<const Token> tokens) {
   }
 }
 
-const runtime::CudaGraph& Qwen2::graph(runtime::KvCache& cache, int rows, int max_len) {
+const runtime::CudaGraph& CausalLm::graph(runtime::KvCache& cache, int rows, int max_len) {
   const std::size_t layers = weights_.layers.size();
   bool same_cache = graph_cache_.size() == 2 * layers;
   for (std::size_t l = 0; same_cache && l < layers; ++l) {
@@ -271,7 +271,7 @@ const runtime::CudaGraph& Qwen2::graph(runtime::KvCache& cache, int rows, int ma
   return it->second;
 }
 
-void Qwen2::run_kernels(runtime::KvCache& cache, int rows, int max_len) {
+void CausalLm::run_kernels(runtime::KvCache& cache, int rows, int max_len) {
   const ModelConfig& c = weights_.config;
   const int hidden = static_cast<int>(c.hidden_size);
   kernels::embedding(bf16(weights_.embed_tokens), static_cast<int>(c.vocab_size), hidden,
@@ -284,9 +284,9 @@ void Qwen2::run_kernels(runtime::KvCache& cache, int rows, int max_len) {
                    static_cast<float>(c.rms_norm_eps), hidden_.get(), stream_.get());
 }
 
-void Qwen2::attention_block(runtime::KvCache& cache, std::size_t layer, int rows, int max_len) {
+void CausalLm::attention_block(runtime::KvCache& cache, std::size_t layer, int rows, int max_len) {
   const ModelConfig& c = weights_.config;
-  const Qwen2LayerWeights& w = weights_.layers[layer];
+  const LayerWeights& w = weights_.layers[layer];
   const kernels::AttentionShape shape = attention_shape(c);
   const int hidden = static_cast<int>(c.hidden_size), width = static_cast<int>(c.kv_dim());
   Bf16* k_cache = cache.keys(layer);
@@ -316,9 +316,9 @@ void Qwen2::attention_block(runtime::KvCache& cache, std::size_t layer, int rows
   kernels::residual_add(hidden_.get(), out_.get(), hidden, rows, hidden_.get(), stream_.get());
 }
 
-void Qwen2::mlp_block(std::size_t layer, int rows) {
+void CausalLm::mlp_block(std::size_t layer, int rows) {
   const ModelConfig& c = weights_.config;
-  const Qwen2LayerWeights& w = weights_.layers[layer];
+  const LayerWeights& w = weights_.layers[layer];
   const int hidden = static_cast<int>(c.hidden_size);
   kernels::rmsnorm(hidden_.get(), bf16(w.post_attention_norm), hidden, rows,
                    static_cast<float>(c.rms_norm_eps), normed_.get(), stream_.get());
@@ -326,7 +326,7 @@ void Qwen2::mlp_block(std::size_t layer, int rows) {
   kernels::residual_add(hidden_.get(), out_.get(), hidden, rows, hidden_.get(), stream_.get());
 }
 
-const float* Qwen2::logits(int first_row, int rows) {
+const float* CausalLm::logits(int first_row, int rows) {
   require(first_row >= 0 && rows >= 1 && first_row <= rows_ - rows,
           "logits() asks for rows that the last forward() did not compute");
   const ModelConfig& c = weights_.config;

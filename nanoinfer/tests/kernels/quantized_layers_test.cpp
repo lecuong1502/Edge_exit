@@ -13,7 +13,7 @@
 #include "nanoinfer/io/safetensors.h"
 #include "nanoinfer/kernels/linear.h"
 #include "nanoinfer/kernels/mlp.h"
-#include "nanoinfer/model/qwen2_weights.h"
+#include "nanoinfer/model/weight_specs.h"
 #include "support/fp8_input.h"
 #include "support/pack_bits.h"
 
@@ -73,7 +73,7 @@ std::vector<T> read(const WeightSet& files, const std::string& name) {
   return v;
 }
 
-// `layer`, such as "model.layers.0.mlp.up_proj", in the layout load_qwen2() uploads.
+// `layer`, such as "model.layers.0.mlp.up_proj", in the layout load_model() uploads.
 std::unique_ptr<Layer> upload(const WeightSet& files, const std::string& layer,
                               const std::string& precision) {
   const bool fp8 = precision == "fp8";

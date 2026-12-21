@@ -44,10 +44,10 @@ struct TensorSpec {
 // the embeddings are tied, the LM head. Per layer: input_layernorm, q/k/v projections with
 // biases, o_proj, post_attention_layernorm, gate/up/down projections. Throws WeightsError if a
 // linear layer's input size is not a multiple of 128 (W4, W3) or 16 (FP8).
-std::vector<TensorSpec> qwen2_tensor_specs(const ModelConfig& config);
+std::vector<TensorSpec> file_tensor_specs(const ModelConfig& config);
 
 // Every tensor of the device layout, in upload order: the same as in the files for a BF16 model.
-std::vector<TensorSpec> qwen2_device_specs(const ModelConfig& config);
+std::vector<TensorSpec> device_tensor_specs(const ModelConfig& config);
 
 // Throws WeightsError if an FP8 weight has a NaN, which the GEMV would misread (kernels/fp8.h).
 void check_fp8_weight(const io::TensorView& weight, const std::string& name);
@@ -56,7 +56,7 @@ void check_fp8_weight(const io::TensorView& weight, const std::string& name);
 inline constexpr std::string_view kW4GroupsSuffix = ".weight_groups";
 
 // The `weight_groups` of the W4 layer `layer` (such as "model.layers.0.mlp.up_proj"), from its
-// scales and, if it has them, its zero points. The files must have passed check_qwen2_weights().
+// scales and, if it has them, its zero points. The files must have passed check_weight_files().
 std::vector<kernels::W4Group> w4_groups(const io::WeightSet& files, const std::string& layer);
 
 // Throws WeightsError reporting every missing tensor, unexpected tensor, wrong shape, and wrong
@@ -64,6 +64,6 @@ std::vector<kernels::W4Group> w4_groups(const io::WeightSet& files, const std::s
 // and the first 20 in full. A tied model must not carry
 // lm_head.weight: it would be ignored, so its presence suggests the config and the weights
 // disagree.
-void check_qwen2_weights(const ModelConfig& config, const io::WeightSet& weights);
+void check_weight_files(const ModelConfig& config, const io::WeightSet& weights);
 
 }  // namespace nanoinfer::model

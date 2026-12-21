@@ -1,4 +1,4 @@
-#include "nanoinfer/model/qwen2_weights.h"
+#include "nanoinfer/model/weight_specs.h"
 
 #include <cstring>
 #include <set>
@@ -142,11 +142,11 @@ std::vector<TensorSpec> tensor_specs(const ModelConfig& c, AddLinear add_linear)
 
 }  // namespace
 
-std::vector<TensorSpec> qwen2_tensor_specs(const ModelConfig& config) {
+std::vector<TensorSpec> file_tensor_specs(const ModelConfig& config) {
   return tensor_specs(config, add_linear_in_files);
 }
 
-std::vector<TensorSpec> qwen2_device_specs(const ModelConfig& config) {
+std::vector<TensorSpec> device_tensor_specs(const ModelConfig& config) {
   return tensor_specs(config, add_linear_on_device);
 }
 
@@ -177,9 +177,9 @@ std::vector<kernels::W4Group> w4_groups(const io::WeightSet& files, const std::s
   return result;
 }
 
-void check_qwen2_weights(const ModelConfig& config, const io::WeightSet& weights) {
+void check_weight_files(const ModelConfig& config, const io::WeightSet& weights) {
   std::vector<std::string> problems;
-  const std::vector<TensorSpec> specs = qwen2_tensor_specs(config);
+  const std::vector<TensorSpec> specs = file_tensor_specs(config);
   std::set<std::string_view> expected;  // Views into `specs`.
   for (const TensorSpec& spec : specs) {
     expected.insert(spec.name);
