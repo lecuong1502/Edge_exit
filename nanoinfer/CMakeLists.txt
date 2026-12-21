@@ -50,15 +50,14 @@ if(BUILD_TESTING)
     EDGEEXIT_TEST_DATA_DIR="${CMAKE_CURRENT_SOURCE_DIR}/tests/data")
   gtest_discover_tests(nanoinfer_core_tests)
 
-  # Loads the real R1-Distill-Qwen-1.5B weights from the HF cache and checks them against the
-  # golden set in git-ignored data/; skips when either is absent, as on CI.
+  # Loads the real main-matrix weights from the HF cache and checks them against their golden
+  # sets in git-ignored data/; skips when either is absent, as on CI.
   add_executable(nanoinfer_real_weights_tests tests/real_weights_test.cpp)
   target_include_directories(nanoinfer_real_weights_tests PRIVATE tests)
   target_link_libraries(nanoinfer_real_weights_tests PRIVATE
     nanoinfer_core nanoinfer_testing GTest::gtest_main)
   target_compile_definitions(nanoinfer_real_weights_tests PRIVATE
-    EDGEEXIT_DEFAULT_GOLDEN_DIR="${EDGEEXIT_DEFAULT_GOLDEN_DIR}"
-    EDGEEXIT_DEFAULT_QUANTIZED_DIR="${EDGEEXIT_DEFAULT_QUANTIZED_DIR}")
+    EDGEEXIT_DEFAULT_DATA_DIR="${EDGEEXIT_DEFAULT_DATA_DIR}")
   gtest_discover_tests(nanoinfer_real_weights_tests)
 endif()
 
@@ -128,8 +127,7 @@ if(BUILD_TESTING)
   target_include_directories(nanoinfer_gpu_tests PRIVATE tests)
   target_link_libraries(nanoinfer_gpu_tests PRIVATE nanoinfer GTest::gtest_main)
   target_compile_definitions(nanoinfer_gpu_tests PRIVATE
-    EDGEEXIT_DEFAULT_GOLDEN_DIR="${EDGEEXIT_DEFAULT_GOLDEN_DIR}"
-    EDGEEXIT_DEFAULT_QUANTIZED_DIR="${EDGEEXIT_DEFAULT_QUANTIZED_DIR}"
+    EDGEEXIT_DEFAULT_DATA_DIR="${EDGEEXIT_DEFAULT_DATA_DIR}"
     EDGEEXIT_TEST_DATA_DIR="${CMAKE_CURRENT_SOURCE_DIR}/tests/data")
   gtest_discover_tests(nanoinfer_gpu_tests PROPERTIES LABELS gpu)
 
@@ -156,8 +154,7 @@ if(BUILD_TESTING)
   target_link_libraries(nanoinfer_kernel_tests PRIVATE
     nanoinfer nanoinfer_testing GTest::gtest_main)
   target_compile_definitions(nanoinfer_kernel_tests PRIVATE
-    EDGEEXIT_DEFAULT_GOLDEN_DIR="${EDGEEXIT_DEFAULT_GOLDEN_DIR}"
-    EDGEEXIT_DEFAULT_QUANTIZED_DIR="${EDGEEXIT_DEFAULT_QUANTIZED_DIR}")
+    EDGEEXIT_DEFAULT_DATA_DIR="${EDGEEXIT_DEFAULT_DATA_DIR}")
   gtest_discover_tests(nanoinfer_kernel_tests PROPERTIES LABELS gpu)
 
   # T2 (docs/SPEC.md §9): the whole model against the golden set and the real weights (skipped when
@@ -167,8 +164,7 @@ if(BUILD_TESTING)
   target_link_libraries(nanoinfer_model_tests PRIVATE
     nanoinfer nanoinfer_testing GTest::gtest_main)
   target_compile_definitions(nanoinfer_model_tests PRIVATE
-    EDGEEXIT_DEFAULT_GOLDEN_DIR="${EDGEEXIT_DEFAULT_GOLDEN_DIR}"
-    EDGEEXIT_DEFAULT_QUANTIZED_DIR="${EDGEEXIT_DEFAULT_QUANTIZED_DIR}")
+    EDGEEXIT_DEFAULT_DATA_DIR="${EDGEEXIT_DEFAULT_DATA_DIR}")
   gtest_discover_tests(nanoinfer_model_tests PROPERTIES LABELS gpu)
 
   add_test(NAME nanoinfer_cli.version COMMAND nanoinfer_cli --version)

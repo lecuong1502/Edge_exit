@@ -3,10 +3,10 @@
 // Model shapes from a Hugging Face config.json (docs/SPEC.md §4.1, §4.6). The engine never
 // hard-codes a shape: everything a graph or kernel needs comes from here.
 //
-// Only the Qwen2 architecture is accepted for now (R1-Distill-Qwen-1.5B and
-// OpenReasoning-Nemotron-1.5B). Qwen3 and Llama come with their graphs (milestone N3). Features
-// the engine does not implement are refused rather than ignored: RoPE scaling, sliding-window
-// attention, M-RoPE, any activation other than SiLU, and any quantization other than the W4,
+// The Qwen2 architecture (R1-Distill-Qwen-1.5B and OpenReasoning-Nemotron-1.5B) and Qwen3
+// (Qwen3-1.7B) are accepted; Llama comes later (milestone N3). Features the engine does not
+// implement are refused rather than ignored: RoPE scaling, sliding-window attention, M-RoPE, any
+// activation other than SiLU, a bias in Qwen3's attention, and any quantization other than the W4,
 // W3, and FP8 that `python -m edgeexit.quant build` writes (docs/SPEC.md §4.2).
 
 #include <cstdint>
@@ -23,7 +23,10 @@ class ConfigError : public std::runtime_error {
   using std::runtime_error::runtime_error;
 };
 
-enum class Architecture { kQwen2 };
+enum class Architecture {
+  kQwen2,  // Q, K, and V have a bias.
+  kQwen3,  // No bias, but QK-norm: RMSNorm over each head's queries and keys, before RoPE.
+};
 
 // How the weights of the decoder's linear layers are stored. The embeddings and the LM head are
 // always BF16. The integer formats have groups of 128 inputs with a BF16 scale each, and FP8 has a
@@ -43,13 +46,14 @@ struct ModelConfig {
   std::int64_t num_layers = 0;
   std::int64_t num_heads = 0;
   std::int64_t num_kv_heads = 0;
-  std::int64_t head_dim = 0;  // config "head_dim" if present, else hidden_size / num_heads.
+  std::int64_t head_dim = 0;  // config "head_dim"; Qwen2 may omit it: hidden_size / num_heads.
   std::int64_t vocab_size = 0;
   std::int64_t max_position_embeddings = 0;
   double rms_norm_eps = 0.0;
   double rope_theta = 0.0;
   bool tie_word_embeddings = false;
-  bool attention_bias = false;  // Q, K, and V projections have a bias (always true for Qwen2).
+  bool attention_bias = false;  // Q, K, and V projections have a bias (Qwen2).
+  bool qk_norm = false;         // Queries and keys are normalized per head (Qwen3).
   WeightFormat weight_format = WeightFormat::kBf16;  // From "quantization_config".
 
   std::int64_t q_dim() const { return num_heads * head_dim; }
@@ -58,10 +62,11 @@ struct ModelConfig {
 
 // Parses a config.json root object. Throws ConfigError naming the field and the reason.
 //
-// Shape fields are required, even those Qwen2Config could default, so a truncated config
-// cannot load as a different model. Other fields take transformers' Qwen2Config defaults
-// when absent: rms_norm_eps 1e-6, rope_theta 10000, tie_word_embeddings false,
-// hidden_act "silu". Without a quantization_config, the weights are BF16.
+// Shape fields are required, even those transformers could default, so a truncated config
+// cannot load as a different model. Other fields take the defaults of transformers' Qwen2Config
+// and Qwen3Config, which are the same, when absent: rms_norm_eps 1e-6, rope_theta 10000,
+// tie_word_embeddings false, hidden_act "silu". Without a quantization_config, the weights are
+// BF16.
 ModelConfig parse_model_config(const io::JsonValue& root);
 
 // Reads <model_dir>/config.json. Errors name the file.

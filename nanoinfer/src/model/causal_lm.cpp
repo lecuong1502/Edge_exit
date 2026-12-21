@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <array>
 #include <bit>
+#include <optional>
 #include <stdexcept>
 #include <string>
 #include <utility>
@@ -299,6 +300,14 @@ void CausalLm::attention_block(runtime::KvCache& cache, std::size_t layer, int r
   kernels::gemv(linear(w.q_proj), normed_.get(), rows, q_.get(), stream_.get());
   kernels::gemv(linear(w.k_proj), normed_.get(), rows, k_.get(), stream_.get());
   kernels::gemv(linear(w.v_proj), normed_.get(), rows, v_.get(), stream_.get());
+  // QK-norm: each head's queries and keys are a row of their own.
+  auto qk_norm = [&](const std::optional<DeviceTensor>& weight, Bf16* x, int heads) {
+    if (!weight) return;
+    kernels::rmsnorm(x, bf16(*weight), shape.head_dim, rows * heads,
+                     static_cast<float>(c.rms_norm_eps), x, stream_.get());
+  };
+  qk_norm(w.q_norm, q_.get(), shape.heads);
+  qk_norm(w.k_norm, k_.get(), shape.kv_heads);
   kernels::rope(q_.get(), positions_.get(), inv_freq_.get(), rows, shape.heads, shape.head_dim,
                 q_.get(), stream_.get());
   kernels::rope(k_.get(), positions_.get(), inv_freq_.get(), rows, shape.kv_heads, shape.head_dim,

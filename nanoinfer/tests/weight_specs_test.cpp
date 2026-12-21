@@ -55,6 +55,34 @@ TEST(WeightSpecs, SpecsFollowTheConfig) {
   EXPECT_EQ(file_tensor_specs(tiny_qwen2_config(/*tied=*/true)).back().name, "model.norm.weight");
 }
 
+TEST(WeightSpecs, AQwen3ModelHasQkNormAndNoBias) {
+  auto c = tiny_qwen2_config();
+  c.architecture = nanoinfer::model::Architecture::kQwen3;
+  c.attention_bias = false;
+  c.qk_norm = true;
+  const auto specs = file_tensor_specs(c);
+  EXPECT_EQ(specs.size(), 1u + 11u * 2u + 2u);
+  for (const std::string name : {"q_norm", "k_norm"}) {
+    const auto it = std::find_if(specs.begin(), specs.end(), [&](const auto& s) {
+      return s.name == "model.layers.1.self_attn." + name + ".weight";
+    });
+    ASSERT_NE(it, specs.end()) << name;
+    EXPECT_EQ(it->shape, (std::vector<std::int64_t>{c.head_dim})) << name;
+  }
+  EXPECT_TRUE(std::none_of(specs.begin(), specs.end(),
+                           [](const auto& s) { return s.name.ends_with(".bias"); }));
+}
+
+// Qwen3-1.7B's checkpoint ties the embeddings and still holds the LM head.
+TEST(WeightSpecs, ATiedModelMayHoldTheEmbeddingsTwice) {
+  const auto dir = write_tiny_qwen2("q2_tied_copy", true, [](std::vector<FakeTensor>& ts) {
+    FakeTensor copy = find(ts, "model.embed_tokens.weight");
+    copy.name = "lm_head.weight";
+    ts.push_back(copy);
+  });
+  EXPECT_NO_THROW(check_weight_files(load_model_config(dir), WeightSet::open(dir)));
+}
+
 TEST(WeightSpecs, AcceptsMatchingWeights) {
   for (bool tied : {false, true}) {
     const auto dir = write_tiny_qwen2(tied ? "q2_ok_tied" : "q2_ok", tied);

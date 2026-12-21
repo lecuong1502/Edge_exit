@@ -1,6 +1,6 @@
-// T2 (docs/SPEC.md §9): the Qwen2 graph on the real R1-Distill-Qwen-1.5B weights, at every
-// precision, against the golden model cases of that precision; plus prefill/decode identity and T3
-// (label "gpu"). Skips without the golden set or the weights.
+// T2 (docs/SPEC.md §9): the graph on the real weights of every main-matrix model, at every
+// precision, against the golden model cases of that model and precision; plus prefill/decode
+// identity and T3 (label "gpu"). Skips without the golden set or the weights.
 #include "nanoinfer/model/causal_lm.h"
 
 #include <gtest/gtest.h>
@@ -22,13 +22,14 @@ using nanoinfer::model::CausalLm;
 using nanoinfer::runtime::KvCache;
 using nanoinfer::runtime::KvCacheSize;
 
-class ModelGolden : public GoldenKernel, public ::testing::WithParamInterface<const char*> {
+class ModelGolden : public GoldenKernel, public ::testing::WithParamInterface<ModelCase> {
  protected:
   void SetUp() override {
-    const std::string precision = GetParam();
-    open_golden(precision);
+    const auto& [model, precision] = GetParam();
+    open_golden(*model, precision);
     if (IsSkipped()) return;
-    const auto dir = precision == "bf16" ? real_model_dir(index()) : quantized_model_dir(index());
+    const auto dir = std::string(precision) == "bf16" ? real_model_dir(index())
+                                                      : quantized_model_dir(*model, index());
     if (!dir) GTEST_SKIP() << "no " << precision << " weights; see support/real_model.h";
     model_.emplace(nanoinfer::model::load_model(*dir), /*max_length=*/320);
     cache_.emplace(
@@ -201,8 +202,13 @@ TEST_P(ModelGolden, RefusesTokensAndPositionsItCannotTake) {
   EXPECT_THROW((void)model_->logits(0, 2), std::invalid_argument);  // Only one row was run.
 }
 
+constexpr std::initializer_list<const char*> kPrecisions = {"bf16", "w4-awq", "w4-gptq", "w3",
+                                                            "fp8"};
 INSTANTIATE_TEST_SUITE_P(R1Distill, ModelGolden,
-                         ::testing::Values("bf16", "w4-awq", "w4-gptq", "w3", "fp8"),
-                         precision_name);
+                         ::testing::ValuesIn(cases_of(kR1Distill, kPrecisions)), case_name);
+INSTANTIATE_TEST_SUITE_P(Nemotron, ModelGolden,
+                         ::testing::ValuesIn(cases_of(kNemotron, kPrecisions)), case_name);
+INSTANTIATE_TEST_SUITE_P(Qwen3, ModelGolden, ::testing::ValuesIn(cases_of(kQwen3, kPrecisions)),
+                         case_name);
 
 }  // namespace

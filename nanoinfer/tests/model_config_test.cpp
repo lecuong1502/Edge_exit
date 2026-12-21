@@ -26,13 +26,25 @@ constexpr const char* kR1Distill = R"({
   "tie_word_embeddings": false, "torch_dtype": "bfloat16", "transformers_version": "4.44.0",
   "use_cache": true, "use_mrope": false, "use_sliding_window": false, "vocab_size": 151936})";
 
+// Qwen3-1.7B's config.json at revision 70d244cc86ccca08cf5af4e1e306ecf908b1ad5e.
+constexpr const char* kQwen3 = R"({
+  "architectures": ["Qwen3ForCausalLM"], "attention_bias": false, "attention_dropout": 0.0,
+  "bos_token_id": 151643, "eos_token_id": 151645, "head_dim": 128, "hidden_act": "silu",
+  "hidden_size": 2048, "initializer_range": 0.02, "intermediate_size": 6144,
+  "max_position_embeddings": 40960, "max_window_layers": 28, "model_type": "qwen3",
+  "num_attention_heads": 16, "num_hidden_layers": 28, "num_key_value_heads": 8,
+  "rms_norm_eps": 1e-06, "rope_scaling": null, "rope_theta": 1000000, "sliding_window": null,
+  "tie_word_embeddings": true, "torch_dtype": "bfloat16", "transformers_version": "4.51.0",
+  "use_cache": true, "use_sliding_window": false, "vocab_size": 151936})";
+
 ModelConfig parse(const std::string& text) {
   return parse_model_config(JsonDocument::parse(text).root());
 }
 
-// kR1Distill with `field` replaced by `value` (raw JSON), or removed if `value` is empty.
-std::string with(const std::string& field, const std::string& value) {
-  auto doc = JsonDocument::parse(kR1Distill);
+// `config` with `field` replaced by `value` (raw JSON), or removed if `value` is empty.
+std::string with(const std::string& field, const std::string& value,
+                 const char* config = kR1Distill) {
+  auto doc = JsonDocument::parse(config);
   nanoinfer::io::JsonWriter w;
   w.begin_object();
   bool seen = false;
@@ -93,6 +105,37 @@ TEST(ModelConfig, ParsesR1DistillQwen) {
   EXPECT_DOUBLE_EQ(c.rope_theta, 10000.0);  // Written as an integer in this config.
   EXPECT_FALSE(c.tie_word_embeddings);
   EXPECT_TRUE(c.attention_bias);
+  EXPECT_FALSE(c.qk_norm);
+}
+
+TEST(ModelConfig, ParsesQwen3) {
+  const ModelConfig c = parse(kQwen3);
+  EXPECT_EQ(c.architecture, Architecture::kQwen3);
+  EXPECT_EQ(c.hidden_size, 2048);
+  EXPECT_EQ(c.num_heads, 16);
+  EXPECT_EQ(c.num_kv_heads, 8);
+  EXPECT_EQ(c.head_dim, 128);
+  EXPECT_EQ(c.q_dim(), 2048);
+  EXPECT_EQ(c.kv_dim(), 1024);
+  EXPECT_DOUBLE_EQ(c.rope_theta, 1e6);
+  EXPECT_TRUE(c.tie_word_embeddings);
+  EXPECT_FALSE(c.attention_bias);
+  EXPECT_TRUE(c.qk_norm);
+}
+
+TEST(ModelConfig, RefusesAQwen3ConfigItWouldMisread) {
+  // Without head_dim, transformers takes 128, whatever hidden_size and the heads are.
+  expect_refused(with("head_dim", "", kQwen3), "head_dim");
+  expect_refused(with("attention_bias", "true", kQwen3), "attention_bias");
+  expect_refused(with("use_sliding_window", "true", kQwen3), "use_sliding_window");
+}
+
+TEST(ModelConfig, AcceptsOnlyFullAttentionLayers) {
+  for (const char* config : {kR1Distill, kQwen3}) {
+    EXPECT_NO_THROW(parse(with("layer_types", R"(["full_attention", "full_attention"])", config)));
+    expect_refused(with("layer_types", R"(["full_attention", "sliding_attention"])", config),
+                   "sliding_attention");
+  }
 }
 
 TEST(ModelConfig, ReadsTiedEmbeddingsAndRopeTheta) {

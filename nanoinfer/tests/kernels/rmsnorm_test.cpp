@@ -29,6 +29,19 @@ TEST_F(RmsNormGolden, T1WithinTolerance) {
   expect_close(load("rmsnorm/y"), run(bf16(x), bf16(weight), static_cast<int>(x.shape[0]), eps));
 }
 
+// QK-norm is the same kernel, with each head's queries as a row.
+class QNormGolden : public GoldenKernel {
+ protected:
+  void SetUp() override { open_golden(kQwen3); }
+};
+
+TEST_F(QNormGolden, T1WithinTolerance) {
+  const auto x = load("q_norm/x");
+  const auto weight = load("params/model.layers.0.self_attn.q_norm.weight");
+  const auto eps = static_cast<float>(attr("q_norm", "eps"));
+  expect_close(load("q_norm/y"), run(bf16(x), bf16(weight), static_cast<int>(x.shape[0]), eps));
+}
+
 TEST(RmsNorm, WorkedExample) {
   // mean(3², 4², 0, 0, 0) = 5, and eps = 4 makes the norm sqrt(9) = 3.
   const std::vector<Bf16> x = {to_bf16(3), to_bf16(4), to_bf16(0), to_bf16(0), to_bf16(0)};

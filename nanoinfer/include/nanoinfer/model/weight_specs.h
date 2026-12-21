@@ -1,11 +1,11 @@
 #pragma once
 
-// The tensors a Qwen2 model needs, derived from its config (docs/SPEC.md §4.6), and a check
-// that a set of weight files holds exactly those. CUDA-free.
+// The tensors a Qwen2 or Qwen3 model needs, derived from its config (docs/SPEC.md §4.6), and a
+// check that a set of weight files holds exactly those. CUDA-free.
 //
-// Names follow transformers' Qwen2ForCausalLM. Linear weights keep the transformers layout
-// [out_features, in_features], row-major, so each output is one contiguous row: the layout a
-// GEMV reads.
+// Names follow transformers' Qwen2ForCausalLM and Qwen3ForCausalLM. Linear weights keep the
+// transformers layout [out_features, in_features], row-major, so each output is one contiguous row:
+// the layout a GEMV reads.
 //
 // A W4 or W3 model (ModelConfig::weight_format) is in the compressed-tensors layout. In place of
 // each decoder linear layer's `weight` its files hold `weight_packed`, `weight_scale`,
@@ -42,7 +42,8 @@ struct TensorSpec {
 
 // Every tensor of the weight files: embeddings, then each layer, then the final norm and, unless
 // the embeddings are tied, the LM head. Per layer: input_layernorm, q/k/v projections with
-// biases, o_proj, post_attention_layernorm, gate/up/down projections. Throws WeightsError if a
+// biases (Qwen2), o_proj, q_norm and k_norm (Qwen3), post_attention_layernorm, gate/up/down
+// projections. Throws WeightsError if a
 // linear layer's input size is not a multiple of 128 (W4, W3) or 16 (FP8).
 std::vector<TensorSpec> file_tensor_specs(const ModelConfig& config);
 
@@ -61,9 +62,9 @@ std::vector<kernels::W4Group> w4_groups(const io::WeightSet& files, const std::s
 
 // Throws WeightsError reporting every missing tensor, unexpected tensor, wrong shape, and wrong
 // dtype, and every `weight_shape` that is not its packed weights' shape: the count of all of them,
-// and the first 20 in full. A tied model must not carry
-// lm_head.weight: it would be ignored, so its presence suggests the config and the weights
-// disagree.
+// and the first 20 in full. A tied model may carry lm_head.weight only if it is the embeddings, bit
+// for bit, as in Qwen3-1.7B's own checkpoint; that copy is not uploaded. Otherwise it would be
+// ignored, and the config and the weights disagree.
 void check_weight_files(const ModelConfig& config, const io::WeightSet& weights);
 
 }  // namespace nanoinfer::model

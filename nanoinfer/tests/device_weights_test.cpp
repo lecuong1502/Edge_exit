@@ -110,16 +110,27 @@ TEST(DeviceWeights, PaddingIsZero) {
   }
 }
 
-TEST(DeviceWeights, UploadsRealR1DistillQwenExactly) {
-  const auto index_path = nanoinfer::test_support::golden_dir() / "index.json";
+class RealDeviceWeights
+    : public ::testing::TestWithParam<const nanoinfer::test_support::RealModel*> {};
+
+TEST_P(RealDeviceWeights, AreUploadedExactly) {
+  const auto index_path = nanoinfer::test_support::golden_dir(*GetParam()) / "index.json";
   if (!std::filesystem::exists(index_path)) GTEST_SKIP() << "no golden set";
   const auto index = nanoinfer::io::JsonDocument::read_file(index_path);
   const auto dir = nanoinfer::test_support::real_model_dir(index.root());
-  if (!dir) GTEST_SKIP() << "weights not in the HF cache; set EDGEEXIT_MODEL_DIR";
+  if (!dir) GTEST_SKIP() << "weights not in the HF cache";
   const ModelWeights w = load_model(*dir);
   EXPECT_EQ(w.layers.size(), 28u);
+  // Tied embeddings are on the device once, even if the files hold them twice, as Qwen3-1.7B's do.
+  EXPECT_EQ(w.lm_head.data == w.embed_tokens.data, w.config.tie_word_embeddings);
   expect_matches_files(w, WeightSet::open(*dir));
   std::cout << "uploaded " << (w.storage.allocated_bytes() >> 20) << " MiB\n";
 }
+
+INSTANTIATE_TEST_SUITE_P(MainMatrix, RealDeviceWeights,
+                         ::testing::Values(&nanoinfer::test_support::kR1Distill,
+                                           &nanoinfer::test_support::kNemotron,
+                                           &nanoinfer::test_support::kQwen3),
+                         nanoinfer::test_support::model_name);
 
 }  // namespace

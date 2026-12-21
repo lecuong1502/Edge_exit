@@ -178,12 +178,17 @@ ModelWeights load_model(const std::filesystem::path& model_dir) {
       return linear_weights(s, w.config, p + layer, bias);
     };
     const bool qkv_bias = w.config.attention_bias;
+    auto qk_norm = [&](const char* name) {
+      return w.config.qk_norm ? std::optional(s.at(p + name)) : std::nullopt;
+    };
     w.layers.push_back(LayerWeights{
         .input_norm = s.at(p + "input_layernorm.weight"),
         .q_proj = linear("self_attn.q_proj", qkv_bias),
         .k_proj = linear("self_attn.k_proj", qkv_bias),
         .v_proj = linear("self_attn.v_proj", qkv_bias),
         .o_proj = linear("self_attn.o_proj"),
+        .q_norm = qk_norm("self_attn.q_norm.weight"),
+        .k_norm = qk_norm("self_attn.k_norm.weight"),
         .post_attention_norm = s.at(p + "post_attention_layernorm.weight"),
         .gate_proj = linear("mlp.gate_proj"),
         .up_proj = linear("mlp.up_proj"),

@@ -82,6 +82,7 @@ struct LinearWeights {
 struct LayerWeights {
   DeviceTensor input_norm;
   LinearWeights q_proj, k_proj, v_proj, o_proj;
+  std::optional<DeviceTensor> q_norm, k_norm;  // BF16 [head_dim]; with ModelConfig::qk_norm.
   DeviceTensor post_attention_norm;
   LinearWeights gate_proj, up_proj, down_proj;
 };
@@ -97,8 +98,8 @@ struct ModelWeights {
   DeviceTensor lm_head;  // The same memory as embed_tokens when the embeddings are tied.
 };
 
-// Reads config.json, checks the weight files against the Qwen2 layout in BF16 or, if the config
-// says so, W4, W3, or FP8, and uploads them to the current CUDA device.
+// Reads config.json, checks the weight files against the layout it implies in BF16 or, if the
+// config says so, W4, W3, or FP8, and uploads them to the current CUDA device.
 ModelWeights load_model(const std::filesystem::path& model_dir);
 
 // Device memory load_model() would allocate, from the file headers alone; nothing is uploaded.

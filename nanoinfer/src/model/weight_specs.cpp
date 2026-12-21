@@ -1,5 +1,6 @@
 #include "nanoinfer/model/weight_specs.h"
 
+#include <algorithm>
 #include <cstring>
 #include <set>
 #include <stdexcept>
@@ -23,6 +24,11 @@ std::string shape_string(const std::vector<std::int64_t>& shape) {
   std::string s = "[";
   for (std::size_t i = 0; i < shape.size(); ++i) s += (i ? ", " : "") + std::to_string(shape[i]);
   return s + "]";
+}
+
+bool same_tensor(const io::TensorView* a, const io::TensorView* b) {
+  return a != nullptr && b != nullptr && a->dtype == b->dtype && a->shape == b->shape &&
+         std::ranges::equal(a->data, b->data);
 }
 
 int bits_per_weight(WeightFormat format) {
@@ -130,6 +136,10 @@ std::vector<TensorSpec> tensor_specs(const ModelConfig& c, AddLinear add_linear)
     linear(p + "self_attn.v_proj", c.kv_dim(), h);
     if (c.attention_bias) specs.push_back({p + "self_attn.v_proj.bias", {c.kv_dim()}});
     linear(p + "self_attn.o_proj", h, c.q_dim());
+    if (c.qk_norm) {
+      specs.push_back({p + "self_attn.q_norm.weight", {c.head_dim}});
+      specs.push_back({p + "self_attn.k_norm.weight", {c.head_dim}});
+    }
     specs.push_back({p + "post_attention_layernorm.weight", {h}});
     linear(p + "mlp.gate_proj", c.intermediate_size, h);
     linear(p + "mlp.up_proj", c.intermediate_size, h);
@@ -218,16 +228,18 @@ void check_weight_files(const ModelConfig& config, const io::WeightSet& weights)
   for (std::string_view name : weights.names()) {
     if (expected.count(name) == 0) {
       std::string p = "unexpected tensor " + std::string(name);
-      if (name == "lm_head.weight" && config.tie_word_embeddings)
-        p += " (config.json says tie_word_embeddings is true)";
+      if (name == "lm_head.weight" && config.tie_word_embeddings) {
+        if (same_tensor(weights.find(name), weights.find("model.embed_tokens.weight"))) continue;
+        p += " (config.json says tie_word_embeddings is true, but it is not the embeddings)";
+      }
       problems.push_back(std::move(p));
     }
   }
   if (problems.empty()) return;
 
   constexpr std::size_t kShown = 20;
-  std::string msg = "the weights do not match the Qwen2 config (" +
-                    std::to_string(problems.size()) + " problems):";
+  std::string msg =
+      "the weights do not match config.json (" + std::to_string(problems.size()) + " problems):";
   for (std::size_t i = 0; i < problems.size() && i < kShown; ++i) msg += "\n  " + problems[i];
   if (problems.size() > kShown) {
     msg += "\n  ... and " + std::to_string(problems.size() - kShown) + " more";

@@ -9,6 +9,7 @@
 #include <cstdint>
 #include <cstring>
 #include <filesystem>
+#include <initializer_list>
 #include <iostream>
 #include <optional>
 #include <random>
@@ -105,18 +106,37 @@ inline std::string precision_name(const ::testing::TestParamInfo<const char*>& i
   return name;
 }
 
+// A real model at one precision.
+struct ModelCase {
+  const RealModel* model;
+  const char* precision;
+};
+inline void PrintTo(const ModelCase& c, std::ostream* os) {
+  *os << c.model->name << " " << c.precision;
+}
+inline std::vector<ModelCase> cases_of(const RealModel& model,
+                                       std::initializer_list<const char*> precisions) {
+  std::vector<ModelCase> cases;
+  for (const char* p : precisions) cases.push_back({&model, p});
+  return cases;
+}
+// The precision alone: the instantiation's prefix names the model.
+inline std::string case_name(const ::testing::TestParamInfo<ModelCase>& info) {
+  return precision_name({info.param.precision, info.index});
+}
+
 // T1 fixture: reads op cases of the real golden set (docs/SPEC.md §6.8); skips without one.
 class GoldenKernel : public ::testing::Test {
  protected:
-  void SetUp() override { open_golden("bf16"); }
+  void SetUp() override { open_golden(kR1Distill); }
 
-  // Reads the golden set of `precision`; skips the test if there is none.
-  void open_golden(const std::string& precision) {
-    dir_ = golden_dir(precision);
+  // Reads the golden set of `model` at `precision`; skips the test if there is none.
+  void open_golden(const RealModel& model, const std::string& precision = "bf16") {
+    dir_ = golden_dir(model, precision);
     if (!std::filesystem::exists(dir_ / "index.json")) {
       GTEST_SKIP() << "no golden set at " << dir_
                    << "; run: uv run --group ml python -m edgeexit.oracle"
-                   << (precision == "bf16" ? "" : " --quantized <dir>");
+                   << (precision == "bf16" ? "" : " --quantized <dir>") << " (docs/SPEC.md §6.8)";
     }
     index_ = io::JsonDocument::read_file(dir_ / "index.json");
   }

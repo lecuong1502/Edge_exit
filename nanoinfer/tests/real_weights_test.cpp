@@ -1,5 +1,5 @@
-// Loads the real R1-Distill-Qwen-1.5B weights (issue #6 acceptance) and checks tensor names,
-// shapes, dtypes, and checksums against the golden set from `python -m edgeexit.oracle`
+// Loads the real BF16 weights of every main-matrix model and checks tensor names, shapes, dtypes,
+// and checksums against the golden set from `python -m edgeexit.oracle`
 // (docs/SPEC.md §6.8). Skipped when the weights or the golden set are absent.
 #include <gtest/gtest.h>
 
@@ -25,10 +25,10 @@ using nanoinfer::io::JsonDocument;
 using nanoinfer::io::WeightSet;
 using nanoinfer::model::ModelConfig;
 
-class RealWeights : public ::testing::Test {
+class RealWeights : public ::testing::TestWithParam<const nanoinfer::test_support::RealModel*> {
  protected:
   void SetUp() override {
-    const fs::path index = nanoinfer::test_support::golden_dir() / "index.json";
+    const fs::path index = nanoinfer::test_support::golden_dir(*GetParam()) / "index.json";
     if (!fs::exists(index)) {
       GTEST_SKIP() << "no golden set at " << index.parent_path()
                    << "; run: uv run --group ml python -m edgeexit.oracle";
@@ -37,7 +37,7 @@ class RealWeights : public ::testing::Test {
     const auto dir = nanoinfer::test_support::real_model_dir(index_->root());
     if (!dir) {
       GTEST_SKIP() << "weights for " << index_->root().at("model_id").as_string()
-                   << " are not in the HF cache; set EDGEEXIT_MODEL_DIR";
+                   << " are not in the HF cache";
     }
     model_dir_ = *dir;
   }
@@ -46,10 +46,11 @@ class RealWeights : public ::testing::Test {
   fs::path model_dir_;
 };
 
-TEST_F(RealWeights, ConfigMatchesTheGoldenIndex) {
+TEST_P(RealWeights, ConfigMatchesTheGoldenIndex) {
   const ModelConfig c = nanoinfer::model::load_model_config(model_dir_);
   const auto g = index_->root().at("config");
-  EXPECT_EQ(g.at("model_type").as_string(), "qwen2");
+  EXPECT_EQ(g.at("model_type").as_string(),
+            c.architecture == nanoinfer::model::Architecture::kQwen3 ? "qwen3" : "qwen2");
   EXPECT_EQ(c.hidden_size, g.at("hidden_size").as_int64());
   EXPECT_EQ(c.intermediate_size, g.at("intermediate_size").as_int64());
   EXPECT_EQ(c.num_layers, g.at("num_hidden_layers").as_int64());
@@ -63,30 +64,41 @@ TEST_F(RealWeights, ConfigMatchesTheGoldenIndex) {
   EXPECT_EQ(c.tie_word_embeddings, g.at("tie_word_embeddings").as_bool());
 }
 
-TEST_F(RealWeights, NamesShapesAndDtypesMatchTheQwen2Layout) {
+TEST_P(RealWeights, NamesShapesAndDtypesMatchTheLayout) {
   const ModelConfig c = nanoinfer::model::load_model_config(model_dir_);
   const WeightSet w = WeightSet::open(model_dir_);
   nanoinfer::model::check_weight_files(c, w);  // Throws on any mismatch.
-  EXPECT_EQ(w.names().size(), nanoinfer::model::file_tensor_specs(c).size());
-
   // Spot checks written out by hand, independent of file_tensor_specs: the shapes of
-  // R1-Distill-Qwen-1.5B (docs/SPEC.md §4.1) in the transformers layout.
+  // docs/SPEC.md §4.1 in the transformers layout.
   using Shape = std::vector<std::int64_t>;
-  EXPECT_EQ(w.names().size(), 1u + 28u * 12u + 2u);  // Untied: embeddings, layers, norm, head.
-  EXPECT_EQ(w.at("model.embed_tokens.weight").shape, (Shape{151936, 1536}));
-  EXPECT_EQ(w.at("model.layers.0.self_attn.q_proj.weight").shape, (Shape{1536, 1536}));
-  EXPECT_EQ(w.at("model.layers.0.self_attn.q_proj.bias").shape, (Shape{1536}));
-  EXPECT_EQ(w.at("model.layers.27.self_attn.k_proj.weight").shape, (Shape{256, 1536}));
-  EXPECT_EQ(w.at("model.layers.27.self_attn.v_proj.bias").shape, (Shape{256}));
-  EXPECT_EQ(w.at("model.layers.13.self_attn.o_proj.weight").shape, (Shape{1536, 1536}));
-  EXPECT_EQ(w.at("model.layers.13.mlp.gate_proj.weight").shape, (Shape{8960, 1536}));
-  EXPECT_EQ(w.at("model.layers.13.mlp.down_proj.weight").shape, (Shape{1536, 8960}));
-  EXPECT_EQ(w.at("model.norm.weight").shape, (Shape{1536}));
-  EXPECT_EQ(w.at("lm_head.weight").shape, (Shape{151936, 1536}));
+  const bool qwen3 = GetParam() == &nanoinfer::test_support::kQwen3;
+  const std::int64_t hidden = qwen3 ? 2048 : 1536, kv = qwen3 ? 1024 : 256;
+  const std::int64_t inter = qwen3 ? 6144 : 8960;
+  // Per layer: 7 weights and 2 norms, and 3 biases or the 2 of QK-norm. Then the embeddings, the
+  // final norm, and an LM head, which Qwen3-1.7B holds although its embeddings are tied.
+  const std::size_t head = GetParam() == &nanoinfer::test_support::kNemotron ? 0 : 1;
+  EXPECT_EQ(w.names().size(), 28u * (qwen3 ? 11u : 12u) + 2u + head);
+  EXPECT_EQ(w.at("model.embed_tokens.weight").shape, (Shape{151936, hidden}));
+  EXPECT_EQ(w.at("model.layers.0.self_attn.q_proj.weight").shape, (Shape{hidden, hidden}));
+  EXPECT_EQ(w.at("model.layers.27.self_attn.k_proj.weight").shape, (Shape{kv, hidden}));
+  EXPECT_EQ(w.at("model.layers.13.self_attn.o_proj.weight").shape, (Shape{hidden, hidden}));
+  EXPECT_EQ(w.at("model.layers.13.mlp.gate_proj.weight").shape, (Shape{inter, hidden}));
+  EXPECT_EQ(w.at("model.layers.13.mlp.down_proj.weight").shape, (Shape{hidden, inter}));
+  EXPECT_EQ(w.at("model.norm.weight").shape, (Shape{hidden}));
+  if (qwen3) {
+    EXPECT_EQ(w.at("model.layers.0.self_attn.q_norm.weight").shape, (Shape{128}));
+    EXPECT_EQ(w.at("model.layers.27.self_attn.k_norm.weight").shape, (Shape{128}));
+  } else {
+    EXPECT_EQ(w.at("model.layers.0.self_attn.q_proj.bias").shape, (Shape{hidden}));
+    EXPECT_EQ(w.at("model.layers.27.self_attn.v_proj.bias").shape, (Shape{kv}));
+  }
+  if (head != 0) {
+    EXPECT_EQ(w.at("lm_head.weight").shape, (Shape{151936, hidden}));
+  }
   for (std::string_view name : w.names()) EXPECT_EQ(w.at(name).dtype, DType::kBF16) << name;
 }
 
-TEST_F(RealWeights, FileChecksumsMatchTheGoldenIndex) {
+TEST_P(RealWeights, FileChecksumsMatchTheGoldenIndex) {
   const auto sums = index_->root().at("checkpoint_sha256");
   const WeightSet w = WeightSet::open(model_dir_);
   std::set<std::string> files;
@@ -99,15 +111,15 @@ TEST_F(RealWeights, FileChecksumsMatchTheGoldenIndex) {
   EXPECT_EQ(files, listed);
 }
 
-TEST_F(RealWeights, TensorBytesEqualTheGoldenParameters) {
+TEST_P(RealWeights, TensorBytesEqualTheGoldenParameters) {
   const WeightSet w = WeightSet::open(model_dir_);
   std::set<std::string> checked;
   for (const auto& c : index_->root().at("cases").elements()) {
     for (const auto& t : c.at("tensors").elements()) {
       const auto param = t.find("param_name");
       if (!param || !checked.emplace(param->as_string()).second) continue;
-      const auto golden = nanoinfer::testing::read_golden(nanoinfer::test_support::golden_dir() /
-                                                          std::string(t.at("file").as_string()));
+      const auto golden = nanoinfer::testing::read_golden(
+          nanoinfer::test_support::golden_dir(*GetParam()) / std::string(t.at("file").as_string()));
       const auto& view = w.at(param->as_string());
       ASSERT_EQ(golden.dtype, nanoinfer::testing::GoldenDtype::kBF16) << param->as_string();
       EXPECT_EQ(view.dtype, DType::kBF16);
@@ -119,5 +131,11 @@ TEST_F(RealWeights, TensorBytesEqualTheGoldenParameters) {
   }
   EXPECT_GE(checked.size(), 6u);  // Embeddings, LM head, and layer-0 norm and MLP.
 }
+
+INSTANTIATE_TEST_SUITE_P(MainMatrix, RealWeights,
+                         ::testing::Values(&nanoinfer::test_support::kR1Distill,
+                                           &nanoinfer::test_support::kNemotron,
+                                           &nanoinfer::test_support::kQwen3),
+                         nanoinfer::test_support::model_name);
 
 }  // namespace
