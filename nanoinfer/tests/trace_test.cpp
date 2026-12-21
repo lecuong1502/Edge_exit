@@ -14,11 +14,13 @@
 #include "nanoinfer/io/manifest.h"
 #include "nanoinfer/io/sha256.h"
 #include "nanoinfer/io/trace.h"
+#include "support/fake_qwen2.h"
 
 namespace {
 
 namespace fs = std::filesystem;
 using namespace nanoinfer::io;
+using namespace nanoinfer::test_support;
 
 const fs::path kFixture = fs::path(EDGEEXIT_TEST_DATA_DIR) / "traces";
 
@@ -125,6 +127,52 @@ TEST(WriteManifest, HashesTheFilesAndRefusesToOverwrite) {
   const std::string text = read(dir / "manifest.json");
   EXPECT_NE(text.find(sha256_file_hex(dir / "traces.jsonl")), std::string::npos) << text;
   EXPECT_THROW(write_manifest(dir, fixture_manifest(), files), std::runtime_error);
+}
+
+// The manifest that `python -m edgeexit.quant build` writes beside a quantized model.
+TEST(QuantizedModelManifest, GivesTheModelAndRefusesOneThatDoesNotMatchItsFiles) {
+  const W4Pair pair = write_w4_pair("quantized_manifest", /*zero_points=*/true);
+  const fs::path manifest = pair.w4 / "manifest.json";
+  const QuantizedModel q = read_quantized_model(pair.w4);
+  EXPECT_EQ(q.model_id, "test/tiny");
+  EXPECT_EQ(q.model_revision, "abc123");
+  EXPECT_EQ(q.precision, "w4-awq");
+  EXPECT_EQ(q.checkpoint_sha256.at("model.safetensors"),
+            sha256_file_hex(pair.w4 / "model.safetensors"));
+  EXPECT_EQ(q.manifest_sha256, sha256_file_hex(manifest));
+
+  auto expect_refused = [&](const std::string& needle) {
+    try {
+      (void)read_quantized_model(pair.w4);
+      FAIL() << "expected an error containing " << needle;
+    } catch (const std::runtime_error& e) {
+      EXPECT_NE(std::string(e.what()).find(needle), std::string::npos) << e.what();
+    }
+  };
+  const std::string good = read(manifest);
+  auto with = [&](const std::string& from, const std::string& to) {
+    std::string s = good;
+    s.replace(s.find(from), from.size(), to);
+    write_file(manifest, s);
+  };
+  with("quantized_model", "traces");
+  expect_refused("quantized_model");
+  with("\"schema_version\": 1", "\"schema_version\": 2");
+  expect_refused("schema_version 2");
+  with("\"config.json\"", "\"other.json\"");
+  expect_refused("config.json");
+  with(q.checkpoint_sha256.at("model.safetensors"), std::string(64, '0'));
+  expect_refused("disagree on model.safetensors");
+  write_file(manifest, good);
+  const std::string config = read(pair.w4 / "config.json");
+  write_file(pair.w4 / "config.json", config + " ");
+  expect_refused("SHA-256 of config.json");
+  write_file(pair.w4 / "config.json", config);
+  EXPECT_NO_THROW((void)read_quantized_model(pair.w4));
+  fs::remove(pair.w4 / "model.safetensors");
+  expect_refused("model.safetensors is missing");
+  fs::remove(manifest);
+  expect_refused("missing");
 }
 
 TEST(UtcTimestamp, WritesWholeSecondsInUtc) {

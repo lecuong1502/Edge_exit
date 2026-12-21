@@ -416,9 +416,83 @@ TEST_F(Generate, RefusesToResumeARunWithOtherSettings) {
 
 TEST_F(Generate, RefusesAPrecisionItCannotRunYet) {
   GenerateOptions o = options();
-  o.precision = "w4-awq";
-  EXPECT_NE(error_of(o).find("w4-awq"), std::string::npos) << error_of(o);
+  o.precision = "w3";
+  EXPECT_NE(error_of(o).find("'w3' is not supported yet"), std::string::npos) << error_of(o);
   EXPECT_FALSE(fs::exists(o.out_dir));
+}
+
+// Issue #16: T3 with W4 weights through the CLI path, and what the manifest says of the model.
+TEST_F(Generate, RunsAW4ModelWithTheSameTracesAtEveryBatchSize) {
+  FakeRunSpec five;
+  five.query_count = 5;
+  five.queries.clear();
+  for (int id = 0; id < 5; ++id) {
+    five.queries += "{\"query_id\": " + std::to_string(id) +
+                    ", \"source_id\": \"q\", \"prompt_ids\": [" + std::to_string(10 + id) +
+                    ", 3], \"meta\": {}}\n";
+  }
+  const fs::path spec_dir = write_run_spec("gen_w4_spec", five);
+  for (const bool zero_points : {true, false}) {
+    const std::string precision = zero_points ? "w4-awq" : "w4-gptq";
+    SCOPED_TRACE(precision);
+    const W4Pair pair = write_w4_pair("gen_w4", zero_points);
+    std::vector<std::string> files;
+    for (const auto& [batch, graphs] :
+         {std::pair{1, true}, std::pair{4, true}, std::pair{3, false}}) {
+      GenerateOptions o = options();
+      o.spec_dir = spec_dir;
+      o.model_dir = pair.w4;
+      o.precision = precision;
+      o.greedy = false;
+      o.seed = 5;
+      o.max_new_tokens = 24;
+      o.batch = batch;
+      o.cuda_graphs = graphs;
+      o.logit_hashes = true;
+      generate(o, log_);
+      files.push_back(read_all(o.out_dir / "traces.jsonl") +
+                      read_all(o.out_dir / "logit_hashes.jsonl"));
+      const JsonDocument doc = JsonDocument::read_file(o.out_dir / "manifest.json");
+      const auto& m = doc.root();
+      EXPECT_EQ(m.at("precision").as_string(), precision);
+      EXPECT_EQ(m.at("lm_head_dtype").as_string(), "bf16");
+      EXPECT_EQ(m.at("model_id").as_string(), "test/tiny");
+      ASSERT_EQ(m.at("inputs").size(), 2u);
+      EXPECT_EQ(m.at("inputs")[1].at("kind").as_string(), "quantized_model");
+      EXPECT_EQ(m.at("inputs")[1].at("path").as_string(), pair.w4.string());
+      EXPECT_EQ(m.at("inputs")[1].at("manifest_sha256").as_string(),
+                nanoinfer::io::sha256_file_hex(pair.w4 / "manifest.json"));
+    }
+    EXPECT_EQ(files[1], files[0]);
+    EXPECT_EQ(files[2], files[0]);
+  }
+}
+
+TEST_F(Generate, RefusesWeightsOfAnotherPrecisionModelOrBuild) {
+  const W4Pair pair = write_w4_pair("gen_w4_refused", /*zero_points=*/true);
+  GenerateOptions o = options();
+  o.model_dir = pair.w4;
+  auto refused = [&](const std::string& needle) {
+    EXPECT_NE(error_of(o).find(needle), std::string::npos) << error_of(o);
+    EXPECT_TRUE(!fs::exists(o.out_dir) || fs::is_empty(o.out_dir)) << needle;
+  };
+  refused("is a W4 model");  // The precision is bf16.
+  o.precision = "w4-gptq";
+  refused("is a w4-awq model, not w4-gptq");
+  o.precision = "w4-awq";
+  o.model_dir = pair.bf16;
+  refused("is not a W4 model");
+  o.model_dir = pair.w4;
+  FakeRunSpec other;
+  other.model_revision = other.manifest_revision = "def456";
+  o.spec_dir = write_run_spec("gen_spec_other", other);
+  refused("is not the run spec's model");
+  o.spec_dir = write_run_spec("gen_spec", {});
+  // The weights were changed after the manifest was written.
+  std::string weights = read_all(pair.w4 / "model.safetensors");
+  weights.back() ^= 1;
+  write_file(pair.w4 / "model.safetensors", weights);
+  refused("are not the ones its manifest lists");
 }
 
 TEST_F(Generate, RefusesABatchSizeOutsideOneToSixteen) {

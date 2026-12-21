@@ -34,12 +34,20 @@ namespace {
 
 namespace fs = std::filesystem;
 
-// The main models share shapes (ADR-0007), so the wrong weights would load and run. A snapshot
-// directory of the Hugging Face cache is named by its revision; another directory cannot be
-// checked.
-void check_model(const io::RunSpec& spec, const fs::path& model_dir, std::ostream& log) {
+// The main models share shapes (ADR-0007), so the wrong weights would load and run. A quantized
+// model's manifest names the model it was made from. A snapshot directory of the Hugging Face cache
+// is named by its revision; another directory cannot be checked.
+void check_model(const io::RunSpec& spec, const fs::path& model_dir,
+                 const std::optional<io::QuantizedModel>& quantized, std::ostream& log) {
   const fs::path dir = fs::canonical(model_dir);
-  if (dir.parent_path().filename() == "snapshots") {
+  if (quantized) {
+    if (quantized->model_id != spec.model_id || quantized->model_revision != spec.model_revision) {
+      throw std::runtime_error(dir.string() + " is not the run spec's model: it was made from " +
+                               quantized->model_id + " at revision " + quantized->model_revision +
+                               ", and the run spec needs " + spec.model_id + " at revision " +
+                               spec.model_revision);
+    }
+  } else if (dir.parent_path().filename() == "snapshots") {
     if (dir.filename() != spec.model_revision) {
       throw std::runtime_error(dir.string() + " is not the run spec's model: it needs " +
                                spec.model_id + " at revision " + spec.model_revision);
@@ -53,6 +61,34 @@ void check_model(const io::RunSpec& spec, const fs::path& model_dir, std::ostrea
     throw std::runtime_error("the run spec's vocabulary (" + std::to_string(spec.vocab_size) +
                              ") is larger than the model's (" + std::to_string(vocab) + ")");
   }
+}
+
+// Checks that the weights are of the precision asked for, and reads a quantized model's manifest;
+// nullopt for BF16.
+std::optional<io::QuantizedModel> check_precision(const std::string& precision,
+                                                  const fs::path& model_dir) {
+  if (precision != "bf16" && precision != "w4-awq" && precision != "w4-gptq") {
+    throw std::runtime_error("precision '" + precision +
+                             "' is not supported yet: only bf16, w4-awq, and w4-gptq (W3 and FP8 "
+                             "come with #17 and #18)");
+  }
+  const bool is_w4 = model::load_model_config(model_dir).w4.has_value();
+  if (precision == "bf16") {
+    if (is_w4) {
+      throw std::runtime_error(model_dir.string() + " is a W4 model, but the precision is bf16");
+    }
+    return std::nullopt;
+  }
+  if (!is_w4) {
+    throw std::runtime_error(model_dir.string() + " is not a W4 model: precision " + precision +
+                             " needs one from `python -m edgeexit.quant build`");
+  }
+  io::QuantizedModel quantized = io::read_quantized_model(model_dir);
+  if (quantized.precision != precision) {
+    throw std::runtime_error(model_dir.string() + " is a " + quantized.precision + " model, not " +
+                             precision);
+  }
+  return quantized;
 }
 
 // The SHA-256 of each weight file of the model, which the manifest records (docs/SPEC.md §6.1).
@@ -132,11 +168,6 @@ void generate(const GenerateOptions& options, std::ostream& log) {
     throw std::runtime_error(
         "--measure cannot take --logit-hashes: logit hashes never run on a measured path");
   }
-  if (options.precision != "bf16") {
-    throw std::runtime_error("precision '" + options.precision +
-                             "' is not supported yet: only bf16 (W4, W3, and FP8 come with "
-                             "#16, #17, and #18)");
-  }
   if (options.measure && options.idle_window.count() <= 0) {
     throw std::runtime_error("the idle window of --measure must be positive");
   }
@@ -147,7 +178,9 @@ void generate(const GenerateOptions& options, std::ostream& log) {
   if (options.logit_hashes) files.push_back("logit_hashes.jsonl");
   if (options.measure) files.push_back("measurements.jsonl");
   if (const auto reason = unsupported_reason(query_device(0))) throw std::runtime_error(*reason);
-  check_model(spec, options.model_dir, log);
+  const std::optional<io::QuantizedModel> quantized =
+      check_precision(options.precision, options.model_dir);
+  check_model(spec, options.model_dir, quantized, log);
 
   std::size_t longest = 0;
   for (const io::Query& q : spec.queries) longest = std::max(longest, q.prompt_ids.size());
@@ -182,13 +215,27 @@ void generate(const GenerateOptions& options, std::ostream& log) {
   // Every cheap check has passed. Describe the traces, then open the output (or find the run it
   // resumes) before the slow weight upload, so that an interrupted run with other settings fails
   // before it.
+  const std::map<std::string, std::string> weight_digests =
+      checkpoint_sha256(options.model_dir, log);
+  std::vector<io::ManifestInput> inputs = {{.kind = "runspec",
+                                            .path = options.spec_dir.string(),
+                                            .manifest_sha256 = spec.manifest_sha256}};
+  if (quantized) {
+    if (weight_digests != quantized->checkpoint_sha256) {
+      throw std::runtime_error("the weight files in " + options.model_dir.string() +
+                               " are not the ones its manifest lists");
+    }
+    inputs.push_back({.kind = "quantized_model",
+                      .path = options.model_dir.string(),
+                      .manifest_sha256 = quantized->manifest_sha256});
+  }
   const io::TracesManifest manifest{
       .nanoinfer_commit = std::string(nanoinfer_commit()),
       .model_id = spec.model_id,
       .model_revision = spec.model_revision,
       .precision = options.precision,
-      .lm_head_dtype = "bf16",  // A BF16 checkpoint's LM head, or its tied embeddings.
-      .checkpoint_sha256 = checkpoint_sha256(options.model_dir, log),
+      .lm_head_dtype = "bf16",  // The only dtype the weight check accepts, tied or not.
+      .checkpoint_sha256 = weight_digests,
       .benchmark = spec.benchmark,
       .split = spec.split,
       .seed = options.seed,
@@ -199,9 +246,7 @@ void generate(const GenerateOptions& options, std::ostream& log) {
                                          .max_new_tokens = max_new}
                           : io::Sampling{.max_new_tokens = max_new},
       .device = device_record(),
-      .inputs = {{.kind = "runspec",
-                  .path = options.spec_dir.string(),
-                  .manifest_sha256 = spec.manifest_sha256}}};
+      .inputs = inputs};
   std::vector<std::uint32_t> query_ids;
   for (const io::Query& q : spec.queries) query_ids.push_back(q.query_id);
   io::TraceDir out(options.out_dir, manifest, files, query_ids, may_resume);

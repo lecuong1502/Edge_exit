@@ -5,6 +5,8 @@
 #include <optional>
 #include <string>
 
+#include "nanoinfer/kernels/w4_layout.h"
+
 namespace nanoinfer::model {
 
 namespace {
@@ -38,6 +40,51 @@ void refuse_if_set(const JsonValue& root, std::string_view field, std::string_vi
   if (!v || v->is_null() || (v->is_bool() && !v->as_bool())) return;
   throw ConfigError("config.json sets '" + std::string(field) + "', which NanoInfer does not " +
                     "implement (" + std::string(why) + ")");
+}
+
+// The W4 format of a compressed-tensors quantization_config. Every field that changes how the
+// weights are stored or what a layer computes must have the value `python -m edgeexit.quant build`
+// writes; the rest (the observer, for example) only says how the integers were chosen.
+W4Format parse_w4(const JsonValue& q) {
+  auto refuse = [&](const std::string& why) {
+    throw ConfigError("config.json: " + q.path() +
+                      " is not a W4 format NanoInfer implements: " + why);
+  };
+  auto null_or_empty = [](const std::optional<JsonValue>& v) {
+    return !v || v->is_null() || (v->is_object() && v->size() == 0);
+  };
+  auto is_only = [](const JsonValue& array, std::string_view name) {
+    return array.size() == 1 && array[0].as_string() == name;
+  };
+  if (const auto m = q.at("quant_method").as_string(); m != "compressed-tensors") {
+    refuse("quant_method is '" + std::string(m) + "', expected 'compressed-tensors'");
+  }
+  if (const auto s = q.at("quantization_status").as_string(); s != "compressed") {
+    refuse("quantization_status is '" + std::string(s) + "', expected 'compressed'");
+  }
+  if (const auto f = q.at("format").as_string(); f != "pack-quantized") {
+    refuse("format is '" + std::string(f) + "', expected 'pack-quantized' (FP8 comes with #18)");
+  }
+  if (!is_only(q.at("ignore"), "lm_head")) refuse("it must leave only lm_head unquantized");
+  for (const char* field : {"kv_cache_scheme", "transform_config", "sparsity_config"}) {
+    if (!null_or_empty(q.find(field))) refuse(std::string("it sets ") + field);
+  }
+  const auto groups = q.at("config_groups").members();
+  if (groups.size() != 1) refuse("it has " + std::to_string(groups.size()) + " config_groups");
+  const JsonValue& group = groups[0].second;
+  if (!is_only(group.at("targets"), "Linear")) refuse("its targets must be Linear alone");
+  for (const char* field : {"input_activations", "output_activations"}) {
+    if (!null_or_empty(group.find(field))) refuse(std::string("it quantizes ") + field);
+  }
+  const JsonValue w = group.at("weights");
+  if (const auto bits = w.at("num_bits").as_int64(); bits != 4) {
+    refuse("its weights have " + std::to_string(bits) + " bits (W3 comes with #17)");
+  }
+  if (w.at("type").as_string() != "int" || w.at("strategy").as_string() != "group" ||
+      w.at("group_size").as_int64() != kernels::kW4GroupSize || w.at("dynamic").as_bool()) {
+    refuse("its weights must be static integers in groups of 128");
+  }
+  return {.zero_points = !w.at("symmetric").as_bool()};
 }
 
 ModelConfig parse_qwen2(const JsonValue& root) {
@@ -77,6 +124,7 @@ ModelConfig parse_qwen2(const JsonValue& root) {
   refuse_if_set(root, "rope_scaling", "RoPE scaling");
   refuse_if_set(root, "use_sliding_window", "sliding-window attention");
   refuse_if_set(root, "use_mrope", "M-RoPE");
+  if (const auto q = root.find("quantization_config"); q && !q->is_null()) c.w4 = parse_w4(*q);
   return c;
 }
 

@@ -1,7 +1,7 @@
 #pragma once
 
-// Manifests that the engine writes (docs/SPEC.md §6.1), in the schema that edgeexit/manifest.py
-// reads: today for traces (§6.3). CUDA-free.
+// Manifests (docs/SPEC.md §6.1), in the schema of edgeexit/manifest.py: the engine writes those of
+// traces (§6.3), and reads those of the quantized models it runs (§4.2). CUDA-free.
 
 #include <chrono>
 #include <cstdint>
@@ -52,6 +52,20 @@ struct TracesManifest {
 // and no others; two runs whose manifests differ only in those two make the same traces.
 std::string manifest_json(const TracesManifest& m, std::string_view created_at,
                           const std::map<std::string, std::string>& files);
+
+// What the engine needs from the manifest of a quantized model.
+struct QuantizedModel {
+  std::string model_id;  // The BF16 model it was made from, and its revision.
+  std::string model_revision;
+  std::string precision;                                 // Such as "w4-awq".
+  std::map<std::string, std::string> checkpoint_sha256;  // Weight file name -> SHA-256.
+  std::string manifest_sha256;
+};
+
+// Reads dir/manifest.json, which must be of kind "quantized_model". Checks the SHA-256 of every
+// file it lists except the weights: hashing those takes a while, so the caller compares them with
+// `checkpoint_sha256`. Throws std::runtime_error naming the file and the problem.
+QuantizedModel read_quantized_model(const std::filesystem::path& dir);
 
 // The time as manifests write it, such as "2026-12-20T05:01:02Z" (UTC, whole seconds).
 std::string utc_timestamp(std::chrono::system_clock::time_point t);

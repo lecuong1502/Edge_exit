@@ -22,6 +22,15 @@ using nanoinfer::model::DeviceTensor;
 using nanoinfer::model::DeviceWeights;
 using nanoinfer::model::load_qwen2;
 using nanoinfer::model::Qwen2Weights;
+using nanoinfer::model::TensorSpec;
+
+// Two tensors of the tiny model: 16 and 160 bytes.
+const std::vector<TensorSpec> kNormAndEmbeddings = {{"model.norm.weight", {8}},
+                                                    {"model.embed_tokens.weight", {10, 8}}};
+
+DeviceWeights::Source from(const WeightSet& files) {
+  return [&files](const TensorSpec& spec) { return files.at(spec.name).data; };
+}
 
 std::vector<std::byte> read_back(const DeviceTensor& t) {
   std::vector<std::byte> host(t.bytes);
@@ -52,7 +61,8 @@ TEST(DeviceWeights, UploadsATinyQwen2ModelExactly) {
   const Qwen2Weights w = load_qwen2(dir);
   expect_matches_files(w, WeightSet::open(dir));
   ASSERT_EQ(w.layers.size(), 2u);
-  EXPECT_EQ(w.layers[1].k_bias.data, w.storage.at("model.layers.1.self_attn.k_proj.bias").data);
+  EXPECT_EQ(w.layers[1].k_proj.bias->data,
+            w.storage.at("model.layers.1.self_attn.k_proj.bias").data);
   EXPECT_EQ(w.lm_head.data, w.storage.at("lm_head.weight").data);
   EXPECT_NE(w.lm_head.data, w.embed_tokens.data);
 }
@@ -63,10 +73,7 @@ TEST(DeviceWeights, KnowsTheSizeOfAModelBeforeUploadingIt) {
     const auto dir = nanoinfer::test_support::write_tiny_qwen2("dev_size", tied);
     EXPECT_EQ(nanoinfer::model::qwen2_weight_bytes(dir), load_qwen2(dir).storage.allocated_bytes());
   }
-  const auto dir = nanoinfer::test_support::write_tiny_qwen2("dev_size_pad");
-  const std::vector<std::string> names = {"model.norm.weight", "model.embed_tokens.weight"};
-  EXPECT_EQ(DeviceWeights::bytes_needed(WeightSet::open(dir), names),
-            2 * DeviceWeights::kAlignment);
+  EXPECT_EQ(DeviceWeights::bytes_needed(kNormAndEmbeddings), 2 * DeviceWeights::kAlignment);
 }
 
 TEST(DeviceWeights, TiedLmHeadSharesTheEmbeddings) {
@@ -76,20 +83,23 @@ TEST(DeviceWeights, TiedLmHeadSharesTheEmbeddings) {
   EXPECT_EQ(w.lm_head.data, w.embed_tokens.data);
 }
 
-TEST(DeviceWeights, RefusesMissingOrRepeatedNames) {
+TEST(DeviceWeights, RefusesMissingOrRepeatedNamesAndWrongSizes) {
   const auto dir = nanoinfer::test_support::write_tiny_qwen2("dev_names");
   const WeightSet files = WeightSet::open(dir);
-  const std::vector<std::string> missing = {"model.norm.weight", "nope"};
-  EXPECT_THROW((void)DeviceWeights::upload(files, missing), std::runtime_error);
-  const std::vector<std::string> twice = {"model.norm.weight", "model.norm.weight"};
-  EXPECT_THROW((void)DeviceWeights::upload(files, twice), std::runtime_error);
+  const TensorSpec norm = kNormAndEmbeddings[0];
+  auto upload = [&](const std::vector<TensorSpec>& specs) {
+    (void)DeviceWeights::upload(specs, from(files));
+  };
+  EXPECT_NO_THROW(upload({norm}));
+  EXPECT_THROW(upload({norm, {"nope", {8}}}), std::runtime_error);
+  EXPECT_THROW(upload({norm, norm}), std::runtime_error);
+  EXPECT_THROW(upload({{"model.norm.weight", {9}}}), std::runtime_error);
 }
 
 TEST(DeviceWeights, PaddingIsZero) {
   const auto dir = nanoinfer::test_support::write_tiny_qwen2("dev_pad");
   const WeightSet files = WeightSet::open(dir);
-  const std::vector<std::string> names = {"model.norm.weight", "model.embed_tokens.weight"};
-  const DeviceWeights d = DeviceWeights::upload(files, names);
+  const DeviceWeights d = DeviceWeights::upload(kNormAndEmbeddings, from(files));
   EXPECT_EQ(d.allocated_bytes(), 2 * DeviceWeights::kAlignment);  // 16 B and 160 B, padded.
   std::vector<std::byte> all(d.allocated_bytes());
   ASSERT_EQ(

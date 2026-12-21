@@ -1,6 +1,6 @@
-// T2 (docs/SPEC.md §9): the Qwen2 graph on the real R1-Distill-Qwen-1.5B weights against the
-// golden model cases, plus prefill/decode identity (label "gpu"). Skips without the golden set or
-// the weights.
+// T2 (docs/SPEC.md §9): the Qwen2 graph on the real R1-Distill-Qwen-1.5B weights, at every
+// precision, against the golden model cases of that precision; plus prefill/decode identity and T3
+// (label "gpu"). Skips without the golden set or the weights.
 #include "nanoinfer/model/qwen2.h"
 
 #include <gtest/gtest.h>
@@ -8,6 +8,7 @@
 #include <algorithm>
 #include <optional>
 #include <stdexcept>
+#include <string>
 
 #include "kernels/support.h"
 #include "nanoinfer/model/device_weights.h"
@@ -21,13 +22,14 @@ using nanoinfer::model::Qwen2;
 using nanoinfer::runtime::KvCache;
 using nanoinfer::runtime::KvCacheSize;
 
-class Qwen2Golden : public GoldenKernel {
+class Qwen2Golden : public GoldenKernel, public ::testing::WithParamInterface<const char*> {
  protected:
   void SetUp() override {
-    GoldenKernel::SetUp();
+    const std::string precision = GetParam();
+    open_golden(precision);
     if (IsSkipped()) return;
-    const auto dir = real_model_dir(index());
-    if (!dir) GTEST_SKIP() << "weights not in the HF cache; set EDGEEXIT_MODEL_DIR";
+    const auto dir = precision == "bf16" ? real_model_dir(index()) : quantized_model_dir(index());
+    if (!dir) GTEST_SKIP() << "no " << precision << " weights; see support/real_model.h";
     model_.emplace(nanoinfer::model::load_qwen2(*dir), /*max_length=*/320);
     cache_.emplace(
         model_->config(),
@@ -69,7 +71,7 @@ class Qwen2Golden : public GoldenKernel {
   }
 };
 
-TEST_F(Qwen2Golden, T2LogitsAndHiddenStatesWithinTolerance) {
+TEST_P(Qwen2Golden, T2LogitsAndHiddenStatesWithinTolerance) {
   for (const std::string name : {"model/plain", "model/chat_math", "model/chat_long"}) {
     SCOPED_TRACE(name);
     const auto ids = i32(load(name + "/ids"));
@@ -80,7 +82,7 @@ TEST_F(Qwen2Golden, T2LogitsAndHiddenStatesWithinTolerance) {
 }
 
 // SPEC §4.4: prefill in chunks gives the bits of decoding one token at a time.
-TEST_F(Qwen2Golden, PrefillIsBitwiseIdenticalToDecode) {
+TEST_P(Qwen2Golden, PrefillIsBitwiseIdenticalToDecode) {
   const auto ids = i32(load("model/chat_math/ids"));
   const Output decode = run(ids, 1);
   for (const int step : {5, kMaxRows}) {
@@ -93,7 +95,7 @@ TEST_F(Qwen2Golden, PrefillIsBitwiseIdenticalToDecode) {
 
 // Issue #9 on the real model: a side branch forked inside the prompt gives the bits of the same
 // tokens in the main sequence, and the main sequence's next token is unchanged by it.
-TEST_F(Qwen2Golden, ASideBranchMatchesTheMainSequenceAndLeavesItUnchanged) {
+TEST_P(Qwen2Golden, ASideBranchMatchesTheMainSequenceAndLeavesItUnchanged) {
   const auto ids = i32(load("model/chat_math/ids"));
   const std::span<const std::int32_t> all(ids);
   const int fork = static_cast<int>(ids.size()) - 21;  // The last prefix token: 20 follow it.
@@ -116,7 +118,7 @@ TEST_F(Qwen2Golden, ASideBranchMatchesTheMainSequenceAndLeavesItUnchanged) {
 // T3 at the model level (issue #11): one forward() over tokens of several sequences, each at its
 // own position, gives every row the bits it gets alone, whatever the other rows are, in any order,
 // and when a sequence leaves the batch early.
-TEST_F(Qwen2Golden, RowsOfSeveralSequencesGiveTheBitsEachGivesAlone) {
+TEST_P(Qwen2Golden, RowsOfSeveralSequencesGiveTheBitsEachGivesAlone) {
   const auto ids = i32(load("model/chat_long/ids"));
   const std::span<const std::int32_t> all(ids);
   const std::size_t vocab = model_->config().vocab_size;
@@ -166,7 +168,7 @@ TEST_F(Qwen2Golden, RowsOfSeveralSequencesGiveTheBitsEachGivesAlone) {
   }
 }
 
-TEST_F(Qwen2Golden, RefusesTokensOfOneSequenceThatAreNotOneRunOfPositions) {
+TEST_P(Qwen2Golden, RefusesTokensOfOneSequenceThatAreNotOneRunOfPositions) {
   const std::vector<std::int32_t> two = {1, 2};
   run(cache_->main(0), two, kMaxRows);
   run(cache_->main(1), two, kMaxRows);
@@ -184,7 +186,7 @@ TEST_F(Qwen2Golden, RefusesTokensOfOneSequenceThatAreNotOneRunOfPositions) {
   EXPECT_EQ(cache_->length(b), 3);
 }
 
-TEST_F(Qwen2Golden, RefusesTokensAndPositionsItCannotTake) {
+TEST_P(Qwen2Golden, RefusesTokensAndPositionsItCannotTake) {
   const std::vector<std::int32_t> one = {1}, many(kMaxRows + 1, 1);
   auto forward = [&](std::span<const std::int32_t> ids, int first) {
     model_->forward(*cache_, cache_->main(0), ids, first);
@@ -198,5 +200,12 @@ TEST_F(Qwen2Golden, RefusesTokensAndPositionsItCannotTake) {
   forward(one, 0);
   EXPECT_THROW((void)model_->logits(0, 2), std::invalid_argument);  // Only one row was run.
 }
+
+INSTANTIATE_TEST_SUITE_P(R1Distill, Qwen2Golden, ::testing::Values("bf16", "w4-awq", "w4-gptq"),
+                         [](const auto& info) {
+                           std::string name = info.param;
+                           std::replace(name.begin(), name.end(), '-', '_');
+                           return name;
+                         });
 
 }  // namespace

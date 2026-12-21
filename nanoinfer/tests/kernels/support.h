@@ -100,17 +100,21 @@ template <typename T>
 // T1 fixture: reads op cases of the real golden set (docs/SPEC.md §6.8); skips without one.
 class GoldenKernel : public ::testing::Test {
  protected:
-  void SetUp() override {
-    const auto index_path = golden_dir() / "index.json";
-    if (!std::filesystem::exists(index_path)) {
-      GTEST_SKIP() << "no golden set at " << golden_dir()
-                   << "; run: uv run --group ml python -m edgeexit.oracle";
+  void SetUp() override { open_golden("bf16"); }
+
+  // Reads the golden set of `precision`; skips the test if there is none.
+  void open_golden(const std::string& precision) {
+    dir_ = golden_dir(precision);
+    if (!std::filesystem::exists(dir_ / "index.json")) {
+      GTEST_SKIP() << "no golden set at " << dir_
+                   << "; run: uv run --group ml python -m edgeexit.oracle"
+                   << (precision == "bf16" ? "" : " --quantized <dir>");
     }
-    index_ = io::JsonDocument::read_file(index_path);
+    index_ = io::JsonDocument::read_file(dir_ / "index.json");
   }
 
-  static testing::GoldenTensor load(const std::string& rel) {
-    return testing::read_golden(golden_dir() / (rel + ".bin"));
+  testing::GoldenTensor load(const std::string& rel) const {
+    return testing::read_golden(dir_ / (rel + ".bin"));
   }
   static std::vector<Bf16> bf16(const testing::GoldenTensor& t) {
     if (t.dtype != testing::GoldenDtype::kBF16) throw std::runtime_error("not a BF16 tensor");
@@ -146,6 +150,7 @@ class GoldenKernel : public ::testing::Test {
   }
 
  private:
+  std::filesystem::path dir_;
   std::optional<io::JsonDocument> index_;
 };
 

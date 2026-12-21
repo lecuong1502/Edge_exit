@@ -28,7 +28,7 @@ EdgeExit has two tiers that communicate only through files and command-line tool
 ```
 .
 ├── nanoinfer/        # C++/CUDA engine (sm_89 only)
-│   ├── src/          # io, model, kernels (incl. BEP), quant, runtime, signals, steering, measure
+│   ├── src/          # io, model, kernels (incl. BEP), runtime, signals, steering, measure
 │   ├── exitrules/    # stopping rules, shared by online runs and replay
 │   ├── tools/        # CLIs: nanoinfer, edgeexit-replay
 │   └── tests/        # GoogleTest
