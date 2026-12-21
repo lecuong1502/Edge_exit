@@ -123,11 +123,20 @@ namespace {
 LinearWeights linear_weights(const DeviceWeights& s, const ModelConfig& c, const std::string& layer,
                              bool bias) {
   LinearWeights w;
-  if (c.w4) {
-    w.weight = s.at(layer + ".weight_packed");
-    w.groups = s.at(layer + std::string(kW4GroupsSuffix));
-  } else {
-    w.weight = s.at(layer + ".weight");
+  w.format = c.weight_format;
+  switch (c.weight_format) {
+    case WeightFormat::kBf16:
+      w.weight = s.at(layer + ".weight");
+      break;
+    case WeightFormat::kW4:
+    case WeightFormat::kW4ZeroPoints:
+      w.weight = s.at(layer + ".weight_packed");
+      w.scales = s.at(layer + std::string(kW4GroupsSuffix));
+      break;
+    case WeightFormat::kW3:
+      w.weight = s.at(layer + ".weight_packed");
+      w.scales = s.at(layer + ".weight_scale");
+      break;
   }
   if (bias) w.bias = s.at(layer + ".bias");
   return w;

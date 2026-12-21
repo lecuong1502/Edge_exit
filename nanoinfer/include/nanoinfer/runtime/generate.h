@@ -2,8 +2,8 @@
 
 // `nanoinfer generate`: runs the queries of a run spec (docs/SPEC.md §5).
 //
-// Qwen2 at BF16 or W4, main sequences only, at batch 1 or as static batches. It writes traces with
-// a manifest (SPEC §6.3).
+// Qwen2 at BF16, W4, or W3, main sequences only, at batch 1 or as static batches. It writes traces
+// with a manifest (SPEC §6.3).
 
 #include <chrono>
 #include <cstdint>
@@ -23,7 +23,7 @@ struct GenerateOptions {
       std::nullopt;  // Needed to sample; recorded as null if absent.
   std::optional<std::int64_t> max_new_tokens = std::nullopt;  // Default: the run spec's.
   std::optional<std::int64_t> max_queries = std::nullopt;     // Default: all. Takes the first ones.
-  std::string precision = "bf16";  // docs/SPEC.md §4.2: bf16, w4-awq, or w4-gptq.
+  std::string precision = "bf16";  // docs/SPEC.md §4.2: bf16, w4-awq, w4-gptq, or w3.
   int batch = 1;  // Queries per static batch, 1 to 16, in run-spec order. Changes no output bit.
   bool logit_hashes = false;  // Also write each output token's logit hash.
   bool cuda_graphs = true;    // Launch CUDA graphs (docs/SPEC.md §4.3). Changes no output bit.

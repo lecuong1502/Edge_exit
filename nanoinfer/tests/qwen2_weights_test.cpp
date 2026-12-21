@@ -15,9 +15,11 @@ using nanoinfer::io::WeightSet;
 using nanoinfer::model::check_qwen2_weights;
 using nanoinfer::model::load_model_config;
 using nanoinfer::model::qwen2_tensor_specs;
+using nanoinfer::model::WeightFormat;
 using nanoinfer::model::WeightsError;
 using nanoinfer::test_support::FakeTensor;
 using nanoinfer::test_support::tiny_qwen2_config;
+using nanoinfer::test_support::write_quantized_pair;
 using nanoinfer::test_support::write_tiny_qwen2;
 
 using Edit = std::function<void(std::vector<FakeTensor>&)>;
@@ -80,14 +82,14 @@ TEST(Qwen2Weights, ListsEveryProblem) {
        "unexpected tensor model.layers.0.self_attn.rotary_emb.inv_freq"});
 }
 
-TEST(Qwen2Weights, SpecsOfAW4ModelFollowTheCompressedTensorsLayout) {
+TEST(Qwen2Weights, SpecsOfAnIntegerModelFollowTheCompressedTensorsLayout) {
   using nanoinfer::io::DType;
   using Shape = std::vector<std::int64_t>;
   auto c = tiny_qwen2_config();
   c.hidden_size = 256;
   c.intermediate_size = 384;
   c.head_dim = 128;  // Two heads and one KV head: q_proj is [256, 256], k_proj [128, 256].
-  c.w4 = {.zero_points = true};
+  c.weight_format = WeightFormat::kW4ZeroPoints;
   const auto specs = qwen2_tensor_specs(c);
   EXPECT_EQ(specs.size(), 1u + (5u + 7u * 4u) * 2u + 2u);
   auto expect = [&](const std::vector<nanoinfer::model::TensorSpec>& all, const std::string& name,
@@ -110,9 +112,23 @@ TEST(Qwen2Weights, SpecsOfAW4ModelFollowTheCompressedTensorsLayout) {
   expect(device, down + "_packed", {256, 48}, DType::kI32);
   expect(device, down + "_groups", {256, 3}, DType::kU32);
 
-  c.w4 = {.zero_points = false};
+  c.weight_format = WeightFormat::kW4;
   EXPECT_EQ(qwen2_tensor_specs(c).size(), 1u + (5u + 7u * 3u) * 2u + 2u);
+
+  // W3 is uploaded as the files have it: 12 words and one scale per group of 128 inputs.
+  c.weight_format = WeightFormat::kW3;
+  const auto w3 = qwen2_tensor_specs(c), w3_device = nanoinfer::model::qwen2_device_specs(c);
+  EXPECT_EQ(w3.size(), 1u + (5u + 7u * 3u) * 2u + 2u);
+  EXPECT_EQ(w3_device.size(), 1u + (5u + 7u * 2u) * 2u + 2u);
+  for (const auto* specs : {&w3, &w3_device}) {
+    expect(*specs, down + "_packed", {256, 36}, DType::kI32);
+    expect(*specs, down + "_scale", {256, 3}, DType::kBF16);
+  }
+  expect(w3, down + "_shape", {2}, DType::kI64);
+
   c.intermediate_size = 320;  // down_proj would have a group of 64.
+  EXPECT_THROW((void)qwen2_tensor_specs(c), WeightsError);
+  c.weight_format = WeightFormat::kW4;
   EXPECT_THROW((void)qwen2_tensor_specs(c), WeightsError);
 }
 
@@ -129,7 +145,7 @@ TEST(Qwen2Weights, JoinsTheScalesAndZeroPointsOfAW4Layer) {
       zeros[o / 8 * 2 + g] |= std::uint32_t(zero(o, g) + 8) << (4 * (o % 8));
     }
   }
-  auto files = [&](bool with_zeros, std::int64_t in) {
+  auto files = [&](bool with_zeros) {
     auto bytes = [](const auto& v) {
       return std::string(reinterpret_cast<const char*>(v.data()), v.size() * sizeof(v[0]));
     };
@@ -139,14 +155,14 @@ TEST(Qwen2Weights, JoinsTheScalesAndZeroPointsOfAW4Layer) {
         {"pad", "U8", {1}, "x"},
         {layer + ".weight_packed", "I32", {10, 32}, std::string(1280, '\0')},
         {layer + ".weight_scale", "BF16", {10, 2}, bytes(scale)},
-        {layer + ".weight_shape", "I64", {2}, bytes(std::vector<std::int64_t>{10, in})}};
+        {layer + ".weight_shape", "I64", {2}, bytes(std::vector<std::int64_t>{10, 256})}};
     if (with_zeros) ts.push_back({layer + ".weight_zero_point", "I32", {2, 2}, bytes(zeros)});
     nanoinfer::test_support::write_file(dir / "model.safetensors",
                                         nanoinfer::test_support::safetensors_bytes(ts));
     return WeightSet::open(dir);
   };
   for (const bool with_zeros : {true, false}) {
-    const auto groups = nanoinfer::model::w4_groups(files(with_zeros, 256), layer);
+    const auto groups = nanoinfer::model::w4_groups(files(with_zeros), layer);
     ASSERT_EQ(groups.size(), 20u);
     for (int o = 0; o < 10; ++o) {
       for (int g = 0; g < 2; ++g) {
@@ -155,7 +171,31 @@ TEST(Qwen2Weights, JoinsTheScalesAndZeroPointsOfAW4Layer) {
       }
     }
   }
-  EXPECT_THROW((void)nanoinfer::model::w4_groups(files(true, 255), layer), WeightsError);
+}
+
+TEST(Qwen2Weights, RefusesAWeightShapeThatIsNotTheLayersShape) {
+  for (const std::string precision : {"w4-awq", "w4-gptq", "w3"}) {
+    SCOPED_TRACE(precision);
+    auto check = [&](std::int64_t in) {
+      const auto dir = write_quantized_pair("q2_shape", precision, [&](auto& tensors) {
+                         const std::vector<std::int64_t> shape = {128, in};
+                         find(tensors, "model.layers.1.mlp.down_proj.weight_shape").data =
+                             std::string(reinterpret_cast<const char*>(shape.data()), 16);
+                       }).quantized;
+      check_qwen2_weights(load_model_config(dir), WeightSet::open(dir));
+    };
+    EXPECT_NO_THROW(check(256));
+    try {
+      check(255);
+      FAIL() << "expected WeightsError";
+    } catch (const WeightsError& e) {
+      const std::string what = e.what();
+      EXPECT_NE(what.find("(1 problems)"), std::string::npos) << what;
+      EXPECT_NE(what.find("down_proj.weight_shape holds [128, 255], but the layer is [128, 256]"),
+                std::string::npos)
+          << what;
+    }
+  }
 }
 
 TEST(Qwen2Weights, RefusesAnLmHeadInATiedModel) {

@@ -72,6 +72,7 @@ add_library(nanoinfer
   src/kernels/attention.cu
   src/kernels/embedding.cu
   src/kernels/gemv.cu
+  src/kernels/gemv_w3.cu
   src/kernels/gemv_w4.cu
   src/kernels/kv_store.cu
   src/kernels/logit_hash.cu
@@ -136,7 +137,8 @@ if(BUILD_TESTING)
     tests/kernels/attention_test.cpp
     tests/kernels/embedding_test.cpp
     tests/kernels/gemv_test.cpp
-    tests/kernels/gemv_w4_test.cpp
+    tests/kernels/gemv_int_test.cpp
+    tests/kernels/quantized_layers_test.cpp
     tests/kernels/kv_store_test.cpp
     tests/kernels/logit_hash_test.cpp
     tests/kernels/mlp_test.cpp
@@ -156,7 +158,7 @@ if(BUILD_TESTING)
 
   # T2 (docs/SPEC.md §9): the whole model against the golden set and the real weights (skipped when
   # either is absent).
-  add_executable(nanoinfer_model_tests tests/qwen2_test.cpp tests/w4_model_test.cpp)
+  add_executable(nanoinfer_model_tests tests/qwen2_test.cpp tests/quantized_model_test.cpp)
   target_include_directories(nanoinfer_model_tests PRIVATE tests)
   target_link_libraries(nanoinfer_model_tests PRIVATE
     nanoinfer nanoinfer_testing GTest::gtest_main)

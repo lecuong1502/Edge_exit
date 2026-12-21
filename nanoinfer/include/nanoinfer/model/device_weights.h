@@ -6,7 +6,7 @@
 // offset; padding is zero. Each tensor keeps the layout of its weight file: transformers'
 // [out_features, in_features], row-major, for BF16 linear weights. Kernels that need another
 // layout repack at load time: a W4 layer keeps its packed integers, and joins its scales and zero
-// points into `weight_groups` (nanoinfer/model/qwen2_weights.h).
+// points into `weight_groups` (nanoinfer/model/qwen2_weights.h). A W3 layer needs no repacking.
 
 #include <cstddef>
 #include <cstdint>
@@ -69,10 +69,11 @@ class DeviceWeights {
   std::map<std::string, DeviceTensor, std::less<>> tensors_;
 };
 
-// A decoder linear layer, in BF16 or W4.
+// A decoder linear layer, in the model's weight format.
 struct LinearWeights {
-  DeviceTensor weight;                 // BF16 [out, in], or W4 [out, in / 8] 32-bit words.
-  std::optional<DeviceTensor> groups;  // W4 only: [out, in / 128] kernels::W4Group.
+  WeightFormat format = WeightFormat::kBf16;
+  DeviceTensor weight;                 // BF16 [out, in], or packed integers in 32-bit words.
+  std::optional<DeviceTensor> scales;  // [out, in / 128]: W4: kernels::W4Group; W3: BF16.
   std::optional<DeviceTensor> bias;    // BF16 [out]
 };
 
@@ -95,7 +96,7 @@ struct Qwen2Weights {
 };
 
 // Reads config.json, checks the weight files against the Qwen2 layout in BF16 or, if the config
-// says so, W4, and uploads them to the current CUDA device.
+// says so, W4 or W3, and uploads them to the current CUDA device.
 Qwen2Weights load_qwen2(const std::filesystem::path& model_dir);
 
 // Device memory load_qwen2() would allocate, from the file headers alone; nothing is uploaded.

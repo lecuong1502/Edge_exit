@@ -1,7 +1,7 @@
 #pragma once
 
-// The Qwen2 graph, with BF16 activations and BF16 or W4 linear layers: tokens of one sequence in,
-// hidden states and logits out.
+// The Qwen2 graph, with BF16 activations and BF16, W4, or W3 linear layers: tokens of one
+// sequence in, hidden states and logits out.
 //
 // Keys and values live in a runtime::KvCache, so the same model serves main sequences and their
 // side branches. Prefill and decode are the same call with a different number of tokens, and give

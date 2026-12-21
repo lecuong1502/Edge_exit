@@ -63,26 +63,42 @@ void check_model(const io::RunSpec& spec, const fs::path& model_dir,
   }
 }
 
+std::string_view describe(model::WeightFormat format) {
+  switch (format) {
+    case model::WeightFormat::kBf16:
+      return "BF16 weights";
+    case model::WeightFormat::kW4:
+      return "W4 weights without zero points";
+    case model::WeightFormat::kW4ZeroPoints:
+      return "W4 weights with zero points";
+    case model::WeightFormat::kW3:
+      return "W3 weights";
+  }
+  throw std::logic_error("unknown weight format");
+}
+
+model::WeightFormat weight_format(const std::string& precision) {
+  if (precision == "bf16") return model::WeightFormat::kBf16;
+  if (precision == "w4-awq") return model::WeightFormat::kW4ZeroPoints;
+  if (precision == "w4-gptq") return model::WeightFormat::kW4;
+  if (precision == "w3") return model::WeightFormat::kW3;
+  throw std::runtime_error("precision '" + precision +
+                           "' is not supported yet: only bf16, w4-awq, w4-gptq, and w3 (FP8 comes "
+                           "with #18)");
+}
+
 // Checks that the weights are of the precision asked for, and reads a quantized model's manifest;
 // nullopt for BF16.
 std::optional<io::QuantizedModel> check_precision(const std::string& precision,
                                                   const fs::path& model_dir) {
-  if (precision != "bf16" && precision != "w4-awq" && precision != "w4-gptq") {
-    throw std::runtime_error("precision '" + precision +
-                             "' is not supported yet: only bf16, w4-awq, and w4-gptq (W3 and FP8 "
-                             "come with #17 and #18)");
+  const model::WeightFormat want = weight_format(precision);
+  const model::WeightFormat got = model::load_model_config(model_dir).weight_format;
+  if (got != want) {
+    throw std::runtime_error(model_dir.string() + " has " + std::string(describe(got)) +
+                             ", but precision " + precision + " needs " +
+                             std::string(describe(want)));
   }
-  const bool is_w4 = model::load_model_config(model_dir).w4.has_value();
-  if (precision == "bf16") {
-    if (is_w4) {
-      throw std::runtime_error(model_dir.string() + " is a W4 model, but the precision is bf16");
-    }
-    return std::nullopt;
-  }
-  if (!is_w4) {
-    throw std::runtime_error(model_dir.string() + " is not a W4 model: precision " + precision +
-                             " needs one from `python -m edgeexit.quant build`");
-  }
+  if (want == model::WeightFormat::kBf16) return std::nullopt;
   io::QuantizedModel quantized = io::read_quantized_model(model_dir);
   if (quantized.precision != precision) {
     throw std::runtime_error(model_dir.string() + " is a " + quantized.precision + " model, not " +

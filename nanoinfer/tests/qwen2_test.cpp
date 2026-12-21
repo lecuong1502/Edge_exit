@@ -201,11 +201,7 @@ TEST_P(Qwen2Golden, RefusesTokensAndPositionsItCannotTake) {
   EXPECT_THROW((void)model_->logits(0, 2), std::invalid_argument);  // Only one row was run.
 }
 
-INSTANTIATE_TEST_SUITE_P(R1Distill, Qwen2Golden, ::testing::Values("bf16", "w4-awq", "w4-gptq"),
-                         [](const auto& info) {
-                           std::string name = info.param;
-                           std::replace(name.begin(), name.end(), '-', '_');
-                           return name;
-                         });
+INSTANTIATE_TEST_SUITE_P(R1Distill, Qwen2Golden,
+                         ::testing::Values("bf16", "w4-awq", "w4-gptq", "w3"), precision_name);
 
 }  // namespace

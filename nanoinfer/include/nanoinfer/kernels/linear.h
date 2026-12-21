@@ -6,11 +6,12 @@
 #include <variant>
 
 #include "nanoinfer/kernels/gemv.h"
+#include "nanoinfer/kernels/gemv_w3.h"
 #include "nanoinfer/kernels/gemv_w4.h"
 
 namespace nanoinfer::kernels {
 
-using AnyLinear = std::variant<Linear, W4Linear>;
+using AnyLinear = std::variant<Linear, W4Linear, W3Linear>;
 
 inline int in_features(const AnyLinear& a) {
   return std::visit([](const auto& l) { return l.in; }, a);

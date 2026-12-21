@@ -6,12 +6,11 @@
 // Only the Qwen2 architecture is accepted for now (R1-Distill-Qwen-1.5B and
 // OpenReasoning-Nemotron-1.5B). Qwen3 and Llama come with their graphs (milestone N3). Features
 // the engine does not implement are refused rather than ignored: RoPE scaling, sliding-window
-// attention, M-RoPE, any activation other than SiLU, and any quantization other than the W4 that
-// `python -m edgeexit.quant build` writes (docs/SPEC.md §4.2).
+// attention, M-RoPE, any activation other than SiLU, and any quantization other than the W4
+// and W3 that `python -m edgeexit.quant build` writes (docs/SPEC.md §4.2).
 
 #include <cstdint>
 #include <filesystem>
-#include <optional>
 #include <stdexcept>
 #include <string>
 
@@ -26,10 +25,13 @@ class ConfigError : public std::runtime_error {
 
 enum class Architecture { kQwen2 };
 
-// W4 weights in the decoder's linear layers: INT4 in groups of 128 inputs, a BF16 scale each. The
-// embeddings and the LM head stay BF16.
-struct W4Format {
-  bool zero_points = false;  // An integer zero point per group too (asymmetric, as AWQ's are).
+// How the weights of the decoder's linear layers are stored. The embeddings and the LM head are
+// always BF16. The integer formats have groups of 128 inputs with a BF16 scale each.
+enum class WeightFormat {
+  kBf16,
+  kW4,            // INT4, symmetric, as W4-GPTQ is.
+  kW4ZeroPoints,  // INT4 with an integer zero point per group, as W4-AWQ is.
+  kW3,            // INT3, symmetric.
 };
 
 struct ModelConfig {
@@ -46,7 +48,7 @@ struct ModelConfig {
   double rope_theta = 0.0;
   bool tie_word_embeddings = false;
   bool attention_bias = false;  // Q, K, and V projections have a bias (always true for Qwen2).
-  std::optional<W4Format> w4;   // From "quantization_config"; nullopt: every weight is BF16.
+  WeightFormat weight_format = WeightFormat::kBf16;  // From "quantization_config".
 
   std::int64_t q_dim() const { return num_heads * head_dim; }
   std::int64_t kv_dim() const { return num_kv_heads * head_dim; }

@@ -1,0 +1,93 @@
+#pragma once
+
+// The GEMV kernel of every integer weight format (W4, W3). The format only says how to read a
+// chunk of weights; the reduction order is here, and gemv_w4.h describes it.
+
+#include <cstdint>
+#include <utility>
+
+#include "common.cuh"
+
+namespace nanoinfer::kernels {
+
+inline constexpr int kIntChunk = 16;  // Inputs a lane takes at once. Part of the reduction order.
+
+// How outputs are spread over blocks. This does not affect any result.
+inline constexpr int kIntWarps = 8;
+inline constexpr int kIntOutputsPerBlock = 32;
+
+// The eight integers in the low bits of `word`, `Bits` each, less `offset`: ORed into the mantissa
+// of 2^23, a small integer n makes the float 2^23 + n, so one exact subtraction converts it and
+// takes off the offset. That avoids integer-to-float conversions, which run at a lower rate.
+template <int Bits>
+__device__ __forceinline__ void unpack_8_ints(std::uint32_t word, int offset, float* out) {
+  const float base = 8388608.0f + static_cast<float>(offset);
+#pragma unroll
+  for (int j = 0; j < 8; ++j) {
+    out[j] = __uint_as_float(0x4B000000u | ((word >> (Bits * j)) & ((1u << Bits) - 1u))) - base;
+  }
+}
+
+__device__ __forceinline__ void load_input_chunk(const Bf16* p, float* out) {
+  const uint4* u = reinterpret_cast<const uint4*>(p);
+#pragma unroll
+  for (int i = 0; i < kIntChunk / 8; ++i) {
+    const uint4 v = u[i];
+    unpack_bf16(v.x, out + 8 * i);
+    unpack_bf16(v.y, out + 8 * i + 2);
+    unpack_bf16(v.z, out + 8 * i + 4);
+    unpack_bf16(v.w, out + 8 * i + 6);
+  }
+}
+
+// `Weights` has row(o, in), whose chunk(c, q) sets q to the chunk's 16 integers (less their zero
+// point) and returns its group's scale.
+template <int Rows, typename Weights>
+__global__ void gemv_int_kernel(Weights weights, const Bf16* __restrict__ bias,
+                                const Bf16* __restrict__ x, int in, int out, Bf16* __restrict__ y) {
+  static_assert(kMaxRows <= kLanes, "each row's result is written by its own lane");
+  const int warp = threadIdx.x / kLanes;
+  const int lane = threadIdx.x % kLanes;
+  const int chunks = in / kIntChunk;
+  for (int i = warp; i < kIntOutputsPerBlock; i += kIntWarps) {
+    const int o = blockIdx.x * kIntOutputsPerBlock + i;
+    if (o >= out) return;
+    const auto row = weights.row(o, in);
+
+    float acc[Rows] = {};
+    for (int c = lane; c < chunks; c += kLanes) {
+      float q[kIntChunk];
+      const float scale = row.chunk(c, q);
+#pragma unroll
+      for (int r = 0; r < Rows; ++r) {
+        float v[kIntChunk];
+        load_input_chunk(x + r * in + c * kIntChunk, v);
+        float s = 0.0f;
+#pragma unroll
+        for (int j = 0; j < kIntChunk; ++j) s = fmaf(q[j], v[j], s);
+        acc[r] = fmaf(scale, s, acc[r]);
+      }
+    }
+    const float b = bias != nullptr ? to_float(bias[o]) : 0.0f;
+#pragma unroll
+    for (int r = 0; r < Rows; ++r) {
+      const float sum = warp_sum(acc[r]);
+      if (lane == r) y[static_cast<std::size_t>(r) * out + o] = to_bf16(sum + b);
+    }
+  }
+}
+
+// One instantiation per row count, so the accumulators live in registers.
+template <typename Weights>
+void launch_gemv_int(const Weights& weights, const Bf16* bias, const Bf16* x, int in, int out,
+                     int rows, Bf16* y, cudaStream_t stream) {
+  [&]<int... I>(std::integer_sequence<int, I...>) {
+    ((rows == I + 1 ? gemv_int_kernel<I + 1, Weights>
+          <<<div_ceil(out, kIntOutputsPerBlock), kIntWarps * kLanes, 0, stream>>>(weights, bias, x,
+                                                                                  in, out, y)
+                    : void()),
+     ...);
+  }(std::make_integer_sequence<int, kMaxRows>{});
+}
+
+}  // namespace nanoinfer::kernels

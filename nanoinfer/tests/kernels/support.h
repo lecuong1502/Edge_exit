@@ -97,6 +97,13 @@ template <typename T>
   return ::testing::AssertionSuccess();
 }
 
+// The name of a test instance for a precision: gtest allows no '-' in it.
+inline std::string precision_name(const ::testing::TestParamInfo<const char*>& info) {
+  std::string name = info.param;
+  std::replace(name.begin(), name.end(), '-', '_');
+  return name;
+}
+
 // T1 fixture: reads op cases of the real golden set (docs/SPEC.md §6.8); skips without one.
 class GoldenKernel : public ::testing::Test {
  protected:
