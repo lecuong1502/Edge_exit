@@ -1,4 +1,4 @@
-"""Golden-file generator on a tiny random Qwen2 model (no download needed).
+"""Golden-file generator on tiny random Qwen2 and Qwen3 models (no download needed).
 
 Needs the ``ml`` dependency group (torch, transformers); skipped otherwise, as in CI.
 """
@@ -15,6 +15,7 @@ transformers = pytest.importorskip("transformers")
 
 from edgeexit.oracle.generate import (  # noqa: E402
     OP_CASES,
+    QK_NORM_OP_CASES,
     GoldenDirNotEmptyError,
     generate_golden,
     replace_golden,
@@ -25,8 +26,11 @@ PROMPTS = {"p0": [5, 17, 3, 99, 42, 7, 11], "p1": [1, 2, 3, 4]}
 PROVENANCE = {"model_id": "test/tiny-qwen2", "model_revision": "0" * 40}
 
 
-def tiny_model():
-    config = transformers.Qwen2Config(
+def tiny_model(model_type="qwen2"):
+    # Qwen3's heads are wider than hidden_size / heads, as in Qwen3-0.6B.
+    extra = {"head_dim": 32} if model_type == "qwen3" else {}
+    config = transformers.AutoConfig.for_model(
+        model_type,
         vocab_size=128,
         hidden_size=64,
         intermediate_size=96,
@@ -36,9 +40,10 @@ def tiny_model():
         max_position_embeddings=40000,
         tie_word_embeddings=True,
         rope_parameters={"rope_type": "default", "rope_theta": 10000.0},
+        **extra,
     )
     torch.manual_seed(1234)
-    model = transformers.Qwen2ForCausalLM(config)
+    model = transformers.AutoModelForCausalLM.from_config(config)
     # Random biases and norm weights, so a missing bias or weight shows up in the checks.
     with torch.no_grad():
         for name, p in model.named_parameters():
@@ -247,6 +252,54 @@ def test_q_proj_adds_the_bias(golden):
     assert np.abs(b).max() > 0
     np.testing.assert_allclose(y, x @ w.T + b, rtol=1e-4, atol=1e-4)
     assert t.atol > 0
+
+
+@pytest.fixture(scope="module")
+def qwen3_golden(tmp_path_factory):
+    out = tmp_path_factory.mktemp("golden") / "tiny-qwen3"
+    index = generate_golden(tiny_model("qwen3"), PROMPTS, out, provenance=PROVENANCE, threads=2)
+    return out, index
+
+
+def test_a_qwen3_set_adds_qk_norm_and_has_no_bias(qwen3_golden):
+    out, index = qwen3_golden
+    names = [c["name"] for c in index["cases"]]
+    assert names == [*OP_CASES, *QK_NORM_OP_CASES, "model/p0", "model/p1"]
+    assert index["config"]["model_type"] == "qwen3" and index["config"]["head_dim"] == 32
+    assert [t["name"] for t in case(index, "q_proj")["tensors"]] == ["x", "weight", "y"]
+
+    x, _ = load(out, index, "q_norm", "x")
+    w, _ = load(out, index, "q_norm", "weight")
+    y, t = load(out, index, "q_norm", "y")
+    assert x.shape == (3 * 4, 32) and w.shape == (32,)  # One row per head.
+    eps = case(index, "q_norm")["attrs"]["eps"]
+    want = w * x / np.sqrt(np.mean(x * x, axis=-1, keepdims=True) + eps)
+    np.testing.assert_allclose(y, want, rtol=1e-5, atol=1e-5)
+    assert t.atol > 0
+
+
+def test_a_qwen3_model_case_matches_a_direct_fp32_forward(qwen3_golden):
+    out, index = qwen3_golden
+    ids, _ = load(out, index, "model/p0", "ids")
+    logits, _ = load(out, index, "model/p0", "logits")
+    model = tiny_model("qwen3").float()
+    with torch.no_grad():
+        ref = model(input_ids=torch.tensor(ids[None].astype(np.int64))).logits[0].double()
+    np.testing.assert_allclose(logits, ref.numpy(), rtol=1e-5, atol=1e-5)
+
+
+def test_refuses_an_architecture_it_has_no_reference_for(tmp_path):
+    config = transformers.LlamaConfig(
+        vocab_size=32,
+        hidden_size=16,
+        intermediate_size=16,
+        num_hidden_layers=1,
+        num_attention_heads=2,
+        num_key_value_heads=1,
+    )
+    model = transformers.LlamaForCausalLM(config).to(torch.bfloat16)
+    with pytest.raises(NotImplementedError, match="llama"):
+        generate_golden(model, PROMPTS, tmp_path / "x", provenance=PROVENANCE, threads=2)
 
 
 def test_softmax_entropy_reference_is_computed_in_fp64(golden):
