@@ -202,6 +202,7 @@ TEST_P(Qwen2Golden, RefusesTokensAndPositionsItCannotTake) {
 }
 
 INSTANTIATE_TEST_SUITE_P(R1Distill, Qwen2Golden,
-                         ::testing::Values("bf16", "w4-awq", "w4-gptq", "w3"), precision_name);
+                         ::testing::Values("bf16", "w4-awq", "w4-gptq", "w3", "fp8"),
+                         precision_name);
 
 }  // namespace

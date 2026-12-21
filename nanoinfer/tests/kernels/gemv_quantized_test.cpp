@@ -1,5 +1,5 @@
-// The GEMVs of the integer weight formats, W4 and W3, which share one kernel (label "gpu"). The
-// layers of the real models are in quantized_layers_test.cpp.
+// The GEMVs of the quantized weight formats, W4, W3, and FP8, which share one kernel (label
+// "gpu"). The layers of the real models are in quantized_layers_test.cpp.
 #include <gtest/gtest.h>
 
 #include <algorithm>
@@ -10,6 +10,7 @@
 #include <string>
 
 #include "kernels/support.h"
+#include "nanoinfer/kernels/gemv_fp8.h"
 #include "nanoinfer/kernels/gemv_w3.h"
 #include "nanoinfer/kernels/gemv_w4.h"
 #include "support/pack_bits.h"
@@ -17,6 +18,8 @@
 namespace {
 
 using namespace nanoinfer::test_support;
+using nanoinfer::kernels::Fp8;
+using nanoinfer::kernels::Fp8Linear;
 using nanoinfer::kernels::gemv;
 using nanoinfer::kernels::kMaxRows;
 using nanoinfer::kernels::to_bf16;
@@ -27,29 +30,56 @@ using nanoinfer::kernels::W4Linear;
 
 constexpr int kGroupSize = 128;
 
-// A random matrix of an integer format, with its integers kept unpacked for reference sums.
+// The FP8 value of an integer from -8 to 8, all of which E4M3 holds.
+Fp8 to_fp8(int v) {
+  const int m = std::abs(v);
+  if (m == 0) return Fp8{0};
+  const int e = std::ilogb(static_cast<float>(m));
+  const int bits = (v < 0 ? 0x80 : 0) | ((e + 7) << 3) | ((m << 3 >> e) & 7);
+  return Fp8{static_cast<std::uint8_t>(bits)};
+}
+
+// A random matrix of a format, with its integers kept unpacked for reference sums. FP8 (8 bits)
+// takes the integers of W4 as its values, and has one scale per output.
 struct Matrix {
   int bits, in, out;
   std::vector<int> q;     // [out, in]
-  std::vector<int> zero;  // [out, in / 128]; all 0 for W3, which has no zero points.
+  std::vector<int> zero;  // [out, in / 128]; all 0 but in W4.
   std::vector<Bf16> scale;
 
   // Scales are 2^-3 to 2^0 when `exact`, else random BF16 values.
   Matrix(int bits, int in, int out, unsigned seed, bool exact) : bits(bits), in(in), out(out) {
     std::mt19937 gen(seed);
-    const int half = 1 << (bits - 1);
+    const int half = bits == 3 ? 4 : 8, groups = in / kGroupSize;
     std::uniform_int_distribution<int> integer(-half, half - 1), shift(0, 3);
     std::uniform_real_distribution<float> random_scale(0.001f, 0.1f);
     for (std::size_t i = 0; i < std::size_t(in) * out; ++i) q.push_back(integer(gen));
-    for (int g = 0; g < out * (in / kGroupSize); ++g) {
+    for (int g = 0; g < out * groups; ++g) {
       zero.push_back(bits == 4 ? integer(gen) : 0);
       scale.push_back(to_bf16(exact ? std::ldexp(1.0f, -shift(gen)) : random_scale(gen)));
+      if (bits == 8) scale[g] = scale[g / groups * groups];
     }
   }
 };
 
 std::vector<Bf16> run(const Matrix& m, const Bf16* bias, const std::vector<Bf16>& x) {
   const int rows = static_cast<int>(x.size()) / m.in;
+  if (m.bits == 8) {
+    std::vector<Fp8> weight;
+    std::vector<Bf16> scales;
+    for (const int q : m.q) weight.push_back(to_fp8(q));
+    for (int o = 0; o < m.out; ++o) scales.push_back(m.scale[o * (m.in / kGroupSize)]);
+    const DeviceBuffer<Fp8> d_weight(weight);
+    const DeviceBuffer<Bf16> d_scales(scales), d_x(x);
+    DeviceBuffer<Bf16> y(static_cast<std::size_t>(rows) * m.out);
+    gemv(Fp8Linear{.weight = d_weight.get(),
+                   .scales = d_scales.get(),
+                   .bias = bias,
+                   .in = m.in,
+                   .out = m.out},
+         d_x.get(), rows, y.get(), nullptr);
+    return y.host();
+  }
   const DeviceBuffer<std::uint32_t> words(pack_rows(m.q, m.out, m.in, m.bits));
   std::vector<W4Group> groups;
   for (std::size_t g = 0; g < m.scale.size(); ++g) {
@@ -75,11 +105,11 @@ std::vector<Bf16> run(const Matrix& m, const Bf16* bias, const std::vector<Bf16>
 }
 
 // The parameter is the format's bits per weight.
-class GemvInt : public ::testing::TestWithParam<int> {};
+class GemvQuantized : public ::testing::TestWithParam<int> {};
 
 // Small integers times power-of-two scales: every step of the kernel is exact, so its output must
 // be the true sum, rounded once.
-TEST_P(GemvInt, GivesTheExactSumRoundedOnceWhenNothingElseRounds) {
+TEST_P(GemvQuantized, GivesTheExactSumRoundedOnceWhenNothingElseRounds) {
   std::mt19937 gen(3);
   std::uniform_int_distribution<int> integer(-8, 8);
   for (const int in : {128, 384, 1536, 8960}) {  // Fewer chunks than lanes; ragged; full passes.
@@ -106,8 +136,8 @@ TEST_P(GemvInt, GivesTheExactSumRoundedOnceWhenNothingElseRounds) {
   }
 }
 
-// One output for one row, on the host, in the order gemv_w4.h and gemv_w3.h document. With
-// `chunks_reversed`, each lane takes its chunks in the opposite order.
+// One output for one row, on the host, in the order gemv_w4.h, gemv_w3.h, and gemv_fp8.h document.
+// With `chunks_reversed`, each lane takes its chunks in the opposite order.
 float documented_sum(const Matrix& m, int o, const Bf16* x, bool chunks_reversed) {
   constexpr int kChunk = 16, kLanes = 32;
   const int chunks = m.in / kChunk;
@@ -132,7 +162,7 @@ float documented_sum(const Matrix& m, int o, const Bf16* x, bool chunks_reversed
 // Every trace rests on the reduction order, so it is pinned here bit for bit. Rounding to BF16
 // would hide a change of order in an ordinary sum. So each input has a partner with the same x and
 // the opposite weight: the true sum is 0, and the output is the rounding error of the order alone.
-TEST_P(GemvInt, FollowsTheDocumentedReductionOrderBitForBit) {
+TEST_P(GemvQuantized, FollowsTheDocumentedReductionOrderBitForBit) {
   for (const int in : {1536, 8960}) {
     SCOPED_TRACE(in);
     constexpr int kOut = 37, kRows = 2;
@@ -174,7 +204,7 @@ TEST_P(GemvInt, FollowsTheDocumentedReductionOrderBitForBit) {
   }
 }
 
-TEST_P(GemvInt, WithoutABiasAddsNothing) {
+TEST_P(GemvQuantized, WithoutABiasAddsNothing) {
   const Matrix m(GetParam(), 256, 40, 21, /*exact=*/false);
   const auto x = random_bf16(256 * 2, 22);
   const DeviceBuffer<Bf16> zero(std::vector<Bf16>(40, Bf16{0}));
@@ -182,7 +212,7 @@ TEST_P(GemvInt, WithoutABiasAddsNothing) {
 }
 
 // ADR-0003: whatever the number of rows, and wherever a row sits among them, its bits match.
-TEST_P(GemvInt, ARowIsBitwiseIdenticalAtEveryBatchSize) {
+TEST_P(GemvQuantized, ARowIsBitwiseIdenticalAtEveryBatchSize) {
   constexpr int kIn = 1536, kOut = 515;
   const Matrix m(GetParam(), kIn, kOut, 23, /*exact=*/false);
   const DeviceBuffer<Bf16> b(random_bf16(kOut, 24));
@@ -200,7 +230,7 @@ TEST_P(GemvInt, ARowIsBitwiseIdenticalAtEveryBatchSize) {
   }
 }
 
-TEST_P(GemvInt, ANanInputGivesANanRowAndLeavesTheOthers) {
+TEST_P(GemvQuantized, ANanInputGivesANanRowAndLeavesTheOthers) {
   const Matrix m(GetParam(), 128, 33, 26, /*exact=*/false);
   auto x = random_bf16(128 * 2, 27);
   const auto clean = run(m, nullptr, x);
@@ -210,12 +240,19 @@ TEST_P(GemvInt, ANanInputGivesANanRowAndLeavesTheOthers) {
   for (int o = 0; o < 33; ++o) EXPECT_TRUE(std::isnan(to_float(y[33 + o]))) << o;
 }
 
-TEST_P(GemvInt, RefusesUnsupportedShapes) {
+TEST_P(GemvQuantized, RefusesUnsupportedShapes) {
   DeviceBuffer<std::uint32_t> w(64);
   DeviceBuffer<W4Group> g(8);
   DeviceBuffer<Bf16> x(256), y(64), scales(8);
   auto call = [&](int in, int out, int rows, int offset = 0) {
-    if (GetParam() == 4) {
+    if (GetParam() == 8) {
+      gemv(Fp8Linear{.weight = reinterpret_cast<const Fp8*>(w.get()),
+                     .scales = scales.get(),
+                     .bias = nullptr,
+                     .in = in,
+                     .out = out},
+           x.get() + offset, rows, y.get(), nullptr);
+    } else if (GetParam() == 4) {
       gemv(W4Linear{.weight = w.get(), .groups = g.get(), .bias = nullptr, .in = in, .out = out},
            x.get() + offset, rows, y.get(), nullptr);
     } else {
@@ -226,7 +263,8 @@ TEST_P(GemvInt, RefusesUnsupportedShapes) {
     }
   };
   EXPECT_NO_THROW(call(128, 1, 1));
-  EXPECT_THROW(call(64, 1, 1), std::invalid_argument);  // `in` is not a multiple of 128.
+  // `in` is not a multiple of 128, or for FP8 of 16.
+  EXPECT_THROW(call(GetParam() == 8 ? 24 : 64, 1, 1), std::invalid_argument);
   EXPECT_THROW(call(0, 1, 1), std::invalid_argument);
   EXPECT_THROW(call(128, 0, 1), std::invalid_argument);
   EXPECT_THROW(call(128, 1, 0), std::invalid_argument);
@@ -234,7 +272,32 @@ TEST_P(GemvInt, RefusesUnsupportedShapes) {
   EXPECT_THROW(call(128, 1, 1, 1), std::invalid_argument);  // Misaligned x.
 }
 
-INSTANTIATE_TEST_SUITE_P(Formats, GemvInt, ::testing::Values(4, 3),
-                         [](const auto& info) { return "W" + std::to_string(info.param); });
+INSTANTIATE_TEST_SUITE_P(Formats, GemvQuantized, ::testing::Values(4, 3, 8), [](const auto& info) {
+  return (info.param == 8 ? "FP" : "W") + std::to_string(info.param);
+});
+
+// Each output has one weight that is not 0, so it must be that weight, whatever its value and
+// place in the row.
+TEST(GemvFp8, ReadsEveryValueAtEveryPlaceOfAChunk) {
+  constexpr int kIn = 256;
+  std::vector<Fp8> weight(256 * kIn, Fp8{0});
+  std::vector<float> want;
+  for (int bits = 0; bits < 256; ++bits) {
+    Fp8 v{static_cast<std::uint8_t>(bits)};
+    if (is_nan(v)) v = Fp8{0};
+    weight[bits * kIn + bits * 7 % kIn] = v;
+    want.push_back(to_float(v) * 0.5f);
+  }
+  const DeviceBuffer<Fp8> d_weight(weight);
+  const DeviceBuffer<Bf16> scales(std::vector<Bf16>(256, to_bf16(0.5f)));
+  const DeviceBuffer<Bf16> x(std::vector<Bf16>(kIn, to_bf16(1.0f)));
+  DeviceBuffer<Bf16> y(256);
+  gemv(
+      Fp8Linear{
+          .weight = d_weight.get(), .scales = scales.get(), .bias = nullptr, .in = kIn, .out = 256},
+      x.get(), 1, y.get(), nullptr);
+  const auto got = y.host();
+  for (int bits = 0; bits < 256; ++bits) EXPECT_EQ(to_float(got[bits]), want[bits]) << bits;
+}
 
 }  // namespace

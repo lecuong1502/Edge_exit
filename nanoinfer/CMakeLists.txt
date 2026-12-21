@@ -32,6 +32,7 @@ target_link_libraries(nanoinfer_core PRIVATE yyjson)
 if(BUILD_TESTING)
   add_executable(nanoinfer_core_tests
     tests/bf16_test.cpp
+    tests/fp8_test.cpp
     tests/json_test.cpp
     tests/measurement_test.cpp
     tests/model_config_test.cpp
@@ -71,7 +72,9 @@ add_library(nanoinfer
   src/kernels/argmax.cu
   src/kernels/attention.cu
   src/kernels/embedding.cu
+  src/kernels/fp8_input.cu
   src/kernels/gemv.cu
+  src/kernels/gemv_fp8.cu
   src/kernels/gemv_w3.cu
   src/kernels/gemv_w4.cu
   src/kernels/kv_store.cu
@@ -137,7 +140,8 @@ if(BUILD_TESTING)
     tests/kernels/attention_test.cpp
     tests/kernels/embedding_test.cpp
     tests/kernels/gemv_test.cpp
-    tests/kernels/gemv_int_test.cpp
+    tests/kernels/fp8_input_test.cpp
+    tests/kernels/gemv_quantized_test.cpp
     tests/kernels/quantized_layers_test.cpp
     tests/kernels/kv_store_test.cpp
     tests/kernels/logit_hash_test.cpp

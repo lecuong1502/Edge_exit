@@ -42,9 +42,9 @@ void refuse_if_set(const JsonValue& root, std::string_view field, std::string_vi
                     "implement (" + std::string(why) + ")");
 }
 
-// The W4 or W3 format of a compressed-tensors quantization_config. Every field that changes how the
-// weights are stored or what a layer computes must have the value `python -m edgeexit.quant build`
-// writes; the rest (the observer, for example) only says how the integers were chosen.
+// The W4, W3, or FP8 format of a compressed-tensors quantization_config. Every field that changes
+// how the weights are stored or what a layer computes must have the value `python -m edgeexit.quant
+// build` writes; the rest (the observer, for example) only says how the weights were chosen.
 WeightFormat parse_weight_format(const JsonValue& q) {
   auto refuse = [&](const std::string& why) {
     throw ConfigError("config.json: " + q.path() + " is not a format NanoInfer implements: " + why);
@@ -61,9 +61,11 @@ WeightFormat parse_weight_format(const JsonValue& q) {
   if (const auto s = q.at("quantization_status").as_string(); s != "compressed") {
     refuse("quantization_status is '" + std::string(s) + "', expected 'compressed'");
   }
-  if (const auto f = q.at("format").as_string(); f != "pack-quantized") {
-    refuse("format is '" + std::string(f) + "', expected 'pack-quantized' (FP8 comes with #18)");
+  if (const auto f = q.at("format").as_string(); f != "pack-quantized" && f != "float-quantized") {
+    refuse("format is '" + std::string(f) +
+           "', expected 'pack-quantized' (W4, W3) or 'float-quantized' (FP8)");
   }
+  const bool fp8 = q.at("format").as_string() == "float-quantized";
   if (!is_only(q.at("ignore"), "lm_head")) refuse("it must leave only lm_head unquantized");
   for (const char* field : {"kv_cache_scheme", "transform_config", "sparsity_config"}) {
     if (!null_or_empty(q.find(field))) refuse(std::string("it sets ") + field);
@@ -72,10 +74,27 @@ WeightFormat parse_weight_format(const JsonValue& q) {
   if (groups.size() != 1) refuse("it has " + std::to_string(groups.size()) + " config_groups");
   const JsonValue& group = groups[0].second;
   if (!is_only(group.at("targets"), "Linear")) refuse("its targets must be Linear alone");
-  for (const char* field : {"input_activations", "output_activations"}) {
-    if (!null_or_empty(group.find(field))) refuse(std::string("it quantizes ") + field);
-  }
+  if (!null_or_empty(group.find("output_activations"))) refuse("it quantizes output_activations");
   const JsonValue w = group.at("weights");
+  if (fp8) {
+    // Both are symmetric 8-bit floats: weights with a scale per output, inputs with one per token.
+    const JsonValue x = group.at("input_activations");
+    auto is_fp8 = [](const JsonValue& v, std::string_view strategy, bool dynamic) {
+      return v.at("type").as_string() == "float" && v.at("num_bits").as_int64() == 8 &&
+             v.at("strategy").as_string() == strategy && v.at("dynamic").as_bool() == dynamic &&
+             v.at("symmetric").as_bool();
+    };
+    if (!is_fp8(w, "channel", false)) refuse("its FP8 weights must have a scale per channel");
+    if (!is_fp8(x, "token", true)) {
+      refuse("its input_activations must be FP8 with a dynamic scale per token");
+    }
+    // It would change how the scale is rounded. The weights' own scales are in the files.
+    if (const auto t = x.find("scale_dtype"); t && !t->is_null()) {
+      refuse("its input_activations set scale_dtype");
+    }
+    return WeightFormat::kFp8;
+  }
+  if (!null_or_empty(group.find("input_activations"))) refuse("it quantizes input_activations");
   if (const auto bits = w.at("num_bits").as_int64(); bits != 4 && bits != 3) {
     refuse("its weights have " + std::to_string(bits) + " bits, expected 4 or 3");
   }

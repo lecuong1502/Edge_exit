@@ -34,6 +34,23 @@ int bits_per_weight(WeightFormat format) {
       return 4;
     case WeightFormat::kW3:
       return 3;
+    case WeightFormat::kFp8:
+      return 8;
+  }
+  throw std::logic_error("unknown weight format");
+}
+
+// What a linear layer's input size must be a multiple of, for its GEMV.
+int input_multiple(WeightFormat format) {
+  switch (format) {
+    case WeightFormat::kBf16:
+      return 1;  // Not a matter of the layout: gemv() checks its own arguments.
+    case WeightFormat::kW4:
+    case WeightFormat::kW4ZeroPoints:
+    case WeightFormat::kW3:
+      return kernels::kIntGroupSize;
+    case WeightFormat::kFp8:
+      return kernels::kFp8InputMultiple;
   }
   throw std::logic_error("unknown weight format");
 }
@@ -44,23 +61,6 @@ std::int64_t packed_words(std::int64_t count, int bits) { return (count * bits +
 // Adds the tensors of one linear layer's weight to `specs`.
 using AddLinear = void (*)(std::vector<TensorSpec>& specs, WeightFormat format,
                            const std::string& layer, std::int64_t out, std::int64_t in);
-
-void add_linear_in_files(std::vector<TensorSpec>& specs, WeightFormat format,
-                         const std::string& layer, std::int64_t out, std::int64_t in) {
-  if (format == WeightFormat::kBf16) {
-    specs.push_back({layer + ".weight", {out, in}});
-    return;
-  }
-  const int bits = bits_per_weight(format);
-  const std::int64_t groups = in / kernels::kIntGroupSize;
-  specs.push_back({layer + ".weight_packed", {out, packed_words(in, bits)}, io::DType::kI32});
-  specs.push_back({layer + ".weight_scale", {out, groups}});
-  if (format == WeightFormat::kW4ZeroPoints) {  // Packed like the weights, but down each column.
-    specs.push_back(
-        {layer + ".weight_zero_point", {packed_words(out, bits), groups}, io::DType::kI32});
-  }
-  specs.push_back({layer + ".weight_shape", {2}, io::DType::kI64});
-}
 
 void add_linear_on_device(std::vector<TensorSpec>& specs, WeightFormat format,
                           const std::string& layer, std::int64_t out, std::int64_t in) {
@@ -81,8 +81,29 @@ void add_linear_on_device(std::vector<TensorSpec>& specs, WeightFormat format,
       specs.push_back(packed);
       specs.push_back({layer + ".weight_scale", {out, groups}});
       return;
+    case WeightFormat::kFp8:
+      specs.push_back({layer + ".weight", {out, in}, io::DType::kF8E4M3});
+      specs.push_back({layer + ".weight_scale", {out, 1}});
+      return;
   }
   throw std::logic_error("unknown weight format");
+}
+
+void add_linear_in_files(std::vector<TensorSpec>& specs, WeightFormat format,
+                         const std::string& layer, std::int64_t out, std::int64_t in) {
+  if (format == WeightFormat::kBf16 || format == WeightFormat::kFp8) {
+    add_linear_on_device(specs, format, layer, out, in);  // The device layout is the files'.
+    return;
+  }
+  const int bits = bits_per_weight(format);
+  const std::int64_t groups = in / kernels::kIntGroupSize;
+  specs.push_back({layer + ".weight_packed", {out, packed_words(in, bits)}, io::DType::kI32});
+  specs.push_back({layer + ".weight_scale", {out, groups}});
+  if (format == WeightFormat::kW4ZeroPoints) {  // Packed like the weights, but down each column.
+    specs.push_back(
+        {layer + ".weight_zero_point", {packed_words(out, bits), groups}, io::DType::kI32});
+  }
+  specs.push_back({layer + ".weight_shape", {2}, io::DType::kI64});
 }
 
 // Every tensor, with each linear layer's weight as `linear` lays it out.
@@ -90,9 +111,11 @@ std::vector<TensorSpec> tensor_specs(const ModelConfig& c, AddLinear add_linear)
   const std::int64_t h = c.hidden_size;
   std::vector<TensorSpec> specs;
   auto linear = [&](const std::string& layer, std::int64_t out, std::int64_t in) {
-    if (c.weight_format != WeightFormat::kBf16 && in % kernels::kIntGroupSize != 0) {
+    const int multiple = input_multiple(c.weight_format);
+    if (in % multiple != 0) {
       throw WeightsError(layer + " has " + std::to_string(in) +
-                         " inputs; a W4 or W3 layer needs a multiple of 128");
+                         " inputs; its weight format needs a multiple of " +
+                         std::to_string(multiple));
     }
     add_linear(specs, c.weight_format, layer, out, in);
   };
@@ -125,6 +148,13 @@ std::vector<TensorSpec> qwen2_tensor_specs(const ModelConfig& config) {
 
 std::vector<TensorSpec> qwen2_device_specs(const ModelConfig& config) {
   return tensor_specs(config, add_linear_on_device);
+}
+
+void check_fp8_weight(const io::TensorView& weight, const std::string& name) {
+  std::size_t nans = 0;  // Counted without an early exit, so that the loop vectorizes.
+  for (const std::byte b : weight.data)
+    nans += is_nan(kernels::Fp8{std::to_integer<std::uint8_t>(b)});
+  if (nans != 0) throw WeightsError(name + " holds " + std::to_string(nans) + " NaNs");
 }
 
 std::vector<kernels::W4Group> w4_groups(const io::WeightSet& files, const std::string& layer) {

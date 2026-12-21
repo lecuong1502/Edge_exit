@@ -148,6 +148,16 @@ std::string int_config(const std::string& symmetric, const std::string& bits = "
     "sparsity_config": {}, "transform_config": {}, "version": "0.21.0"})";
 }
 
+// What it writes for fp8.
+const std::string kFp8Config = R"({"config_groups": {"group_0": {"format": "float-quantized",
+    "input_activations": {"dynamic": true, "group_size": null, "num_bits": 8, "strategy": "token",
+    "symmetric": true, "type": "float"}, "output_activations": null, "targets": ["Linear"],
+    "weights": {"dynamic": false, "group_size": null, "num_bits": 8,
+    "observer": "memoryless_minmax", "strategy": "channel", "symmetric": true, "type": "float"}}},
+    "format": "float-quantized", "ignore": ["lm_head"], "kv_cache_scheme": null,
+    "quant_method": "compressed-tensors", "quantization_status": "compressed",
+    "sparsity_config": {}, "transform_config": {}, "version": "0.21.0"})";
+
 TEST(ModelConfig, ReadsTheWeightFormatOfAQuantizedModel) {
   auto format = [](const std::string& q) {
     return parse(with("quantization_config", q)).weight_format;
@@ -157,6 +167,7 @@ TEST(ModelConfig, ReadsTheWeightFormatOfAQuantizedModel) {
   EXPECT_EQ(format(int_config("true")), WeightFormat::kW4);
   EXPECT_EQ(format(int_config("false")), WeightFormat::kW4ZeroPoints);
   EXPECT_EQ(format(int_config("true", "3")), WeightFormat::kW3);
+  EXPECT_EQ(format(kFp8Config), WeightFormat::kFp8);
 }
 
 TEST(ModelConfig, RefusesAQuantizationItWouldMisread) {
@@ -183,8 +194,30 @@ TEST(ModelConfig, RefusesAQuantizationItWouldMisread) {
           "frozen");
   refused("\"quant_method\": \"compressed-tensors\"", "\"quant_method\": \"gptq\"", "'gptq'");
   refused("\"format\": \"pack-quantized\", \"ignore\"",
-          "\"format\": \"float-quantized\", \"ignore\"", "#18");
+          "\"format\": \"float-quantized\", \"ignore\"",
+          "FP8 weights must have a scale per channel");
+  refused("\"format\": \"pack-quantized\", \"ignore\"", "\"format\": \"dense\", \"ignore\"",
+          "format is 'dense'");
   refused(", \"type\": \"int\"", "", "type");
+}
+
+TEST(ModelConfig, RefusesAnFp8QuantizationItWouldMisread) {
+  auto refused = [](const std::string& from, const std::string& to, const std::string& needle) {
+    std::string q = kFp8Config;
+    const auto pos = q.find(from);
+    ASSERT_NE(pos, std::string::npos) << from;
+    q.replace(pos, from.size(), to);
+    expect_refused(with("quantization_config", q), needle);
+  };
+  refused("\"strategy\": \"channel\"", "\"strategy\": \"tensor\"", "scale per channel");
+  refused("\"strategy\": \"token\"", "\"strategy\": \"tensor\"", "dynamic scale per token");
+  refused("\"dynamic\": true", "\"dynamic\": false", "dynamic scale per token");
+  refused("\"num_bits\": 8, \"strategy\": \"token\"", "\"num_bits\": 16, \"strategy\": \"token\"",
+          "dynamic scale per token");
+  refused("\"output_activations\": null", "\"output_activations\": {\"num_bits\": 8}",
+          "output_activations");
+  refused("\"input_activations\": {",
+          "\"input_activations\": {\"scale_dtype\": \"torch.float32\", ", "scale_dtype");
 }
 
 TEST(ModelConfig, LoadNamesTheFile) {

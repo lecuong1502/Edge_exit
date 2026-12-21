@@ -132,6 +132,49 @@ TEST(Qwen2Weights, SpecsOfAnIntegerModelFollowTheCompressedTensorsLayout) {
   EXPECT_THROW((void)qwen2_tensor_specs(c), WeightsError);
 }
 
+TEST(Qwen2Weights, SpecsOfAnFp8ModelAreTheFilesOnTheDeviceToo) {
+  using nanoinfer::io::DType;
+  auto c = tiny_qwen2_config();
+  c.hidden_size = 32;
+  c.intermediate_size = 48;
+  c.head_dim = 16;
+  c.weight_format = WeightFormat::kFp8;
+  const auto specs = qwen2_tensor_specs(c), device = nanoinfer::model::qwen2_device_specs(c);
+  EXPECT_EQ(specs.size(), 1u + (5u + 7u * 2u) * 2u + 2u);
+  ASSERT_EQ(device.size(), specs.size());
+  for (std::size_t i = 0; i < specs.size(); ++i) {
+    EXPECT_EQ(device[i].name, specs[i].name);
+    EXPECT_EQ(device[i].shape, specs[i].shape) << specs[i].name;
+    EXPECT_EQ(device[i].dtype, specs[i].dtype) << specs[i].name;
+    const bool weight = specs[i].name.ends_with("_proj.weight");
+    EXPECT_EQ(specs[i].dtype, weight ? DType::kF8E4M3 : DType::kBF16) << specs[i].name;
+  }
+  const auto down = std::find_if(specs.begin(), specs.end(), [](const auto& s) {
+    return s.name == "model.layers.0.mlp.down_proj.weight";
+  });
+  ASSERT_NE(down, specs.end());
+  EXPECT_EQ(down->shape, (std::vector<std::int64_t>{32, 48}));
+  EXPECT_EQ((down + 1)->name, "model.layers.0.mlp.down_proj.weight_scale");
+  EXPECT_EQ((down + 1)->shape, (std::vector<std::int64_t>{32, 1}));
+  c.intermediate_size = 40;
+  EXPECT_THROW((void)qwen2_tensor_specs(c), WeightsError);
+}
+
+TEST(Qwen2Weights, RefusesAnFp8WeightWithANan) {
+  const std::string name = "model.layers.1.self_attn.k_proj.weight";
+  auto check = [&](char last) {
+    const auto dir = write_quantized_pair("q2_fp8_nan", "fp8", [&](auto& tensors) {
+                       find(tensors, name).data.back() = last;
+                     }).quantized;
+    const WeightSet files = WeightSet::open(dir);
+    check_qwen2_weights(load_model_config(dir), files);
+    nanoinfer::model::check_fp8_weight(files.at(name), name);
+  };
+  EXPECT_NO_THROW(check('\x7E'));
+  EXPECT_THROW(check('\x7F'), WeightsError);
+  EXPECT_THROW(check('\xFF'), WeightsError);
+}
+
 TEST(Qwen2Weights, JoinsTheScalesAndZeroPointsOfAW4Layer) {
   using nanoinfer::kernels::to_float;
   // 10 outputs of 256 inputs: two groups each, and a second, partly used word of zero points.
