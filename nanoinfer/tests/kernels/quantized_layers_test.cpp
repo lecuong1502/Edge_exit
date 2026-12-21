@@ -2,7 +2,6 @@
 // kernels on layers of the real Qwen3-1.7B FP8 model (label "gpu"). Skips what is not on disk.
 #include <gtest/gtest.h>
 
-#include <algorithm>
 #include <cmath>
 #include <cstring>
 #include <filesystem>
@@ -15,6 +14,7 @@
 #include "nanoinfer/kernels/linear.h"
 #include "nanoinfer/kernels/mlp.h"
 #include "nanoinfer/model/qwen2_weights.h"
+#include "support/fp8_input.h"
 #include "support/pack_bits.h"
 
 namespace {
@@ -212,18 +212,11 @@ TEST(Qwen3Fp8Layers, MatchTheHostAndDoNotDependOnTheOtherRows) {
     const auto weight = read<Fp8>(files, name + ".weight");
     const auto scale = read<Bf16>(files, name + ".weight_scale");
     for (int r = 0; r < 2; ++r) {
-      std::uint16_t largest = 0;
-      for (int i = 0; i < in; ++i)
-        largest = std::max<std::uint16_t>(largest, x[r * in + i].bits & 0x7FFF);
-      const Bf16 s = nanoinfer::kernels::fp8_input_scale(Bf16{largest});
-      std::vector<double> input;
-      for (int i = 0; i < in; ++i) {
-        input.push_back(to_float(nanoinfer::kernels::fp8_input_value(x[r * in + i], s)));
-      }
+      const std::vector<float> input = to_floats(fp8_input_on_host(slice(x, r * in, in)));
       for (int o = 0; o < out; ++o) {
         double sum = 0, size = 0;
         for (int i = 0; i < in; ++i) {
-          const double term = to_float(weight[std::size_t(o) * in + i]) * input[i];
+          const double term = double(to_float(weight[std::size_t(o) * in + i])) * input[i];
           sum += term;
           size += std::abs(term);
         }

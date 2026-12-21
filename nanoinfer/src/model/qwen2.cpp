@@ -34,7 +34,7 @@ kernels::AnyLinear linear(const LinearWeights& w) {
   const int out = static_cast<int>(w.weight.shape.at(0));
   auto words = [&] { return reinterpret_cast<const std::uint32_t*>(w.weight.data); };
   auto grouped_inputs = [&] {
-    return static_cast<int>(w.groups->shape.at(1)) * kernels::kIntGroupSize;
+    return static_cast<int>(w.scales->shape.at(1)) * kernels::kIntGroupSize;
   };
   switch (w.format) {
     case WeightFormat::kBf16:
@@ -45,19 +45,19 @@ kernels::AnyLinear linear(const LinearWeights& w) {
     case WeightFormat::kW4:
     case WeightFormat::kW4ZeroPoints:
       return kernels::W4Linear{.weight = words(),
-                               .groups = reinterpret_cast<const kernels::W4Group*>(w.groups->data),
+                               .groups = reinterpret_cast<const kernels::W4Group*>(w.scales->data),
                                .bias = bias,
                                .in = grouped_inputs(),
                                .out = out};
     case WeightFormat::kW3:
       return kernels::W3Linear{.weight = words(),
-                               .scales = bf16(*w.groups),
+                               .scales = bf16(*w.scales),
                                .bias = bias,
                                .in = grouped_inputs(),
                                .out = out};
     case WeightFormat::kFp8:
       return kernels::Fp8Linear{.weight = reinterpret_cast<const kernels::Fp8*>(w.weight.data),
-                                .scales = bf16(*w.groups),
+                                .scales = bf16(*w.scales),
                                 .bias = bias,
                                 .in = static_cast<int>(w.weight.shape.at(1)),
                                 .out = out};
@@ -294,9 +294,8 @@ void Qwen2::attention_block(runtime::KvCache& cache, std::size_t layer, int rows
 
   kernels::rmsnorm(hidden_.get(), bf16(w.input_norm), hidden, rows,
                    static_cast<float>(c.rms_norm_eps), normed_.get(), stream_.get());
-  if (kernels::quantizes_input(linear(w.q_proj))) {  // One input for all three, used only here.
-    kernels::fp8_input(normed_.get(), hidden, rows, normed_.get(), stream_.get());
-  }
+  // One input for all three, which nothing else reads.
+  kernels::quantize_input(linear(w.q_proj), normed_.get(), rows, stream_.get());
   kernels::gemv(linear(w.q_proj), normed_.get(), rows, q_.get(), stream_.get());
   kernels::gemv(linear(w.k_proj), normed_.get(), rows, k_.get(), stream_.get());
   kernels::gemv(linear(w.v_proj), normed_.get(), rows, v_.get(), stream_.get());
@@ -312,9 +311,7 @@ void Qwen2::attention_block(runtime::KvCache& cache, std::size_t layer, int rows
   kernels::attention(shape, q_.get(), {.k = k_cache, .v = v_cache}, sequences_.get(),
                      positions_.get(), rows, max_len, attention_scratch_.get(), attn_.get(),
                      stream_.get());
-  if (kernels::quantizes_input(linear(w.o_proj))) {
-    kernels::fp8_input(attn_.get(), static_cast<int>(c.q_dim()), rows, attn_.get(), stream_.get());
-  }
+  kernels::quantize_input(linear(w.o_proj), attn_.get(), rows, stream_.get());
   kernels::gemv(linear(w.o_proj), attn_.get(), rows, out_.get(), stream_.get());
   kernels::residual_add(hidden_.get(), out_.get(), hidden, rows, hidden_.get(), stream_.get());
 }

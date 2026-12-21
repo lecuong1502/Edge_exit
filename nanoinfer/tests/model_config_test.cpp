@@ -216,6 +216,8 @@ TEST(ModelConfig, RefusesAnFp8QuantizationItWouldMisread) {
           "dynamic scale per token");
   refused("\"output_activations\": null", "\"output_activations\": {\"num_bits\": 8}",
           "output_activations");
+  refused("\"input_activations\": {",
+          "\"input_activations\": {\"scale_dtype\": \"torch.float32\", ", "scale_dtype");
 }
 
 TEST(ModelConfig, LoadNamesTheFile) {

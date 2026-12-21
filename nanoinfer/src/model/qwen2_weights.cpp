@@ -50,7 +50,7 @@ int input_multiple(WeightFormat format) {
     case WeightFormat::kW3:
       return kernels::kIntGroupSize;
     case WeightFormat::kFp8:
-      return 16;
+      return kernels::kFp8InputMultiple;
   }
   throw std::logic_error("unknown weight format");
 }

@@ -55,7 +55,7 @@ void mlp(const MlpWeights& w, const Bf16* x, int rows, Bf16* scratch, Bf16* y,
   gemv(w.up, x, rows, up, stream);
   gate_kernel<<<div_ceil(n, kThreads), kThreads, 0, stream>>>(gate, up, n);
   check_launch("mlp gate");
-  if (quantizes_input(w.down)) fp8_input(gate, inter, rows, gate, stream);
+  quantize_input(w.down, gate, rows, stream);
   gemv(w.down, gate, rows, y, stream);
 }
 

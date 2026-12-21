@@ -88,6 +88,10 @@ WeightFormat parse_weight_format(const JsonValue& q) {
     if (!is_fp8(x, "token", true)) {
       refuse("its input_activations must be FP8 with a dynamic scale per token");
     }
+    // It would change how the scale is rounded. The weights' own scales are in the files.
+    if (const auto t = x.find("scale_dtype"); t && !t->is_null()) {
+      refuse("its input_activations set scale_dtype");
+    }
     return WeightFormat::kFp8;
   }
   if (!null_or_empty(group.find("input_activations"))) refuse("it quantizes input_activations");

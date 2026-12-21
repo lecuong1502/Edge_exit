@@ -34,9 +34,10 @@ struct Fp8Weights {
   }
 };
 static_assert(kChunk == sizeof(uint4), "a chunk is the uint4 it is loaded as");
+static_assert(kFp8InputMultiple == kChunk);
 
 void check_gemv_args(const Fp8Linear& a, const Bf16* x, int rows) {
-  require(a.in > 0 && a.in % kChunk == 0,
+  require(a.in > 0 && a.in % kFp8InputMultiple == 0,
           "gemv: `in` of an FP8 layer must be a positive multiple of 16");
   check_quantized_gemv_args(a.out, x, rows);
   require(reinterpret_cast<std::uintptr_t>(a.weight) % 16 == 0,

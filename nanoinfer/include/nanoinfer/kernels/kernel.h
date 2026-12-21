@@ -31,7 +31,8 @@
 
 namespace nanoinfer::kernels {
 
-// The most rows one call to gemv() or attention() takes: the static batch limit (SPEC §4.3).
+// The most rows one call to gemv(), mlp(), fp8_input(), or attention() takes: the static batch
+// limit (SPEC §4.3).
 inline constexpr int kMaxRows = 16;
 
 }  // namespace nanoinfer::kernels

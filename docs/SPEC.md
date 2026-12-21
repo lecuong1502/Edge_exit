@@ -99,7 +99,7 @@ Shapes above come from the models' `config.json`. The engine reads them from the
 | Code | Weights | KV cache | Kernel source |
 |---|---|---|---|
 | BF16 | BF16 | BF16 | own |
-| FP8 | FP8 E4M3 (W8A8) | BF16 | own FP8 GEMV (#18, ADR-0003) |
+| FP8 | FP8 E4M3 (W8A8) | BF16 | own FP8 GEMV (#18, ADR-0013) |
 | W4-AWQ, W4-GPTQ | INT4, group 128 | BF16 | own W4 GEMV (#16, ADR-0011; Marlin was audited and not vendored) |
 | W3 | INT3 GPTQ, group 128, uniform | BF16 | own W3 GEMV (#17, ADR-0012; exllamav2 was audited and not vendored) |
 | W4-AWQ + KV8 | INT4 | FP8 | extension subset only |
@@ -210,7 +210,7 @@ Public headers are in `nanoinfer/include/nanoinfer/kernels/`. `kernel.h` states 
 | `sample` | token from temperature, top-k, top-p, and the Philox draw; its logprob | vocabulary size |
 | `logit_hash` | 64-bit hash of a row of logits, for bitwise comparison (T3, T4); runs only when asked for, never on a measured path | — (exact integer sum) |
 
-- **Rows.** A row is one (sequence, position) pair. `gemv`, `mlp`, and `attention` take up to 16 rows per call (`kMaxRows`); the others take any number. Decode passes one row per sequence of the static batch, prefill passes consecutive positions of one prompt. A row's result never depends on the other rows.
+- **Rows.** A row is one (sequence, position) pair. `gemv`, `mlp`, `fp8_input`, and `attention` take up to 16 rows per call (`kMaxRows`); the others take any number. Decode passes one row per sequence of the static batch, prefill passes consecutive positions of one prompt. A row's result never depends on the other rows.
 - **Quantized layers.** `linear.h` picks the kernel of a layer's format. W4, W3, and FP8 share one kernel (`src/kernels/gemv_quantized.cuh`), and so one reduction order, and differ only in how a chunk of weights is read. It takes 16 inputs at a time and adds `scale × Σ w × x`, where `w` is `q − zero` or the FP8 value. `w` is exact in FP32, so no weight is rounded.
 - **FP8 inputs.** The graph quantizes each input of FP8 layers once, with `fp8_input`: the normed hidden state for Q, K, and V, the attention output for `o_proj`, the normed hidden state for the gate and up projections, and the gated product for `down_proj`. The layer reads BF16(y × s), as compressed-tensors defines it, not the FP8 value y itself. So the kernel multiplies in FP32 and uses no FP8 matrix instructions.
 - **Value types.** Activations between kernels are BF16, and arithmetic is FP32. Logits are FP32. `softmax_entropy` sums in FP64. `sample` finds the top-p threshold with FP32 masses and draws with an FP64 cumulative sum.
@@ -408,10 +408,10 @@ uv run --group ml python -m edgeexit.oracle --model deepseek-ai/DeepSeek-R1-Dist
 **Quantized models** (#15). `python -m edgeexit.oracle --quantized data/quantized/<model>/<precision>` writes a golden set for a quantized model of §4.2 to `data/golden/<org>--<name>--<precision>/`. Its cases and tolerance rule are those above.
 - The reference reads the compressed-tensors files itself, from the layout the format defines (`edgeexit/oracle/quantized.py`), not through llm-compressor's code.
 - Each quantized weight is `(q − zero_point) × scale` per group of 128, or `fp8 × scale` per output channel. These products are exact in FP32, so the FP32 reference uses the model's weights exactly. The BF16 comparison path, which gives the tolerances, uses them rounded to BF16, as a kernel that dequantizes to BF16 does.
-- For `fp8`, both paths quantize each Linear layer's input per token as compressed-tensors does, every step in BF16 on the input rounded to BF16. s = BF16(max|x| / 448), or 2^-7 (BF16's epsilon) for a zero row. Then y = BF16(x / s), clamped to [−448, 448] and rounded to E4M3 nearest-even, and the layer reads BF16(y × s). A test checks this rule against compressed-tensors bit for bit. The engine's rule (`kernels/fp8.h`) must reproduce it bit for bit on `nanoinfer/tests/data/fp8_input.json`, which the oracle writes. The `linear` and `mlp` cases record it in their attrs as `input_quantization`.
+- For `fp8`, both paths quantize each Linear layer's input per token as compressed-tensors does, every step in BF16 on the input rounded to BF16. s = BF16(max|x| / 448), or 2^-7 (BF16's epsilon) if that rounds to 0, as it does for a zero row. Then y = BF16(x / s), clamped to [−448, 448] and rounded to E4M3 nearest-even, and the layer reads BF16(y × s). A test checks this rule against compressed-tensors bit for bit. The engine's rule (`kernels/fp8.h`) must reproduce it bit for bit on `nanoinfer/tests/data/fp8_input.json`, which the oracle writes. The `linear` and `mlp` cases record it in their attrs as `input_quantization`.
 - Parameter files of dequantized weights are FP32 (dtype 1), since BF16 cannot hold them. Parameters that BF16 holds exactly, such as the embeddings and the LM head, stay BF16.
 - The index adds `precision`, the quantized model's `checkpoint_sha256`, its `manifest_sha256`, and its `quantization` record.
-- The tolerances of the `mlp` and model cases are too wide to show whether an `fp8` graph quantizes its inputs: with any one of the four places above (§4.7) left out, T1 and T2 still pass. A test on a small model (`Fp8InputSite`) checks each place exactly instead.
+- The tolerances of the `mlp` and model cases are too wide to show whether an `fp8` graph quantizes its inputs, so passing T1 and T2 does not show it. `Fp8InputSite` checks each of the four places (§4.7) exactly instead, on a small model.
 - Only Qwen2-architecture models are supported, as for BF16 golden sets. Qwen3-1.7B's quantized golden sets wait for #19.
 
 **Tensor file** (`*.bin`, one tensor per file, little-endian, no padding):

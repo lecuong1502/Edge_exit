@@ -1,6 +1,5 @@
 // The GEMVs of the quantized weight formats, W4, W3, and FP8, which share one kernel (label
-// "gpu"). The
-// layers of the real models are in quantized_layers_test.cpp.
+// "gpu"). The layers of the real models are in quantized_layers_test.cpp.
 #include <gtest/gtest.h>
 
 #include <algorithm>
@@ -137,8 +136,8 @@ TEST_P(GemvQuantized, GivesTheExactSumRoundedOnceWhenNothingElseRounds) {
   }
 }
 
-// One output for one row, on the host, in the order gemv_w4.h and gemv_w3.h document. With
-// `chunks_reversed`, each lane takes its chunks in the opposite order.
+// One output for one row, on the host, in the order gemv_w4.h, gemv_w3.h, and gemv_fp8.h document.
+// With `chunks_reversed`, each lane takes its chunks in the opposite order.
 float documented_sum(const Matrix& m, int o, const Bf16* x, bool chunks_reversed) {
   constexpr int kChunk = 16, kLanes = 32;
   const int chunks = m.in / kChunk;

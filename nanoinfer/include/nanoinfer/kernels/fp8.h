@@ -20,6 +20,9 @@ namespace nanoinfer::kernels {
 
 inline constexpr float kFp8Max = 448.0f;  // The largest finite E4M3 value.
 
+// An FP8 layer's input size must be a multiple of this: gemv() reads its weights in such chunks.
+inline constexpr int kFp8InputMultiple = 16;
+
 // A raw E4M3 value: sign, 4 exponent bits (bias 7), 3 mantissa bits. S.1111.111 is NaN, and there
 // are no infinities.
 struct Fp8 {

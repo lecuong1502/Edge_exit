@@ -2,17 +2,18 @@
 
 #include <gtest/gtest.h>
 
-#include <algorithm>
 #include <cmath>
 #include <filesystem>
 #include <limits>
 #include <vector>
 
 #include "nanoinfer/io/json.h"
+#include "support/fp8_input.h"
 
 namespace {
 
 using namespace nanoinfer::kernels;
+using nanoinfer::test_support::fp8_input_on_host;
 
 // E4M3 from its definition: bias 7, subnormals of 2^-9, no infinities.
 double by_definition(int bits) {
@@ -55,14 +56,6 @@ TEST(Fp8, RoundsEveryBf16ValueToTheNearestWithTiesToEven) {
   EXPECT_TRUE(std::isnan(round_to_fp8(std::numeric_limits<float>::quiet_NaN())));
 }
 
-std::vector<Bf16> quantize(const std::vector<Bf16>& x) {
-  std::uint16_t largest = 0;
-  for (const Bf16 v : x) largest = std::max<std::uint16_t>(largest, v.bits & 0x7FFF);
-  std::vector<Bf16> y;
-  for (const Bf16 v : x) y.push_back(fp8_input_value(v, fp8_input_scale(Bf16{largest})));
-  return y;
-}
-
 // tests/data/fp8_input.json is written from the oracle's fp8_input(), which a Python test holds to
 // compressed-tensors bit for bit (docs/SPEC.md §6.8).
 TEST(Fp8, QuantizesInputsAsTheOracleDoesBitForBit) {
@@ -79,7 +72,7 @@ TEST(Fp8, QuantizesInputsAsTheOracleDoesBitForBit) {
     for (std::size_t i = 0; i < x_bits.size(); ++i) {
       x.push_back(Bf16{static_cast<std::uint16_t>(x_bits[i].as_int64())});
     }
-    const auto y = quantize(x);
+    const auto y = fp8_input_on_host(x);
     for (std::size_t i = 0; i < y.size(); ++i) {
       ASSERT_EQ(y[i].bits, y_bits[i].as_int64()) << "x[" << i << "] = " << to_float(x[i]);
     }
@@ -90,7 +83,8 @@ TEST(Fp8, ANanOrAnInfinityMakesItsRowNan) {
   for (const float bad :
        {std::numeric_limits<float>::quiet_NaN(), std::numeric_limits<float>::infinity(),
         -std::numeric_limits<float>::infinity()}) {
-    for (const Bf16 v : quantize({to_bf16(1.0f), to_bf16(bad), to_bf16(0.0f)})) {
+    for (const Bf16 v :
+         fp8_input_on_host(std::vector{to_bf16(1.0f), to_bf16(bad), to_bf16(0.0f)})) {
       EXPECT_TRUE(std::isnan(to_float(v))) << bad;
     }
   }

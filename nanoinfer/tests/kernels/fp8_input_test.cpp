@@ -2,32 +2,26 @@
 
 #include <gtest/gtest.h>
 
-#include <algorithm>
 #include <cmath>
+#include <span>
 #include <stdexcept>
 
 #include "kernels/support.h"
+#include "support/fp8_input.h"
 
 namespace {
 
 using namespace nanoinfer::test_support;
 using nanoinfer::kernels::fp8_input;
-using nanoinfer::kernels::fp8_input_scale;
-using nanoinfer::kernels::fp8_input_value;
 using nanoinfer::kernels::kMaxRows;
-using nanoinfer::kernels::to_bf16;
 using nanoinfer::kernels::to_float;
 
 // The rule itself is tested against the oracle in fp8_test.cpp; here, the kernel against the rule.
 std::vector<Bf16> on_host(const std::vector<Bf16>& x, int in) {
   std::vector<Bf16> y;
   for (std::size_t row = 0; row < x.size(); row += in) {
-    std::uint16_t largest = 0;
-    for (int i = 0; i < in; ++i) {
-      largest = std::max<std::uint16_t>(largest, x[row + i].bits & 0x7FFF);
-    }
-    const Bf16 s = fp8_input_scale(Bf16{largest});
-    for (int i = 0; i < in; ++i) y.push_back(fp8_input_value(x[row + i], s));
+    const auto quantized = fp8_input_on_host(std::span(x).subspan(row, in));
+    y.insert(y.end(), quantized.begin(), quantized.end());
   }
   return y;
 }
