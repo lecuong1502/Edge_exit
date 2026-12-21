@@ -79,6 +79,44 @@ std::string manifest_json(const TracesManifest& m, std::string_view created_at,
   return w.finish(/*pretty=*/true) + "\n";
 }
 
+QuantizedModel read_quantized_model(const std::filesystem::path& dir) {
+  const std::filesystem::path path = dir / "manifest.json";
+  auto fail = [&](const std::string& what) {
+    throw std::runtime_error(path.string() + ": " + what);
+  };
+  if (!std::filesystem::exists(path)) fail("missing; a quantized model needs its manifest");
+  const JsonDocument doc = JsonDocument::read_file(path);
+  const JsonValue m = doc.root();
+  if (const auto v = m.at("schema_version").as_int64(); v != kSchemaVersion) {
+    fail("schema_version " + std::to_string(v) + ", this reader supports " +
+         std::to_string(kSchemaVersion));
+  }
+  if (const auto kind = m.at("kind").as_string(); kind != "quantized_model") {
+    fail("kind is '" + std::string(kind) + "', expected 'quantized_model'");
+  }
+  QuantizedModel q{.model_id = std::string(m.at("model_id").as_string()),
+                   .model_revision = std::string(m.at("model_revision").as_string()),
+                   .precision = std::string(m.at("precision").as_string()),
+                   .checkpoint_sha256 = {},
+                   .manifest_sha256 = sha256_file_hex(path)};
+  for (const auto& [name, digest] : m.at("checkpoint_sha256").members()) {
+    q.checkpoint_sha256.emplace(name, digest.as_string());
+  }
+  const JsonValue files = m.at("files");
+  if (!files.contains("config.json")) fail("does not list config.json");
+  for (const auto& [name, digest] : files.members()) {
+    const std::filesystem::path file = dir / name;
+    if (!std::filesystem::exists(file)) {
+      fail("listed file " + std::string(name) + " is missing");
+    }
+    if (file.extension() == ".safetensors") continue;
+    if (sha256_file_hex(file) != digest.as_string()) {
+      fail("the SHA-256 of " + std::string(name) + " does not match the manifest");
+    }
+  }
+  return q;
+}
+
 std::string utc_timestamp(std::chrono::system_clock::time_point t) {
   const std::time_t seconds = std::chrono::system_clock::to_time_t(t);
   std::tm utc{};

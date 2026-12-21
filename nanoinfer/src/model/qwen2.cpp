@@ -11,6 +11,7 @@
 #include "nanoinfer/kernels/embedding.h"
 #include "nanoinfer/kernels/gemv.h"
 #include "nanoinfer/kernels/kv_store.h"
+#include "nanoinfer/kernels/linear.h"
 #include "nanoinfer/kernels/mlp.h"
 #include "nanoinfer/kernels/residual_add.h"
 #include "nanoinfer/kernels/rmsnorm.h"
@@ -28,11 +29,18 @@ constexpr int kMinGraphLength = 256;
 
 const Bf16* bf16(const DeviceTensor& t) { return reinterpret_cast<const Bf16*>(t.data); }
 
-kernels::Linear linear(const DeviceTensor& weight, const DeviceTensor* bias = nullptr) {
-  return {.weight = bf16(weight),
-          .bias = bias != nullptr ? bf16(*bias) : nullptr,
-          .in = static_cast<int>(weight.shape.at(1)),
-          .out = static_cast<int>(weight.shape.at(0))};
+kernels::AnyLinear linear(const LinearWeights& w) {
+  const Bf16* bias = w.bias ? bf16(*w.bias) : nullptr;
+  const int out = static_cast<int>(w.weight.shape.at(0));
+  const int columns = static_cast<int>(w.weight.shape.at(1));
+  if (w.groups) {
+    return kernels::W4Linear{.weight = reinterpret_cast<const std::uint32_t*>(w.weight.data),
+                             .groups = reinterpret_cast<const kernels::W4Group*>(w.groups->data),
+                             .bias = bias,
+                             .in = columns * kernels::kW4InputsPerWord,
+                             .out = out};
+  }
+  return kernels::Linear{.weight = bf16(w.weight), .bias = bias, .in = columns, .out = out};
 }
 
 kernels::MlpWeights mlp_weights(const Qwen2LayerWeights& w) {
@@ -262,9 +270,9 @@ void Qwen2::attention_block(runtime::KvCache& cache, std::size_t layer, int rows
 
   kernels::rmsnorm(hidden_.get(), bf16(w.input_norm), hidden, rows,
                    static_cast<float>(c.rms_norm_eps), normed_.get(), stream_.get());
-  kernels::gemv(linear(w.q_proj, &w.q_bias), normed_.get(), rows, q_.get(), stream_.get());
-  kernels::gemv(linear(w.k_proj, &w.k_bias), normed_.get(), rows, k_.get(), stream_.get());
-  kernels::gemv(linear(w.v_proj, &w.v_bias), normed_.get(), rows, v_.get(), stream_.get());
+  kernels::gemv(linear(w.q_proj), normed_.get(), rows, q_.get(), stream_.get());
+  kernels::gemv(linear(w.k_proj), normed_.get(), rows, k_.get(), stream_.get());
+  kernels::gemv(linear(w.v_proj), normed_.get(), rows, v_.get(), stream_.get());
   kernels::rope(q_.get(), positions_.get(), inv_freq_.get(), rows, shape.heads, shape.head_dim,
                 q_.get(), stream_.get());
   kernels::rope(k_.get(), positions_.get(), inv_freq_.get(), rows, shape.kv_heads, shape.head_dim,
@@ -294,9 +302,13 @@ void Qwen2::mlp_block(std::size_t layer, int rows) {
 const float* Qwen2::logits(int first_row, int rows) {
   require(first_row >= 0 && rows >= 1 && first_row <= rows_ - rows,
           "logits() asks for rows that the last forward() did not compute");
-  kernels::gemv(linear(weights_.lm_head),
-                hidden_.get() + static_cast<std::size_t>(first_row) * weights_.config.hidden_size,
-                rows, logits_.get(), stream_.get());
+  const ModelConfig& c = weights_.config;
+  const kernels::Linear lm_head{.weight = bf16(weights_.lm_head),
+                                .bias = nullptr,
+                                .in = static_cast<int>(c.hidden_size),
+                                .out = static_cast<int>(c.vocab_size)};
+  kernels::gemv(lm_head, hidden_.get() + static_cast<std::size_t>(first_row) * c.hidden_size, rows,
+                logits_.get(), stream_.get());
   return logits_.get();
 }
 

@@ -133,6 +133,55 @@ TEST(ModelConfig, RefusesFeaturesTheEngineDoesNotImplement) {
   expect_refused(with("use_mrope", "true"), "use_mrope");
 }
 
+// What `python -m edgeexit.quant build` writes for w4-gptq, with `symmetric` for w4-awq.
+std::string w4_config(const std::string& symmetric) {
+  return R"({"config_groups": {"group_0": {"format": "pack-quantized", "input_activations": null,
+    "output_activations": null, "targets": ["Linear"], "weights": {"actorder": "static",
+    "dynamic": false, "group_size": 128, "num_bits": 4, "observer": "imatrix_mse",
+    "strategy": "group", "symmetric": )" +
+         symmetric + R"(, "type": "int"}}},
+    "format": "pack-quantized", "ignore": ["lm_head"], "kv_cache_scheme": null,
+    "quant_method": "compressed-tensors", "quantization_status": "compressed",
+    "sparsity_config": {}, "transform_config": {}, "version": "0.21.0"})";
+}
+
+TEST(ModelConfig, ReadsTheW4FormatOfAQuantizedModel) {
+  EXPECT_FALSE(parse(kR1Distill).w4.has_value());
+  EXPECT_FALSE(parse(with("quantization_config", "null")).w4.has_value());
+  const auto gptq = parse(with("quantization_config", w4_config("true"))).w4;
+  ASSERT_TRUE(gptq.has_value());
+  EXPECT_FALSE(gptq->zero_points);
+  const auto awq = parse(with("quantization_config", w4_config("false"))).w4;
+  ASSERT_TRUE(awq.has_value());
+  EXPECT_TRUE(awq->zero_points);
+}
+
+TEST(ModelConfig, RefusesAQuantizationItWouldMisread) {
+  auto refused = [](const std::string& from, const std::string& to, const std::string& needle) {
+    std::string q = w4_config("true");
+    const auto pos = q.find(from);
+    ASSERT_NE(pos, std::string::npos) << from;
+    q.replace(pos, from.size(), to);
+    expect_refused(with("quantization_config", q), needle);
+  };
+  refused("\"num_bits\": 4", "\"num_bits\": 3", "#17");
+  refused("\"group_size\": 128", "\"group_size\": 32", "groups of 128");
+  refused("\"strategy\": \"group\"", "\"strategy\": \"channel\"", "groups of 128");
+  refused("\"dynamic\": false", "\"dynamic\": true", "groups of 128");
+  refused("\"type\": \"int\"", "\"type\": \"float\"", "groups of 128");
+  refused("\"input_activations\": null", "\"input_activations\": {\"num_bits\": 8}",
+          "input_activations");
+  refused("\"targets\": [\"Linear\"]", "\"targets\": [\"re:.*mlp.*\"]", "Linear");
+  refused("\"ignore\": [\"lm_head\"]", "\"ignore\": []", "lm_head");
+  refused("\"kv_cache_scheme\": null", "\"kv_cache_scheme\": {\"num_bits\": 8}", "kv_cache_scheme");
+  refused("\"quantization_status\": \"compressed\"", "\"quantization_status\": \"frozen\"",
+          "frozen");
+  refused("\"quant_method\": \"compressed-tensors\"", "\"quant_method\": \"gptq\"", "'gptq'");
+  refused("\"format\": \"pack-quantized\", \"ignore\"",
+          "\"format\": \"float-quantized\", \"ignore\"", "#18");
+  refused(", \"type\": \"int\"", "", "type");
+}
+
 TEST(ModelConfig, LoadNamesTheFile) {
   const auto dir = nanoinfer::test_support::fresh_dir("config_load");
   EXPECT_THROW((void)nanoinfer::model::load_model_config(dir), std::runtime_error);

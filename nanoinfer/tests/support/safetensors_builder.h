@@ -4,6 +4,7 @@
 // header. Header layout follows huggingface/safetensors: u64 little-endian length, JSON padded
 // with spaces to a multiple of 8, then the data section.
 
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>
@@ -69,9 +70,15 @@ inline void write_file(const std::filesystem::path& path, const std::string& byt
   std::ofstream(path, std::ios::binary) << bytes;
 }
 
-// A fresh empty directory under the test temp dir.
+// A fresh empty directory under the test temp dir, for the running test only: ctest -j runs tests
+// in several processes at once.
 inline std::filesystem::path fresh_dir(const std::string& name) {
-  const auto dir = std::filesystem::path(::testing::TempDir()) / "nanoinfer_tests" / name;
+  std::string test = "no_test";
+  if (const auto* info = ::testing::UnitTest::GetInstance()->current_test_info()) {
+    test = std::string(info->test_suite_name()) + "." + info->name();
+    std::replace(test.begin(), test.end(), '/', '_');
+  }
+  const auto dir = std::filesystem::path(::testing::TempDir()) / "nanoinfer_tests" / test / name;
   std::filesystem::remove_all(dir);
   std::filesystem::create_directories(dir);
   return dir;

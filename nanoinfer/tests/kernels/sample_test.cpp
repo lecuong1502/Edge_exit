@@ -60,7 +60,7 @@ class SampleGolden : public GoldenKernel {
     std::vector<SamplingParams> params;
     std::vector<SamplerKey> keys;
   };
-  static Case read() {
+  Case read() {
     Case c;
     const auto z = load("sample/logits");
     c.logits = z.to_float();

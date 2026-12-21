@@ -80,6 +80,84 @@ TEST(Qwen2Weights, ListsEveryProblem) {
        "unexpected tensor model.layers.0.self_attn.rotary_emb.inv_freq"});
 }
 
+TEST(Qwen2Weights, SpecsOfAW4ModelFollowTheCompressedTensorsLayout) {
+  using nanoinfer::io::DType;
+  using Shape = std::vector<std::int64_t>;
+  auto c = tiny_qwen2_config();
+  c.hidden_size = 256;
+  c.intermediate_size = 384;
+  c.head_dim = 128;  // Two heads and one KV head: q_proj is [256, 256], k_proj [128, 256].
+  c.w4 = {.zero_points = true};
+  const auto specs = qwen2_tensor_specs(c);
+  EXPECT_EQ(specs.size(), 1u + (5u + 7u * 4u) * 2u + 2u);
+  auto expect = [&](const std::vector<nanoinfer::model::TensorSpec>& all, const std::string& name,
+                    const Shape& shape, DType dtype) {
+    const auto it = std::find_if(all.begin(), all.end(), [&](auto& s) { return s.name == name; });
+    ASSERT_NE(it, all.end()) << name;
+    EXPECT_EQ(it->shape, shape) << name;
+    EXPECT_EQ(it->dtype, dtype) << name;
+  };
+  const std::string down = "model.layers.1.mlp.down_proj.weight";
+  expect(specs, down + "_packed", {256, 48}, DType::kI32);
+  expect(specs, down + "_scale", {256, 3}, DType::kBF16);
+  expect(specs, down + "_zero_point", {32, 3}, DType::kI32);
+  expect(specs, down + "_shape", {2}, DType::kI64);
+  expect(specs, "model.layers.0.self_attn.q_proj.bias", {256}, DType::kBF16);
+  expect(specs, "lm_head.weight", {10, 256}, DType::kBF16);
+
+  const auto device = nanoinfer::model::qwen2_device_specs(c);
+  EXPECT_EQ(device.size(), 1u + (5u + 7u * 2u) * 2u + 2u);
+  expect(device, down + "_packed", {256, 48}, DType::kI32);
+  expect(device, down + "_groups", {256, 3}, DType::kU32);
+
+  c.w4 = {.zero_points = false};
+  EXPECT_EQ(qwen2_tensor_specs(c).size(), 1u + (5u + 7u * 3u) * 2u + 2u);
+  c.intermediate_size = 320;  // down_proj would have a group of 64.
+  EXPECT_THROW((void)qwen2_tensor_specs(c), WeightsError);
+}
+
+TEST(Qwen2Weights, JoinsTheScalesAndZeroPointsOfAW4Layer) {
+  using nanoinfer::kernels::to_float;
+  // 10 outputs of 256 inputs: two groups each, and a second, partly used word of zero points.
+  const std::string layer = "model.layers.0.mlp.up_proj";
+  std::vector<std::uint16_t> scale;
+  std::vector<std::uint32_t> zeros(4);
+  auto zero = [](int o, int g) { return (o * 3 + g * 5) % 16 - 8; };
+  for (int o = 0; o < 10; ++o) {
+    for (int g = 0; g < 2; ++g) {
+      scale.push_back(nanoinfer::kernels::to_bf16(1.0f + o + 0.5f * g).bits);
+      zeros[o / 8 * 2 + g] |= std::uint32_t(zero(o, g) + 8) << (4 * (o % 8));
+    }
+  }
+  auto files = [&](bool with_zeros, std::int64_t in) {
+    auto bytes = [](const auto& v) {
+      return std::string(reinterpret_cast<const char*>(v.data()), v.size() * sizeof(v[0]));
+    };
+    const auto dir = nanoinfer::test_support::fresh_dir("q2_groups");
+    // A one-byte tensor first, so that every other one is unaligned in the file.
+    std::vector<FakeTensor> ts = {
+        {"pad", "U8", {1}, "x"},
+        {layer + ".weight_packed", "I32", {10, 32}, std::string(1280, '\0')},
+        {layer + ".weight_scale", "BF16", {10, 2}, bytes(scale)},
+        {layer + ".weight_shape", "I64", {2}, bytes(std::vector<std::int64_t>{10, in})}};
+    if (with_zeros) ts.push_back({layer + ".weight_zero_point", "I32", {2, 2}, bytes(zeros)});
+    nanoinfer::test_support::write_file(dir / "model.safetensors",
+                                        nanoinfer::test_support::safetensors_bytes(ts));
+    return WeightSet::open(dir);
+  };
+  for (const bool with_zeros : {true, false}) {
+    const auto groups = nanoinfer::model::w4_groups(files(with_zeros, 256), layer);
+    ASSERT_EQ(groups.size(), 20u);
+    for (int o = 0; o < 10; ++o) {
+      for (int g = 0; g < 2; ++g) {
+        EXPECT_EQ(to_float(groups[o * 2 + g].scale), 1.0f + o + 0.5f * g) << o << ", " << g;
+        EXPECT_EQ(groups[o * 2 + g].zero, with_zeros ? zero(o, g) : 0) << o << ", " << g;
+      }
+    }
+  }
+  EXPECT_THROW((void)nanoinfer::model::w4_groups(files(true, 255), layer), WeightsError);
+}
+
 TEST(Qwen2Weights, RefusesAnLmHeadInATiedModel) {
   expect_rejected("q2_tied_head", true,
                   [](std::vector<FakeTensor>& ts) {

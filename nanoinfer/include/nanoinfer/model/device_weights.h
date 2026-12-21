@@ -4,13 +4,16 @@
 //
 // All tensors live in one device allocation, in upload order, each at a 256-byte aligned
 // offset; padding is zero. Each tensor keeps the layout of its weight file: transformers'
-// [out_features, in_features], row-major, for linear weights. Kernels that need another layout
-// repack at load time, and record it here.
+// [out_features, in_features], row-major, for BF16 linear weights. Kernels that need another
+// layout repack at load time: a W4 layer keeps its packed integers, and joins its scales and zero
+// points into `weight_groups` (nanoinfer/model/qwen2_weights.h).
 
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>
+#include <functional>
 #include <map>
+#include <optional>
 #include <span>
 #include <string>
 #include <string_view>
@@ -18,6 +21,7 @@
 
 #include "nanoinfer/io/safetensors.h"
 #include "nanoinfer/model/config.h"
+#include "nanoinfer/model/qwen2_weights.h"
 
 namespace nanoinfer::model {
 
@@ -35,13 +39,16 @@ class DeviceWeights {
  public:
   static constexpr std::size_t kAlignment = 256;
 
-  // Copies the named tensors to one allocation on the current CUDA device, in the order given.
-  // Throws std::runtime_error if a name is missing or repeated, the device lacks memory, or a
-  // CUDA call fails.
-  static DeviceWeights upload(const io::WeightSet& weights, std::span<const std::string> names);
+  // The host bytes of one tensor, valid until the next call.
+  using Source = std::function<std::span<const std::byte>(const TensorSpec&)>;
 
-  // Device memory upload() would allocate, padding included. Throws as upload() on the names.
-  static std::size_t bytes_needed(const io::WeightSet& weights, std::span<const std::string> names);
+  // Copies the tensors to one allocation on the current CUDA device, in the order given, asking
+  // `source` for the bytes of each. Throws std::runtime_error if a name is repeated, `source`
+  // gives another size than the shape and dtype, the device lacks memory, or a CUDA call fails.
+  static DeviceWeights upload(std::span<const TensorSpec> specs, const Source& source);
+
+  // Device memory upload() would allocate, padding included. Throws if a name is repeated.
+  static std::size_t bytes_needed(std::span<const TensorSpec> specs);
 
   DeviceWeights() = default;
   ~DeviceWeights();
@@ -62,14 +69,18 @@ class DeviceWeights {
   std::map<std::string, DeviceTensor, std::less<>> tensors_;
 };
 
+// A decoder linear layer, in BF16 or W4.
+struct LinearWeights {
+  DeviceTensor weight;                 // BF16 [out, in], or W4 [out, in / 8] 32-bit words.
+  std::optional<DeviceTensor> groups;  // W4 only: [out, in / 128] kernels::W4Group.
+  std::optional<DeviceTensor> bias;    // BF16 [out]
+};
+
 struct Qwen2LayerWeights {
   DeviceTensor input_norm;
-  DeviceTensor q_proj, q_bias;
-  DeviceTensor k_proj, k_bias;
-  DeviceTensor v_proj, v_bias;
-  DeviceTensor o_proj;
+  LinearWeights q_proj, k_proj, v_proj, o_proj;
   DeviceTensor post_attention_norm;
-  DeviceTensor gate_proj, up_proj, down_proj;
+  LinearWeights gate_proj, up_proj, down_proj;
 };
 
 // The DeviceTensor fields point into `storage`: keep the whole struct together (moving the
@@ -83,8 +94,8 @@ struct Qwen2Weights {
   DeviceTensor lm_head;  // The same memory as embed_tokens when the embeddings are tied.
 };
 
-// Reads config.json, checks the weight files against the Qwen2 layout (BF16 for now), and
-// uploads them to the current CUDA device.
+// Reads config.json, checks the weight files against the Qwen2 layout in BF16 or, if the config
+// says so, W4, and uploads them to the current CUDA device.
 Qwen2Weights load_qwen2(const std::filesystem::path& model_dir);
 
 // Device memory load_qwen2() would allocate, from the file headers alone; nothing is uploaded.

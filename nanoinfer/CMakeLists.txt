@@ -56,7 +56,8 @@ if(BUILD_TESTING)
   target_link_libraries(nanoinfer_real_weights_tests PRIVATE
     nanoinfer_core nanoinfer_testing GTest::gtest_main)
   target_compile_definitions(nanoinfer_real_weights_tests PRIVATE
-    EDGEEXIT_DEFAULT_GOLDEN_DIR="${EDGEEXIT_DEFAULT_GOLDEN_DIR}")
+    EDGEEXIT_DEFAULT_GOLDEN_DIR="${EDGEEXIT_DEFAULT_GOLDEN_DIR}"
+    EDGEEXIT_DEFAULT_QUANTIZED_DIR="${EDGEEXIT_DEFAULT_QUANTIZED_DIR}")
   gtest_discover_tests(nanoinfer_real_weights_tests)
 endif()
 
@@ -71,6 +72,7 @@ add_library(nanoinfer
   src/kernels/attention.cu
   src/kernels/embedding.cu
   src/kernels/gemv.cu
+  src/kernels/gemv_w4.cu
   src/kernels/kv_store.cu
   src/kernels/logit_hash.cu
   src/kernels/mlp.cu
@@ -123,6 +125,7 @@ if(BUILD_TESTING)
   target_link_libraries(nanoinfer_gpu_tests PRIVATE nanoinfer GTest::gtest_main)
   target_compile_definitions(nanoinfer_gpu_tests PRIVATE
     EDGEEXIT_DEFAULT_GOLDEN_DIR="${EDGEEXIT_DEFAULT_GOLDEN_DIR}"
+    EDGEEXIT_DEFAULT_QUANTIZED_DIR="${EDGEEXIT_DEFAULT_QUANTIZED_DIR}"
     EDGEEXIT_TEST_DATA_DIR="${CMAKE_CURRENT_SOURCE_DIR}/tests/data")
   gtest_discover_tests(nanoinfer_gpu_tests PROPERTIES LABELS gpu)
 
@@ -133,6 +136,7 @@ if(BUILD_TESTING)
     tests/kernels/attention_test.cpp
     tests/kernels/embedding_test.cpp
     tests/kernels/gemv_test.cpp
+    tests/kernels/gemv_w4_test.cpp
     tests/kernels/kv_store_test.cpp
     tests/kernels/logit_hash_test.cpp
     tests/kernels/mlp_test.cpp
@@ -146,17 +150,19 @@ if(BUILD_TESTING)
   target_link_libraries(nanoinfer_kernel_tests PRIVATE
     nanoinfer nanoinfer_testing GTest::gtest_main)
   target_compile_definitions(nanoinfer_kernel_tests PRIVATE
-    EDGEEXIT_DEFAULT_GOLDEN_DIR="${EDGEEXIT_DEFAULT_GOLDEN_DIR}")
+    EDGEEXIT_DEFAULT_GOLDEN_DIR="${EDGEEXIT_DEFAULT_GOLDEN_DIR}"
+    EDGEEXIT_DEFAULT_QUANTIZED_DIR="${EDGEEXIT_DEFAULT_QUANTIZED_DIR}")
   gtest_discover_tests(nanoinfer_kernel_tests PROPERTIES LABELS gpu)
 
   # T2 (docs/SPEC.md §9): the whole model against the golden set and the real weights (skipped when
   # either is absent).
-  add_executable(nanoinfer_model_tests tests/qwen2_test.cpp)
+  add_executable(nanoinfer_model_tests tests/qwen2_test.cpp tests/w4_model_test.cpp)
   target_include_directories(nanoinfer_model_tests PRIVATE tests)
   target_link_libraries(nanoinfer_model_tests PRIVATE
     nanoinfer nanoinfer_testing GTest::gtest_main)
   target_compile_definitions(nanoinfer_model_tests PRIVATE
-    EDGEEXIT_DEFAULT_GOLDEN_DIR="${EDGEEXIT_DEFAULT_GOLDEN_DIR}")
+    EDGEEXIT_DEFAULT_GOLDEN_DIR="${EDGEEXIT_DEFAULT_GOLDEN_DIR}"
+    EDGEEXIT_DEFAULT_QUANTIZED_DIR="${EDGEEXIT_DEFAULT_QUANTIZED_DIR}")
   gtest_discover_tests(nanoinfer_model_tests PROPERTIES LABELS gpu)
 
   add_test(NAME nanoinfer_cli.version COMMAND nanoinfer_cli --version)

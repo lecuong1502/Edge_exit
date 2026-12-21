@@ -44,6 +44,9 @@ endif()
 # The golden set tests read unless EDGEEXIT_GOLDEN_DIR is set in the environment (SPEC §6.8).
 set(EDGEEXIT_DEFAULT_GOLDEN_DIR
   "${PROJECT_SOURCE_DIR}/data/golden/deepseek-ai--DeepSeek-R1-Distill-Qwen-1.5B")
+# The same model's quantized models, one directory per precision, unless EDGEEXIT_QUANTIZED_DIR is
+# set in the environment (SPEC §4.2).
+set(EDGEEXIT_DEFAULT_QUANTIZED_DIR "${PROJECT_SOURCE_DIR}/data/quantized/r1-distill-qwen-1.5b")
 
 add_subdirectory(nanoinfer/exitrules)
 add_subdirectory(nanoinfer/testing)  # golden-file reader for tests; CUDA-free

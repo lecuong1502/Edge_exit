@@ -14,7 +14,7 @@ using nanoinfer::kernels::mlp_scratch_size;
 using nanoinfer::kernels::MlpWeights;
 
 std::vector<Bf16> run(const MlpWeights& w, const std::vector<Bf16>& x) {
-  const int rows = static_cast<int>(x.size()) / w.gate.in;
+  const int rows = static_cast<int>(x.size()) / nanoinfer::kernels::in_features(w.gate);
   const DeviceBuffer<Bf16> d_x(x);
   DeviceBuffer<Bf16> scratch(mlp_scratch_size(w, rows)), y(x.size());
   mlp(w, d_x.get(), rows, scratch.get(), y.get(), nullptr);
@@ -29,9 +29,9 @@ TEST_F(MlpGolden, T1WithinTolerance) {
   const DeviceBuffer<Bf16> d_gate(bf16(gate));
   const DeviceBuffer<Bf16> d_up(bf16(load("params/model.layers.0.mlp.up_proj.weight")));
   const DeviceBuffer<Bf16> d_down(bf16(load("params/model.layers.0.mlp.down_proj.weight")));
-  const MlpWeights w{.gate = {d_gate.get(), nullptr, hidden, inter},
-                     .up = {d_up.get(), nullptr, hidden, inter},
-                     .down = {d_down.get(), nullptr, inter, hidden}};
+  const MlpWeights w{.gate = Linear{d_gate.get(), nullptr, hidden, inter},
+                     .up = Linear{d_up.get(), nullptr, hidden, inter},
+                     .down = Linear{d_down.get(), nullptr, inter, hidden}};
   expect_close(load("mlp/y"), run(w, bf16(load("mlp/x"))));
 }
 
@@ -40,9 +40,9 @@ TEST(Mlp, ARowDoesNotDependOnTheOtherRows) {
   const DeviceBuffer<Bf16> gate(random_bf16(kHidden * kInter, 13, 0.1f));
   const DeviceBuffer<Bf16> up(random_bf16(kHidden * kInter, 14, 0.1f));
   const DeviceBuffer<Bf16> down(random_bf16(kHidden * kInter, 15, 0.1f));
-  const MlpWeights w{.gate = {gate.get(), nullptr, kHidden, kInter},
-                     .up = {up.get(), nullptr, kHidden, kInter},
-                     .down = {down.get(), nullptr, kInter, kHidden}};
+  const MlpWeights w{.gate = Linear{gate.get(), nullptr, kHidden, kInter},
+                     .up = Linear{up.get(), nullptr, kHidden, kInter},
+                     .down = Linear{down.get(), nullptr, kInter, kHidden}};
   const auto x = random_bf16(kMaxRows * kHidden, 16);
   const auto all = run(w, x);
   for (int r = 0; r < kMaxRows; ++r) {

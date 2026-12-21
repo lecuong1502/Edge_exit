@@ -66,7 +66,7 @@ TEST_F(RealWeights, ConfigMatchesTheGoldenIndex) {
 TEST_F(RealWeights, NamesShapesAndDtypesMatchTheQwen2Layout) {
   const ModelConfig c = nanoinfer::model::load_model_config(model_dir_);
   const WeightSet w = WeightSet::open(model_dir_);
-  nanoinfer::model::check_qwen2_weights(c, w, DType::kBF16);  // Throws on any mismatch.
+  nanoinfer::model::check_qwen2_weights(c, w);  // Throws on any mismatch.
   EXPECT_EQ(w.names().size(), nanoinfer::model::qwen2_tensor_specs(c).size());
 
   // Spot checks written out by hand, independent of qwen2_tensor_specs: the shapes of

@@ -25,56 +25,63 @@ std::int64_t DeviceTensor::numel() const {
 
 namespace {
 
-// Where each tensor goes in the allocation, and its size. A missing or repeated name throws.
+std::size_t spec_bytes(const TensorSpec& spec) {
+  std::size_t n = io::dtype_size(spec.dtype);
+  for (std::int64_t d : spec.shape) n *= static_cast<std::size_t>(d);
+  return n;
+}
+
+// Where each tensor goes in the allocation, and its size. A repeated name throws.
 struct Layout {
-  std::vector<std::pair<const io::TensorView*, std::size_t>> offsets;
+  std::vector<std::size_t> offsets;
   std::size_t total = 0;
 };
 
-Layout lay_out(const io::WeightSet& weights, std::span<const std::string> names) {
+Layout lay_out(std::span<const TensorSpec> specs) {
   Layout out;
   std::set<std::string_view> seen;
-  for (const std::string& name : names) {
-    if (!seen.insert(name).second) {
-      throw std::runtime_error("DeviceWeights::upload: tensor '" + name + "' is listed twice");
+  for (const TensorSpec& spec : specs) {
+    if (!seen.insert(spec.name).second) {
+      throw std::runtime_error("tensor '" + spec.name + "' listed twice for upload");
     }
-    const io::TensorView& t = weights.at(name);
-    out.offsets.emplace_back(&t, out.total);
-    out.total = align_up(out.total + t.data.size(), DeviceWeights::kAlignment);
+    out.offsets.push_back(out.total);
+    out.total = align_up(out.total + spec_bytes(spec), DeviceWeights::kAlignment);
   }
   return out;
 }
 
 }  // namespace
 
-std::size_t DeviceWeights::bytes_needed(const io::WeightSet& weights,
-                                        std::span<const std::string> names) {
-  return lay_out(weights, names).total;
+std::size_t DeviceWeights::bytes_needed(std::span<const TensorSpec> specs) {
+  return lay_out(specs).total;
 }
 
-DeviceWeights DeviceWeights::upload(const io::WeightSet& weights,
-                                    std::span<const std::string> names) {
-  // Lay out every tensor first, so a missing name fails before any device work.
-  const auto [plan, total] = lay_out(weights, names);
+DeviceWeights DeviceWeights::upload(std::span<const TensorSpec> specs, const Source& source) {
+  const Layout plan = lay_out(specs);
 
   DeviceWeights out;
-  if (total == 0) return out;
-  require_free_memory(total, "loading the weights");
+  if (plan.total == 0) return out;
+  require_free_memory(plan.total, "loading the weights");
   void* base = nullptr;
-  check_cuda(cudaMalloc(&base, total), "cudaMalloc(" + std::to_string(total) + " bytes)");
+  check_cuda(cudaMalloc(&base, plan.total), "cudaMalloc(" + std::to_string(plan.total) + " bytes)");
   out.base_ = static_cast<std::byte*>(base);
-  out.bytes_ = total;
-  check_cuda(cudaMemset(base, 0, total), "cudaMemset");  // Zero padding, for reproducible bytes.
+  out.bytes_ = plan.total;
+  check_cuda(cudaMemset(base, 0, plan.total), "cudaMemset");  // Zero padding: reproducible bytes.
 
-  for (const auto& [t, offset] : plan) {
-    // The source is the mapped file; a pageable copy is fine at load time.
-    check_cuda(
-        cudaMemcpy(out.base_ + offset, t->data.data(), t->data.size(), cudaMemcpyHostToDevice),
-        "cudaMemcpy of '" + t->name + "'");
-    out.tensors_.emplace(t->name, DeviceTensor{.dtype = t->dtype,
-                                               .shape = t->shape,
-                                               .data = out.base_ + offset,
-                                               .bytes = t->data.size()});
+  for (std::size_t i = 0; i < specs.size(); ++i) {
+    const TensorSpec& spec = specs[i];
+    const std::span<const std::byte> data = source(spec);
+    if (data.size() != spec_bytes(spec)) {
+      throw std::runtime_error("tensor '" + spec.name + "' has " + std::to_string(data.size()) +
+                               " bytes, expected " + std::to_string(spec_bytes(spec)));
+    }
+    std::byte* to = out.base_ + plan.offsets[i];
+    // The source is often the mapped file; a pageable copy is fine at load time.
+    check_cuda(cudaMemcpy(to, data.data(), data.size(), cudaMemcpyHostToDevice),
+               "cudaMemcpy of '" + spec.name + "'");
+    out.tensors_.emplace(
+        spec.name,
+        DeviceTensor{.dtype = spec.dtype, .shape = spec.shape, .data = to, .bytes = data.size()});
   }
   return out;
 }
@@ -113,45 +120,62 @@ const DeviceTensor& DeviceWeights::at(std::string_view name) const {
 
 namespace {
 
-// The tensors a Qwen2 model uploads, in order, after checking the files against its config.
-std::vector<std::string> qwen2_upload_names(const ModelConfig& config, const io::WeightSet& files) {
-  check_qwen2_weights(config, files, io::DType::kBF16);
-  std::vector<std::string> names;
-  for (const TensorSpec& spec : qwen2_tensor_specs(config)) names.push_back(spec.name);
-  return names;
+constexpr std::string_view kGroupsSuffix = ".weight_groups";
+
+LinearWeights linear_weights(const DeviceWeights& s, const ModelConfig& c, const std::string& layer,
+                             bool bias) {
+  LinearWeights w;
+  if (c.w4) {
+    w.weight = s.at(layer + ".weight_packed");
+    w.groups = s.at(layer + std::string(kGroupsSuffix));
+  } else {
+    w.weight = s.at(layer + ".weight");
+  }
+  if (bias) w.bias = s.at(layer + ".bias");
+  return w;
 }
 
 }  // namespace
 
 std::size_t qwen2_weight_bytes(const std::filesystem::path& model_dir) {
-  const io::WeightSet files = io::WeightSet::open(model_dir);
-  return DeviceWeights::bytes_needed(files,
-                                     qwen2_upload_names(load_model_config(model_dir), files));
+  const ModelConfig config = load_model_config(model_dir);
+  check_qwen2_weights(config, io::WeightSet::open(model_dir));
+  return DeviceWeights::bytes_needed(qwen2_device_specs(config));
 }
 
 Qwen2Weights load_qwen2(const std::filesystem::path& model_dir) {
   Qwen2Weights w;
   w.config = load_model_config(model_dir);
   const io::WeightSet files = io::WeightSet::open(model_dir);
-  w.storage = DeviceWeights::upload(files, qwen2_upload_names(w.config, files));
+  check_qwen2_weights(w.config, files);
+  std::vector<kernels::W4Group> groups;  // Of the W4 layer being uploaded.
+  w.storage = DeviceWeights::upload(
+      qwen2_device_specs(w.config), [&](const TensorSpec& spec) -> std::span<const std::byte> {
+        if (spec.name.ends_with(kGroupsSuffix)) {
+          groups = w4_groups(files, spec.name.substr(0, spec.name.size() - kGroupsSuffix.size()));
+          return std::as_bytes(std::span(groups));
+        }
+        return files.at(spec.name).data;
+      });
 
   const auto& s = w.storage;
   w.embed_tokens = s.at("model.embed_tokens.weight");
   for (std::int64_t i = 0; i < w.config.num_layers; ++i) {
     const std::string p = "model.layers." + std::to_string(i) + ".";
+    auto linear = [&](const char* layer, bool bias = false) {
+      return linear_weights(s, w.config, p + layer, bias);
+    };
+    const bool qkv_bias = w.config.attention_bias;
     w.layers.push_back(Qwen2LayerWeights{
         .input_norm = s.at(p + "input_layernorm.weight"),
-        .q_proj = s.at(p + "self_attn.q_proj.weight"),
-        .q_bias = s.at(p + "self_attn.q_proj.bias"),
-        .k_proj = s.at(p + "self_attn.k_proj.weight"),
-        .k_bias = s.at(p + "self_attn.k_proj.bias"),
-        .v_proj = s.at(p + "self_attn.v_proj.weight"),
-        .v_bias = s.at(p + "self_attn.v_proj.bias"),
-        .o_proj = s.at(p + "self_attn.o_proj.weight"),
+        .q_proj = linear("self_attn.q_proj", qkv_bias),
+        .k_proj = linear("self_attn.k_proj", qkv_bias),
+        .v_proj = linear("self_attn.v_proj", qkv_bias),
+        .o_proj = linear("self_attn.o_proj"),
         .post_attention_norm = s.at(p + "post_attention_layernorm.weight"),
-        .gate_proj = s.at(p + "mlp.gate_proj.weight"),
-        .up_proj = s.at(p + "mlp.up_proj.weight"),
-        .down_proj = s.at(p + "mlp.down_proj.weight"),
+        .gate_proj = linear("mlp.gate_proj"),
+        .up_proj = linear("mlp.up_proj"),
+        .down_proj = linear("mlp.down_proj"),
     });
   }
   w.final_norm = s.at("model.norm.weight");
