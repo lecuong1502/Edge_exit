@@ -4,7 +4,7 @@ import sys
 
 import pytest
 
-from edgeexit.analysis.generate import run_logged, throughput
+from edgeexit.analysis.generate import parse_run, run_logged, throughput
 
 
 def test_adds_up_the_speed_of_finished_batches_over_slots(tmp_path):
@@ -50,3 +50,11 @@ def test_stops_the_engine_when_time_runs_out(tmp_path):
     command = [sys.executable, "-uc", "import time; print('on'); time.sleep(60)"]
     assert run_logged(command, log, seconds=1.0) is None
     assert log.read_text().endswith("stopped: out of time\n")
+
+
+def test_parses_a_run():
+    assert parse_run("w4-awq:3") == ("w4-awq", 3, False)
+    assert parse_run("bf16:2:direct") == ("bf16", 2, True)
+    for bad in ("bf16", "bf16:2:fast", "bf16:x"):
+        with pytest.raises(ValueError):
+            parse_run(bad)

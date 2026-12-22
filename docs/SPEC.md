@@ -244,7 +244,7 @@ All CLIs take a config file plus overrides, and write outputs together with a ma
 | `python -m edgeexit.oracle.greedy --spec <runspec> --traces <file> --out <file> [--threads <n>] [--bf16-device cpu\|cuda]` | run spec, `traces.jsonl` | JSON report; fails on an unexplained mismatch (§6.9) |
 | `python -m edgeexit.eval --spec <runspec> --traces <dir>... [--out <dir>]` | run spec, one traces directory per seed | `data/grades/<run-id>/`: `grades.jsonl`, `results.json` (§6.10) |
 | `python -m edgeexit.eval.reference --model <name> --sample <benchmark>=<n>... --out <dir> [--skip-thinking] [--seed <n>] [--batch <n>] [--max-new-tokens <n>]` | run specs, HF checkpoint | `config.json`, `reference.jsonl`: HF answers with our grades, for the check by hand (§6.10) |
-| `python -m edgeexit.analysis.generate --model <name> --benchmark <name> --seed <n> --run <precision>:<batch>... [--minutes <n>]` | run spec, models | `data/traces/<model>/<benchmark>/<precision>/seed<n>/`, and its timed log `seed<n>.log`; resumes in time slots (#21) |
+| `python -m edgeexit.analysis.generate --model <name> --benchmark <name> --seed <n> --run <precision>:<batch>[:direct]... [--minutes <n>] [--engine <binary>]` | run spec, models | `data/traces/<model>/<benchmark>/<precision>/seed<n>/`, and its timed log `seed<n>.log`; resumes in time slots (#21) |
 | `python -m edgeexit.analysis.accuracy <grading run>... [--out <dir>]` | grading runs, `configs/baselines.yaml` | `data/accuracy/<run-id>/`: `results.json`, `table.md`, against published numbers (#21) |
 | `python -m edgeexit.probes`, `.fidelity`, `.analysis` | — | offline-tier entry points |
 
