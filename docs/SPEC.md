@@ -243,7 +243,7 @@ All CLIs take a config file plus overrides, and write outputs together with a ma
 | `python -m edgeexit.quant perplexity [--model <name>]... [--precision <code>]... [--root <dir>] [--out <dir>]` | quantized models | `data/perplexity/<run-id>/results.json` (§4.2) |
 | `python -m edgeexit.oracle.greedy --spec <runspec> --traces <file> --out <file> [--threads <n>] [--bf16-device cpu\|cuda]` | run spec, `traces.jsonl` | JSON report; fails on an unexplained mismatch (§6.9) |
 | `python -m edgeexit.eval --spec <runspec> --traces <dir>... [--out <dir>]` | run spec, one traces directory per seed | `data/grades/<run-id>/`: `grades.jsonl`, `results.json` (§6.10) |
-| `python -m edgeexit.eval.reference --model <name> --sample <benchmark>=<n>... --out <dir>` | run specs, HF checkpoint | `reference.jsonl`: HF answers with our grades, for the check by hand (§6.10) |
+| `python -m edgeexit.eval.reference --model <name> --sample <benchmark>=<n>... --out <dir> [--skip-thinking] [--seed <n>] [--batch <n>] [--max-new-tokens <n>]` | run specs, HF checkpoint | `config.json`, `reference.jsonl`: HF answers with our grades, for the check by hand (§6.10) |
 | `python -m edgeexit.probes`, `.fidelity`, `.analysis` | — | offline-tier entry points |
 
 **`nanoinfer generate` in detail** (#8, #10–#14): `nanoinfer generate --spec <dir> --model <dir> --out <dir> [--precision bf16\|fp8\|w4-awq\|w4-gptq\|w3] [--seed <n>] [--greedy] [--max-new-tokens <n>] [--max-queries <n>] [--batch <n>] [--logit-hashes] [--no-cuda-graphs] [--measure [--idle-seconds <n>]]`.
@@ -473,15 +473,15 @@ The command fails if any mismatch is unexplained. The report lists every mismatc
 **Which answer.** The last complete `\boxed{}`. Without one, the last "the answer is X" or "Answer: X" (`stated`). Without either, for math and only if the trace ended with EOS, the answer in the last sentence (`concluded`): its last math or bold span, or its only number. An answer split over several boxes is graded by the last box only.
 
 **What counts as correct.**
-- Math: math-verify, on the answer and the gold answer. We correct three things: a currency sign or a final full stop is removed; plain words after a number ("18 dollars") are read as a unit; and two different number bases are a mismatch, which math-verify ignores. As math-verify does, 10% equals both 10 and 0.1, and an answer without its base or degree sign is accepted.
-- GPQA-Diamond: the letter, or the exact text of one choice.
+- Math: math-verify, on the answer and the gold answer. We correct what it misreads: a currency sign, a final full stop, or a thin space between thousands is removed; plain words after a number ("18 dollars") are a unit; "5 million" is 5,000,000; and two different number bases are a mismatch. As math-verify does, 10% equals both 10 and 0.1, and an answer without its base or degree sign is accepted. It is also lenient about brackets: (1,2) equals {1,2}.
+- GPQA-Diamond: the letter, alone or followed by its text or a reason, or the exact text of one choice.
 - If math-verify fails or times out, the answer counts as wrong, `grading_error` holds the reason, and the summary counts such cases.
 
 **Metrics.** `pass_at_1` is the share of correct traces per seed, averaged over seeds. An overthinking error is defined in [4] as a wrong answer from a trace whose reasoning reached the correct solution at some point. That paper has GPT-5 judge each wrong trace. We use two string tests instead (a deviation), so our rates are not directly comparable to the paper's:
 - `overthinking_stated`: the reasoning gives the gold answer in `\boxed{}` or in "the answer is X". This is strict: models often reach an answer without these words.
 - `overthinking_mentioned`: the gold answer occurs anywhere in the reasoning, in a common spelling. This is loose: a short answer, or one named in the question, can occur by chance. It is null for GPQA-Diamond, where the question itself lists every choice.
 
-**Check by hand.** `python -m edgeexit.eval.reference` samples answers with Hugging Face and records our grades. `tests/eval/data/hf_answers.jsonl` keeps the ends of such answers with verdicts made by reading them, and a test compares the grader with those verdicts. For GPQA-Diamond it keeps only the answer line, because the authors ask that questions are not posted.
+**Check by hand.** `python -m edgeexit.eval.reference` samples answers with Hugging Face and records our grades. With `--skip-thinking` it closes the think block at once, so that every query gets a short answer; the token limit of a short check otherwise cuts most queries off. `tests/eval/data/hf_answers.jsonl` keeps the ends of such answers with verdicts made by reading them, and a test compares the grader with those verdicts. For GPQA-Diamond it keeps only the answer line, because the authors ask that questions are not posted.
 
 ---
 

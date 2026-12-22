@@ -24,9 +24,9 @@ from typing import TYPE_CHECKING, Any
 from edgeexit.eval.answers import (
     GradingError,
     extract_answer,
+    given_answers,
     is_correct,
     mentions,
-    stated_answers,
 )
 from edgeexit.manifest import MANIFEST_NAME, ManifestError, file_sha256, read_manifest
 from edgeexit.runspec.build import read_runspec
@@ -39,31 +39,28 @@ THINK_END = "</think>"
 SAME_FIELDS = ("precision", "lm_head_dtype", "checkpoint_sha256", "split", "sampling")
 
 
-def split_output(
-    tok: PreTrainedTokenizerBase, trace: Mapping[str, Any], *, eos_ids: Sequence[int]
-) -> tuple[str, str]:
+def split_text(text: str, *, finished: bool) -> tuple[str, str]:
     """The reasoning, and the final text, in which the answer is looked for.
 
-    The final text is what follows ``</think>``. A trace that ends by itself without one is all
-    final text, and its reasoning is the same text. A trace cut off by the token limit before
-    ``</think>`` has no final text: whatever it boxed on the way, it was still reasoning.
+    The final text is what follows the first ``</think>``. A text that ends by itself
+    (``finished``) without one is all final text, and its reasoning is the same text. A text cut
+    off by the token limit before ``</think>`` has no final text: whatever it boxed on the way, it
+    was still reasoning.
     """
+    reasoning, think_end, final = text.partition(THINK_END)
+    if not think_end and finished:
+        final = text
+    return reasoning, final
 
-    def decode(ids: Sequence[int]) -> str:
-        return tok.decode(ids, skip_special_tokens=False, clean_up_tokenization_spaces=False)
 
-    ids = list(trace["output_ids"])
-    if trace["finish_reason"] == "eos" and ids and ids[-1] in eos_ids:
+def detokenize(
+    tok: PreTrainedTokenizerBase, output_ids: Sequence[int], *, eos_ids: Sequence[int]
+) -> str:
+    """The output's text, without a closing EOS token; other special tokens stay visible."""
+    ids = list(output_ids)
+    if ids and ids[-1] in eos_ids:
         ids.pop()
-    pos = trace["think_end_pos"]
-    if pos is None:
-        text = decode(ids)
-        return text, text if trace["finish_reason"] == "eos" else ""
-    # The first token of </think> can also hold the end of the reasoning (SPEC §6.3).
-    before, end, final = decode(ids[pos:]).partition(THINK_END)
-    if not end:
-        raise ValueError(f"query {trace['query_id']}: no {THINK_END} at think_end_pos {pos}")
-    return decode(ids[:pos]) + before, final
+    return tok.decode(ids, skip_special_tokens=False, clean_up_tokenization_spaces=False)
 
 
 def grade_text(
@@ -81,7 +78,7 @@ def grade_text(
             error = str(e)
 
     def states_gold() -> bool:
-        for candidate in dict.fromkeys(stated_answers(reasoning)):
+        for candidate in dict.fromkeys(given_answers(reasoning)):
             try:
                 if is_correct(gold, candidate, choices=choices):
                     return True
@@ -127,9 +124,10 @@ def grade_traces(
                 key = trace["query_id"], trace["seed"]
                 if key in grades:
                     raise ValueError(f"{directory}: query {key[0]} seed {key[1]} occurs twice")
-                reasoning, final = split_output(tok, trace, eos_ids=spec.header["eos_ids"])
+                text = detokenize(tok, trace["output_ids"], eos_ids=spec.header["eos_ids"])
                 query = queries[trace["query_id"]]
                 finished = trace["finish_reason"] == "eos"
+                reasoning, final = split_text(text, finished=finished)
                 grades[key] = {
                     "query_id": trace["query_id"],
                     "seed": trace["seed"],

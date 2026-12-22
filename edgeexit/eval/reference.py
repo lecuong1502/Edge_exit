@@ -3,12 +3,13 @@
     uv run --group ml python -m edgeexit.eval.reference --model r1-distill-qwen-1.5b \\
         --sample gsm8k=5 --sample math500=6 --out DIR
 
-Takes the first queries of each run spec, samples with the model's main settings, and writes
-``reference.jsonl`` to a new directory: each query's final text (after ``</think>``) with our
-grade. A person or agent then judges each answer by reading it. The sample tests the grader, not
-the model: its token limit is short, so its accuracy means nothing. ``--skip-thinking`` closes the
-think block at once, for models whose prompt opens it (R1-Distill), so that every query gets a
-short answer, right or wrong.
+Takes the first queries of each run spec, samples with the model's main settings, and writes a new
+directory: ``config.json``, how the sample was made, and ``reference.jsonl``, each query's final
+text (after ``</think>``) with our grade. A person or agent then judges each answer by reading it.
+
+The sample tests the grader, not the model: its token limit is short, so its accuracy means
+nothing. ``--skip-thinking`` closes the think block at once, for models whose prompt opens it
+(R1-Distill), so that every query gets a short answer, right or wrong.
 
 Offline only: this module never runs on a measured path (ADR-0002).
 """
@@ -19,7 +20,7 @@ import argparse
 import json
 from pathlib import Path
 
-from edgeexit.eval.grade import THINK_END, grade_text
+from edgeexit.eval.grade import THINK_END, detokenize, grade_text, split_text
 from edgeexit.manifest import repo_commit
 from edgeexit.runspec.build import read_runspec
 from edgeexit.runspec.pipeline import default_output_dir
@@ -41,6 +42,7 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
 
     import torch
+    import transformers
     from transformers import AutoModelForCausalLM, AutoTokenizer
 
     commit = repo_commit()
@@ -60,6 +62,15 @@ def main(argv: list[str] | None = None) -> int:
     model = AutoModelForCausalLM.from_pretrained(
         model_id, dtype=torch.bfloat16, device_map="cuda", **source
     ).eval()
+    config = {
+        "commit": commit,
+        "model_id": model_id,
+        **source,
+        **{k: v for k, v in vars(args).items() if k != "out"},
+        "sampling": sampling,
+        "libraries": {"torch": torch.__version__, "transformers": transformers.__version__},
+    }
+    (args.out / "config.json").write_text(json.dumps(config, indent=2) + "\n")
     torch.manual_seed(args.seed)
     with open(args.out / "reference.jsonl", "w", encoding="utf-8") as f:
         for start in range(0, len(queries), args.batch):
@@ -82,12 +93,9 @@ def main(argv: list[str] | None = None) -> int:
                 )
             for (benchmark, q), row in zip(batch, out[:, width:].tolist(), strict=True):
                 end = next((i for i, t in enumerate(row) if t in eos), None)
-                text = tok.decode(
-                    row[:end], skip_special_tokens=False, clean_up_tokenization_spaces=False
-                )
-                reasoning, think_end, final = text.partition(THINK_END)
-                if not think_end and end is not None:  # as in split_output
-                    final = text
+                finished = end is not None
+                text = detokenize(tok, row[: end + 1] if finished else row, eos_ids=eos)
+                reasoning, final = split_text(text, finished=finished)
                 record = {
                     "model": args.model,
                     "benchmark": benchmark,
@@ -95,9 +103,9 @@ def main(argv: list[str] | None = None) -> int:
                     "gold_answer": q["gold_answer"],
                     "choices": q["meta"].get("choices"),
                     "skip_thinking": args.skip_thinking,
-                    "finish_reason": "max_tokens" if end is None else "eos",
+                    "finish_reason": "eos" if finished else "max_tokens",
                     "final_text": final,
-                    "grade": grade_text(q, reasoning, final, finished=end is not None),
+                    "grade": grade_text(q, reasoning, final, finished=finished),
                     "commit": commit,
                 }
                 f.write(json.dumps(record, ensure_ascii=False) + "\n")

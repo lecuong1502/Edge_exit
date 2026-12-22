@@ -16,16 +16,20 @@ import json
 import sys
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from edgeexit.eval.grade import grade_traces, summarize
 from edgeexit.manifest import MANIFEST_NAME, file_sha256, read_manifest, repo_commit
 from edgeexit.paths import DATA_DIR
 
+if TYPE_CHECKING:
+    from transformers import PreTrainedTokenizerBase
+
 GRADES_ROOT = DATA_DIR / "grades"
 LIBRARIES = ("math-verify", "latex2sympy2-extended", "sympy", "transformers", "tokenizers")
 
 
-def load_tokenizer(model_id: str, revision: str):
+def load_tokenizer(model_id: str, revision: str) -> PreTrainedTokenizerBase:
     from transformers import AutoTokenizer
 
     return AutoTokenizer.from_pretrained(model_id, revision=revision)

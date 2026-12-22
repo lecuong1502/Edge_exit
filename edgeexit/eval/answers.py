@@ -31,10 +31,15 @@ _NUMBER = re.compile(r"(?<![\w.])-?(?:\\?\$)?\d[\d,]*(?:\.\d+)?(?:/\d+)?")
 # or else the rest of the sentence. A "." ends a sentence only before white space, so "3.5" stays
 # whole.
 _STATED = re.compile(
-    r"\banswer\b[*\s]*(?:is|=|:)[*\s:]*"
+    r"(?:\b(?:answer|(?:correct|right|best) (?:option|choice))\b[*\s]*(?:is|=|:)"
+    r"|\bfinal answer\**[ \t]*\n)[*\s:]*"  # the second is a heading above the answer
     rf"(?:{_MATH}|(?P<plain>[^\n]+?)(?=[.;!?](?:\s|$)|\n|$))",
     re.IGNORECASE | re.DOTALL,
 )
+
+
+# "check the answer: it is right" gives no answer.
+_CLAUSE = re.compile(r"[a-z]+(?:\s+[A-Za-z]+){2,}")
 
 
 def boxed_answers(text: str) -> list[str]:
@@ -69,7 +74,10 @@ def _phrased_answers(text: str) -> list[str]:
     for m in _STATED.finditer(text):
         answer = next(g for g in m.groups() if g is not None)
         if m.group("plain"):
-            answer = _key_part(answer) or answer.replace("**", "")
+            key = _key_part(answer)
+            if key is None and _CLAUSE.match(answer):
+                continue
+            answer = key or answer.replace("**", "")
         if answer.strip() and _BOX not in answer:
             found.append(answer.strip())
     return found
@@ -96,8 +104,8 @@ def _conclusion(text: str) -> str | None:
     return _key_part(re.split(r"(?<=[.!?])\s+", lines[-1].strip())[-1])
 
 
-def stated_answers(text: str) -> list[str]:
-    """Every answer the text commits to: the boxed ones, then those in "the answer is X"."""
+def given_answers(text: str) -> list[str]:
+    """Every answer the text gives: the boxed ones, then those in "the answer is X"."""
     return boxed_answers(text) + _phrased_answers(text)
 
 
@@ -130,9 +138,13 @@ class GradingError(RuntimeError):
 
 
 _WRAPPERS = re.compile(r"\\(?:text|textbf|mathbf|mathrm|boldsymbol)\s*\{([^{}]*)\}")
-# The letter itself must be upper case: the "a" of "a proton" picks nothing.
+# The letter itself must be upper case: the "a" of "a proton" picks nothing. After it may come the
+# choice's text ("B. blue") or a reason ("B because ..."), but no second letter ("B or C").
 _LETTER = re.compile(
-    r"(?:(?:[Oo]ption|[Cc]hoice)\s+)?\(?([A-Z])(?:\)|\s*[.:)]\s*.*|\s*)", re.DOTALL
+    r"(?:(?:[Oo]ption|[Cc]hoice)\s+)?\(?([A-Z])\)?\s*"
+    r"(?![.:),\s]*(?:(?:or|and|/|&)\s*)?\(?[A-Z]\)?(?:\W|$))"
+    r"(?:(?<=\))|[.:,]|(?:because|since|as|which)\b|$).*",
+    re.DOTALL,
 )
 
 
@@ -170,11 +182,11 @@ def _same_math(gold: str, answer: str) -> bool:
         raise GradingError(f"{type(e).__name__}: {e}") from e
 
 
-# "18 dollars" without \text{}, where math-verify would multiply 18 by the letters. "5 million"
-# has no unit.
-_PLAIN_UNIT = re.compile(
-    r"(-?[\d.,/]*\d)\s+(?!(?:hundred|thousand|million|billion|trillion)\b)[A-Za-z]{3,}(?:\s+[A-Za-z]+)*"
-)
+# "18 dollars" without \text{}, where math-verify would multiply 18 by the letters.
+_SCALES = {"hundred": 2, "thousand": 3, "million": 6, "billion": 9, "trillion": 12}
+_SCALED = re.compile(rf"(-?[\d.,]*\d)\s*(?:\\text\s*\{{)?\s*({'|'.join(_SCALES)})\b.*")
+_THIN_THOUSANDS = re.compile(r"(?<=\d)(?:\\[,;:! ]|\{,\}|~)+(?=\d{3}(?!\d))")
+_PLAIN_UNIT = re.compile(r"(-?[\d.,/]*\d)\s+[A-Za-z]{3,}(?:\s+[A-Za-z]+)*")
 
 
 def _parse(expression: str) -> list:
@@ -182,7 +194,10 @@ def _parse(expression: str) -> list:
 
     # A currency sign or a final full stop makes math-verify read the whole answer as text.
     clean = expression.replace("\\$", "").replace("$", "").strip().rstrip(".")
-    if m := _PLAIN_UNIT.fullmatch(clean):
+    clean = _THIN_THOUSANDS.sub("", clean)
+    if m := _SCALED.fullmatch(clean):
+        clean = rf"{m.group(1)} \times 10^{{{_SCALES[m.group(2)]}}}"
+    elif m := _PLAIN_UNIT.fullmatch(clean):
         clean = m.group(1)
     return parse(
         f"{_BOX}{clean}}}",
@@ -200,9 +215,13 @@ def mentions(gold: str, text: str) -> bool:
     needle = _spelling(gold)
     if not needle:
         return False
-    # Not inside a longer number or word.
-    before = r"(?<![0-9A-Za-z])(?<!\d\.)" if needle[0].isalnum() else ""
-    after = r"(?![0-9A-Za-z])(?!\.\d)" if needle[-1].isalnum() else ""
+    # Not inside a longer number or word, a fraction, an exponent, or a negative number; the minus
+    # of a subtraction follows a number, a name, or a bracket.
+    before = after = ""
+    if needle[0].isalnum():
+        before = r"(?<![0-9A-Za-z/^_])(?<!\d\.)(?<!(?<![0-9A-Za-z)\]}])[-−])"
+    if needle[-1].isalnum():
+        after = r"(?![0-9A-Za-z/^_])(?!\.\d)"
     return re.search(before + re.escape(needle) + after, _spelling(text)) is not None
 
 

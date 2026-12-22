@@ -1,1 +1,1 @@
-"""Detokenize exit answers and grade them against benchmark gold answers."""
+"""Detokenize traces and grade their answers against benchmark gold answers."""

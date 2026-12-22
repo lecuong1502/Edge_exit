@@ -5,7 +5,7 @@ from pathlib import Path
 
 import pytest
 
-from edgeexit.eval.answers import extract_answer, is_correct, mentions, stated_answers
+from edgeexit.eval.answers import extract_answer, given_answers, is_correct, mentions
 from edgeexit.eval.grade import grade_text
 
 # Answers from edgeexit.eval.reference (HF, issue #20), each cut to its end. "correct" was decided
@@ -35,6 +35,10 @@ CHOICES = {"A": "10^-11 eV", "B": "10^-4 eV", "C": "10^-8 eV", "D": "10^-9 eV"}
         ("The answer is $1,234.", "$1,234", "stated"),
         ("**Answer:** She needs **20 cups** of feed.", "20 cups", "stated"),
         ("Answer: James runs 180 meters each week.", "180", "stated"),
+        ("**Final Answer**\n\n18", "18", "stated"),
+        ("### Final Answer\n\nIt is \\(18\\) dollars.", "18", "stated"),
+        ("The correct option is **B**.", "B", "stated"),
+        ("Let me check the answer: it is right.", None, None),  # no answer follows
         ("The answer is 18 or 20.", "18 or 20", "stated"),
         ("We computed 18 eggs.", None, None),  # a bare number is not a final answer
         ("", None, None),
@@ -80,6 +84,10 @@ def test_reads_a_conclusion_without_a_box(text, answer):
         ("18", "18 dollars"),
         ("1234", "1,234"),
         (r"10,\!080", "10080"),
+        (r"10,\!080", r"10\,080"),
+        ("1234567", r"1\,234\,567"),
+        ("5000000", "5 million"),
+        ("5000000", r"\$5 \text{ million}"),
         (r"90^\circ", "90"),
         (r"10\%", "10"),
         ("70", "070"),
@@ -115,6 +123,7 @@ def test_accepts_other_spellings_of_the_gold_answer(gold, answer):
         ("18", r"\frac{"),
         ("18", "?"),
         ("5", "5 million"),
+        ("5", r"5 \text{ million}"),
         ("18", "18 or 20"),
     ],
 )
@@ -134,20 +143,36 @@ def test_rejects_wrong_answers(gold, answer):
         "Option B",
         "10^-4 eV",
         "**B**",
+        "B because it is larger",
+        "B, since it is larger",
     ],
 )
 def test_reads_a_multiple_choice_letter(answer):
     assert is_correct("B", answer, choices=CHOICES)
 
 
-@pytest.mark.parametrize("answer", ["C", "10^-8 eV", "Both", "A or B", "b-decay", "E", "10^-5 eV"])
+@pytest.mark.parametrize(
+    "answer",
+    [
+        "C",
+        "10^-8 eV",
+        "Both",
+        "A or B",
+        "B) or C)",
+        "B, C",
+        "A because B is small",
+        "b-decay",
+        "E",
+        "10^-5 eV",
+    ],
+)
 def test_rejects_other_choices(answer):
     assert not is_correct("B", answer, choices=CHOICES)
 
 
-def test_lists_every_answer_stated_on_the_way():
+def test_lists_every_answer_given_on_the_way():
     text = "So the answer is 12. Wait, no.\nHmm, \\boxed{18}? Then the answer would be 20."
-    assert stated_answers(text) == ["18", "12"]
+    assert given_answers(text) == ["18", "12"]
 
 
 @pytest.mark.parametrize(
@@ -155,6 +180,10 @@ def test_lists_every_answer_stated_on_the_way():
     [
         ("18", "that gives 18. Wait", True),
         ("18", "that gives 180 or 2.18 or 18.5", False),
+        ("5", "so x=-5, or x = -5", False),
+        ("4", "13 - 4 = 9", True),
+        ("5", "the ratio 5/7", False),
+        ("2", "take x^2", False),
         ("1234", "a total of 1,234 eggs", True),
         ("3\\sqrt{13}", "so 3√13, right?", True),
         (r"\frac{14}{3}", "which is 14/3", True),

@@ -9,7 +9,7 @@ pytest.importorskip("transformers")
 from tiny_tokenizer import tiny_tokenizer  # noqa: E402
 
 from edgeexit.eval.__main__ import main  # noqa: E402
-from edgeexit.eval.grade import grade_traces, split_output, summarize  # noqa: E402
+from edgeexit.eval.grade import detokenize, grade_traces, split_text, summarize  # noqa: E402
 from edgeexit.manifest import ManifestError, new_manifest, write_manifest  # noqa: E402
 
 QUERIES = [
@@ -88,21 +88,18 @@ def make(tok, tmp_path):
     return spec, traces
 
 
-def test_splits_reasoning_from_the_final_text(tok):
-    r = record(tok, 0, 7, RIGHT)
-    reasoning, final = split_output(tok, r, eos_ids=[tok.eos_token_id])
-    assert reasoning == "Let me see.\n"
-    assert final == "\n\nSo \\boxed{4}."
+def test_splits_the_detokenized_output_at_think_end(tok):
+    text = detokenize(tok, record(tok, 0, 7, RIGHT)["output_ids"], eos_ids=[tok.eos_token_id])
+    assert text == RIGHT
+    assert split_text(text, finished=True) == ("Let me see.\n", "\n\nSo \\boxed{4}.")
 
 
-def test_a_cut_off_trace_has_no_final_text(tok):
-    r = record(tok, 0, 7, CUT_OFF, finish="max_tokens")
-    assert split_output(tok, r, eos_ids=[tok.eos_token_id]) == (CUT_OFF, "")
+def test_a_cut_off_trace_has_no_final_text():
+    assert split_text(CUT_OFF, finished=False) == (CUT_OFF, "")
 
 
-def test_a_trace_that_ends_without_think_end_is_all_final_text(tok):
-    r = record(tok, 0, 7, "So \\boxed{4}.")
-    assert split_output(tok, r, eos_ids=[tok.eos_token_id])[1] == "So \\boxed{4}."
+def test_a_trace_that_ends_without_think_end_is_all_final_text():
+    assert split_text("So \\boxed{4}.", finished=True)[1] == "So \\boxed{4}."
 
 
 def test_grades_each_query_and_averages_seeds(tok, make):
