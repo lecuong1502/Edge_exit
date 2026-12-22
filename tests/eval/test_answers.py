@@ -1,9 +1,17 @@
 """Extracting and grading final answers: known tricky cases, with verdicts decided by hand."""
 
+import json
+from pathlib import Path
+
 import pytest
 
 from edgeexit.eval.answers import extract_answer, is_correct, mentions, stated_answers
+from edgeexit.eval.grade import grade_text
 
+# Answers from edgeexit.eval.reference (HF, issue #20), each cut to its end. "correct" was decided
+# by reading the answer. GPQA keeps only the answer line, since its authors ask that questions are
+# not posted.
+HF_ANSWERS = Path(__file__).parent / "data" / "hf_answers.jsonl"
 CHOICES = {"A": "10^-11 eV", "B": "10^-4 eV", "C": "10^-8 eV", "D": "10^-9 eV"}
 
 
@@ -25,6 +33,9 @@ CHOICES = {"A": "10^-11 eV", "B": "10^-4 eV", "C": "10^-8 eV", "D": "10^-9 eV"}
         (r"The final answer is \(\frac{1}{2}\).", r"\frac{1}{2}", "stated"),
         ("The answer is 3.5. Done", "3.5", "stated"),
         ("The answer is $1,234.", "$1,234", "stated"),
+        ("**Answer:** She needs **20 cups** of feed.", "20 cups", "stated"),
+        ("Answer: James runs 180 meters each week.", "180", "stated"),
+        ("The answer is 18 or 20.", "18 or 20", "stated"),
         ("We computed 18 eggs.", None, None),  # a bare number is not a final answer
         ("", None, None),
     ],
@@ -32,6 +43,24 @@ CHOICES = {"A": "10^-11 eV", "B": "10^-4 eV", "C": "10^-8 eV", "D": "10^-9 eV"}
 def test_extracts_the_final_answer(text, answer, method):
     got = extract_answer(text)
     assert (got.text, got.method) == (answer, method)
+
+
+@pytest.mark.parametrize(
+    ("text", "answer"),
+    [
+        (r"It is 117. So the distance is \(3\sqrt{13}\) units.", r"3\sqrt{13}"),
+        ("First 13 - 4 = 9.\n\nShe makes $18 every day.", "$18"),
+        ("She sells 9 eggs at 2 dollars each.", None),  # which number is the answer?
+        ("She pays $5 and gets $7 back.", None),
+        ("So it is $x+1$ in the end.", "x+1"),
+        ("I cannot solve this problem.", None),
+        ("", None),
+    ],
+)
+def test_reads_a_conclusion_without_a_box(text, answer):
+    got = extract_answer(text, conclusion=True)
+    assert (got.text, got.method) == (answer, "concluded" if answer else None)
+    assert extract_answer(text).text is None
 
 
 @pytest.mark.parametrize(
@@ -135,3 +164,17 @@ def test_lists_every_answer_stated_on_the_way():
 )
 def test_finds_the_gold_answer_in_reasoning(gold, text, found):
     assert mentions(gold, text) is found
+
+
+@pytest.mark.parametrize(
+    "sample",
+    [json.loads(line) for line in HF_ANSWERS.read_text(encoding="utf-8").splitlines()],
+    ids=lambda s: f"{s['run']}-{s['source_id']}",
+)
+def test_agrees_with_verdicts_by_hand_on_hf_answers(sample):
+    choices = {k: f"choice {k}" for k in "ABCD"} if sample["benchmark"] == "gpqa_diamond" else None
+    query = {"gold_answer": sample["gold_answer"], "meta": {"choices": choices} if choices else {}}
+    finished = sample["finish_reason"] == "eos"
+    grade = grade_text(query, "", sample["final_text"], finished=finished)
+    assert grade["correct"] is sample["correct"]
+    assert grade["grading_error"] is None

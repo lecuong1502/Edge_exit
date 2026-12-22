@@ -16,17 +16,23 @@ from dataclasses import dataclass
 @dataclass(frozen=True)
 class Answer:
     text: str | None  # None if the text gives no answer
-    method: str | None  # "boxed", "stated", or None
+    method: str | None  # "boxed", "stated", "concluded", or None
 
 
 _BOX = "\\boxed{"
-# "The answer is X", "Final Answer: X", "**Answer:** X". The answer is the first math span or bold
-# span if one comes next, or else the rest of the sentence. A "." ends a sentence only before
-# white space, so "3.5" stays whole.
+# A "$" before a digit opens no math here if the next one is also a price: "$5 and $7".
+_MATH = (
+    r"\\\((?P<paren>.+?)\\\)|\\\[(?P<bracket>.+?)\\\]|\$\$(?P<display>.+?)\$\$"
+    r"|(?<!\\)\$(?P<dollar>[^$\n]+)(?<!\\)\$(?!\d)"
+)
+_SPAN = re.compile(_MATH + r"|\*\*(?P<bold>[^*\n]+)\*\*", re.DOTALL)
+_NUMBER = re.compile(r"(?<![\w.])-?(?:\\?\$)?\d[\d,]*(?:\.\d+)?(?:/\d+)?")
+# "The answer is X", "Final Answer: X", "**Answer:** X". X is the math or bold span that comes next,
+# or else the rest of the sentence. A "." ends a sentence only before white space, so "3.5" stays
+# whole.
 _STATED = re.compile(
     r"\banswer\b[*\s]*(?:is|=|:)[*\s:]*"
-    r"(?:\\\((?P<paren>.+?)\\\)|\\\[(?P<bracket>.+?)\\\]|\$\$(?P<display>.+?)\$\$"
-    r"|\$(?P<dollar>[^$\n]+)\$|(?P<plain>[^\n]+?)(?=\*\*|[.;!?](?:\s|$)|\n|$))",
+    rf"(?:{_MATH}|(?P<plain>[^\n]+?)(?=[.;!?](?:\s|$)|\n|$))",
     re.IGNORECASE | re.DOTALL,
 )
 
@@ -61,10 +67,33 @@ def _closing_brace(text: str, begin: int) -> int | None:
 def _phrased_answers(text: str) -> list[str]:
     found = []
     for m in _STATED.finditer(text):
-        answer = next(g for g in m.groups() if g is not None).strip()
-        if answer and _BOX not in answer:
-            found.append(answer)
+        answer = next(g for g in m.groups() if g is not None)
+        if m.group("plain"):
+            answer = _key_part(answer) or answer.replace("**", "")
+        if answer.strip() and _BOX not in answer:
+            found.append(answer.strip())
     return found
+
+
+def _key_part(sentence: str) -> str | None:
+    """The answer within a sentence such as "She needs **20 cups** of feed".
+
+    That is its last math or bold span, or its only number. None if there is neither, or if the
+    sentence is too short to have words around the answer.
+    """
+    spans = [next(g for g in m.groups() if g is not None) for m in _SPAN.finditer(sentence)]
+    if spans:
+        return spans[-1].strip()
+    numbers = _NUMBER.findall(sentence)
+    words = re.findall(r"[A-Za-z]{2,}", sentence)
+    return numbers[0] if len(numbers) == 1 and len(words) >= 3 else None
+
+
+def _conclusion(text: str) -> str | None:
+    lines = [line for line in text.splitlines() if line.strip()]
+    if not lines:
+        return None
+    return _key_part(re.split(r"(?<=[.!?])\s+", lines[-1].strip())[-1])
 
 
 def stated_answers(text: str) -> list[str]:
@@ -72,12 +101,17 @@ def stated_answers(text: str) -> list[str]:
     return boxed_answers(text) + _phrased_answers(text)
 
 
-def extract_answer(text: str) -> Answer:
-    """The last box, or without one the last "the answer is X". A bare number does not count."""
+def extract_answer(text: str, *, conclusion: bool = False) -> Answer:
+    """The last box, or without one the last "the answer is X".
+
+    With ``conclusion``, for a finished text of math, a text with neither gives the answer in its
+    last sentence: the last math or bold span, or the only number.
+    """
     for method, answers in (("boxed", boxed_answers(text)), ("stated", _phrased_answers(text))):
         if answers:
             return Answer(answers[-1], method)
-    return Answer(None, None)
+    concluded = _conclusion(text) if conclusion else None
+    return Answer(concluded, "concluded" if concluded else None)
 
 
 def is_correct(gold: str, answer: str, *, choices: Mapping[str, str] | None = None) -> bool:

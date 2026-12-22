@@ -465,12 +465,12 @@ The command fails if any mismatch is unexplained. The report lists every mismatc
 ### 6.10 Grades
 
 `python -m edgeexit.eval` (#20) grades the traces of one run spec. It takes one traces directory per seed. They must come from the given run spec (checked by its manifest's SHA-256), cover the same queries, and agree on precision, weights, split, and sampling settings. It writes a new run directory `data/grades/<run-id>/`, with no `manifest.json` (as for perplexity, §4.2):
-- `grades.jsonl`: one record per trace, joined to it by (`query_id`, `seed`): `source_id`, `gold_answer`, `answer`, `answer_method` (boxed | stated | null), `correct`, `grading_error`, `overthinking_stated`, `overthinking_mentioned`, `output_tokens`, `think_end_pos`, `finish_reason`.
+- `grades.jsonl`: one record per trace, joined to it by (`query_id`, `seed`): `source_id`, `gold_answer`, `answer`, `answer_method` (boxed | stated | concluded | null), `correct`, `grading_error`, `overthinking_stated`, `overthinking_mentioned`, `output_tokens`, `think_end_pos`, `finish_reason`.
 - `results.json`: the inputs with their manifests' SHA-256, the SHA-256 of `grades.jsonl`, the commit, the library versions, and the summary.
 
 **Which text is graded.** The text after `</think>`. If a trace ends with an EOS token but has no `</think>`, its whole output is graded. If the token limit cut it off before `</think>`, it has no answer and counts as wrong, even if its reasoning contains a box.
 
-**Which answer.** The last complete `\boxed{}`. Without one, the last "the answer is X" or "Answer: X". A bare number does not count. An answer split over several boxes is graded by the last box only.
+**Which answer.** The last complete `\boxed{}`. Without one, the last "the answer is X" or "Answer: X" (`stated`). Without either, for math and only if the trace ended with EOS, the answer in the last sentence (`concluded`): its last math or bold span, or its only number. An answer split over several boxes is graded by the last box only.
 
 **What counts as correct.**
 - Math: math-verify, on the answer and the gold answer. We correct three things: a currency sign or a final full stop is removed; plain words after a number ("18 dollars") are read as a unit; and two different number bases are a mismatch, which math-verify ignores. As math-verify does, 10% equals both 10 and 0.1, and an answer without its base or degree sign is accepted.
@@ -481,7 +481,7 @@ The command fails if any mismatch is unexplained. The report lists every mismatc
 - `overthinking_stated`: the reasoning gives the gold answer in `\boxed{}` or in "the answer is X". This is strict: models often reach an answer without these words.
 - `overthinking_mentioned`: the gold answer occurs anywhere in the reasoning, in a common spelling. This is loose: a short answer, or one named in the question, can occur by chance. It is null for GPQA-Diamond, where the question itself lists every choice.
 
-**Check by hand.** `python -m edgeexit.eval.reference` samples answers with Hugging Face and records our grades. `tests/eval/data/hf_answers.jsonl` keeps the final answers of such a sample with verdicts made by reading them, and a test compares the grader with those verdicts.
+**Check by hand.** `python -m edgeexit.eval.reference` samples answers with Hugging Face and records our grades. `tests/eval/data/hf_answers.jsonl` keeps the ends of such answers with verdicts made by reading them, and a test compares the grader with those verdicts. For GPQA-Diamond it keeps only the answer line, because the authors ask that questions are not posted.
 
 ---
 

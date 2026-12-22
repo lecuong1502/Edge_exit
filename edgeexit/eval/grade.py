@@ -66,10 +66,12 @@ def split_output(
     return decode(ids[:pos]) + before, final
 
 
-def grade_text(query: Mapping[str, Any], reasoning: str, final: str) -> dict[str, Any]:
-    """Grade one answer to ``query``, a run spec record."""
+def grade_text(
+    query: Mapping[str, Any], reasoning: str, final: str, *, finished: bool
+) -> dict[str, Any]:
+    """Grade one answer to ``query``, a run spec record; ``finished``: it ended with EOS."""
     gold, choices = query["gold_answer"], query["meta"].get("choices")
-    answer = extract_answer(final)
+    answer = extract_answer(final, conclusion=finished and not choices)
     error = None
     correct = False
     if answer.text is not None:
@@ -127,12 +129,13 @@ def grade_traces(
                     raise ValueError(f"{directory}: query {key[0]} seed {key[1]} occurs twice")
                 reasoning, final = split_output(tok, trace, eos_ids=spec.header["eos_ids"])
                 query = queries[trace["query_id"]]
+                finished = trace["finish_reason"] == "eos"
                 grades[key] = {
                     "query_id": trace["query_id"],
                     "seed": trace["seed"],
                     "source_id": query["source_id"],
                     "gold_answer": query["gold_answer"],
-                    **grade_text(query, reasoning, final),
+                    **grade_text(query, reasoning, final, finished=finished),
                     "output_tokens": len(trace["output_ids"]),
                     "think_end_pos": trace["think_end_pos"],
                     "finish_reason": trace["finish_reason"],

@@ -97,7 +97,7 @@ def main(argv: list[str] | None = None) -> int:
                     "skip_thinking": args.skip_thinking,
                     "finish_reason": "max_tokens" if end is None else "eos",
                     "final_text": final,
-                    "grade": grade_text(q, reasoning, final),
+                    "grade": grade_text(q, reasoning, final, finished=end is not None),
                     "commit": commit,
                 }
                 f.write(json.dumps(record, ensure_ascii=False) + "\n")
