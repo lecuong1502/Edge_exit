@@ -6,7 +6,9 @@
 Takes the first queries of each run spec, samples with the model's main settings, and writes
 ``reference.jsonl`` to a new directory: each query's final text (after ``</think>``) with our
 grade. A person or agent then judges each answer by reading it. The sample tests the grader, not
-the model: its token limit is short, so its accuracy means nothing.
+the model: its token limit is short, so its accuracy means nothing. ``--skip-thinking`` closes the
+think block at once, for models whose prompt opens it (R1-Distill), so that every query gets a
+short answer, right or wrong.
 
 Offline only: this module never runs on a measured path (ADR-0002).
 """
@@ -34,6 +36,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--seed", type=int, default=0, help="torch seed")
     parser.add_argument("--batch", type=int, default=20, help="queries of any benchmark at once")
     parser.add_argument("--max-new-tokens", type=int, default=1536)
+    parser.add_argument("--skip-thinking", action="store_true")
     parser.add_argument("--out", type=Path, required=True, help="output directory, must be new")
     args = parser.parse_args(argv)
 
@@ -52,6 +55,8 @@ def main(argv: list[str] | None = None) -> int:
 
     args.out.mkdir(parents=True)
     tok = AutoTokenizer.from_pretrained(model_id, **source)
+    skip = f"\n{THINK_END}\n\n" if args.skip_thinking else ""
+    suffix = tok.encode(skip, add_special_tokens=False)
     model = AutoModelForCausalLM.from_pretrained(
         model_id, dtype=torch.bfloat16, device_map="cuda", **source
     ).eval()
@@ -59,7 +64,7 @@ def main(argv: list[str] | None = None) -> int:
     with open(args.out / "reference.jsonl", "w", encoding="utf-8") as f:
         for start in range(0, len(queries), args.batch):
             batch = queries[start : start + args.batch]
-            prompts = [q["prompt_ids"] for _, q in batch]
+            prompts = [q["prompt_ids"] + suffix for _, q in batch]
             width = max(map(len, prompts))
             ids = [[eos[0]] * (width - len(p)) + p for p in prompts]
             mask = [[0] * (width - len(p)) + [1] * len(p) for p in prompts]
@@ -89,6 +94,7 @@ def main(argv: list[str] | None = None) -> int:
                     "source_id": q["source_id"],
                     "gold_answer": q["gold_answer"],
                     "choices": q["meta"].get("choices"),
+                    "skip_thinking": args.skip_thinking,
                     "finish_reason": "max_tokens" if end is None else "eos",
                     "final_text": final,
                     "grade": grade_text(q, reasoning, final),
