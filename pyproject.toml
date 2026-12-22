@@ -18,6 +18,11 @@ dev = [
     # need no system packages beyond CMake and the CUDA toolkit.
     "ninja>=1.11",
     "clang-format>=19,<20",
+    {include-group = "eval"},
+]
+# Grading (edgeexit.eval, issue #20); part of dev so that its tests run in CI.
+eval = [
+    "math-verify[antlr4-13-2]>=0.9.0",
 ]
 ml = [
     "huggingface-hub>=2.7.0",
@@ -48,3 +53,4 @@ select = ["E", "F", "I", "UP", "B"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+pythonpath = ["tests/runspec"]  # tiny_tokenizer.py, shared with tests/eval

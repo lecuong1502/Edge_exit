@@ -242,7 +242,9 @@ All CLIs take a config file plus overrides, and write outputs together with a ma
 | `python -m edgeexit.quant build [--model <name>]... [--precision <code>]... [--root <dir>]` | `configs/quant.yaml`, BF16 snapshot | `data/quantized/<model>/<precision>/` + manifest (§4.2) |
 | `python -m edgeexit.quant perplexity [--model <name>]... [--precision <code>]... [--root <dir>] [--out <dir>]` | quantized models | `data/perplexity/<run-id>/results.json` (§4.2) |
 | `python -m edgeexit.oracle.greedy --spec <runspec> --traces <file> --out <file> [--threads <n>] [--bf16-device cpu\|cuda]` | run spec, `traces.jsonl` | JSON report; fails on an unexplained mismatch (§6.9) |
-| `python -m edgeexit.probes`, `.fidelity`, `.eval`, `.analysis` | — | offline-tier entry points |
+| `python -m edgeexit.eval --spec <runspec> --traces <dir>... [--out <dir>]` | run spec, one traces directory per seed | `data/grades/<run-id>/`: `grades.jsonl`, `results.json` (§6.10) |
+| `python -m edgeexit.eval.reference --model <name> --sample <benchmark>=<n>... --out <dir>` | run specs, HF checkpoint | `reference.jsonl`: HF answers with our grades, for the check by hand (§6.10) |
+| `python -m edgeexit.probes`, `.fidelity`, `.analysis` | — | offline-tier entry points |
 
 **`nanoinfer generate` in detail** (#8, #10–#14): `nanoinfer generate --spec <dir> --model <dir> --out <dir> [--precision bf16\|fp8\|w4-awq\|w4-gptq\|w3] [--seed <n>] [--greedy] [--max-new-tokens <n>] [--max-queries <n>] [--batch <n>] [--logit-hashes] [--no-cuda-graphs] [--measure [--idle-seconds <n>]]`.
 - It decodes the main sequence of each query at `--precision` (default `bf16`), in static batches of `--batch` queries (1 to 16, default 1) taken in run-spec order. The batch size changes no output bit, only the time and the KV cache size: the cache holds `batch` × (longest prompt + token limit) tokens.
@@ -459,6 +461,27 @@ The command fails if any mismatch is unexplained. The report lists every mismatc
 - `largest_margin`, over all mismatches;
 - `runner_up_explained`, the number of positions where HF's second choice would have been accepted. It says how easily a wrong engine could pass;
 - how the check was run: commit, devices, thread count, and library versions. HF's BF16 path runs on the GPU if there is one (`--bf16-device`), because it is slow on a CPU; it affects only the tolerance.
+
+### 6.10 Grades
+
+`python -m edgeexit.eval` (#20) grades the traces of one run spec. It takes one traces directory per seed. They must come from the given run spec (checked by its manifest's SHA-256), cover the same queries, and agree on precision, weights, split, and sampling settings. It writes a new run directory `data/grades/<run-id>/`, with no `manifest.json` (as for perplexity, §4.2):
+- `grades.jsonl`: one record per trace, joined to it by (`query_id`, `seed`): `source_id`, `gold_answer`, `answer`, `answer_method` (boxed | stated | null), `correct`, `grading_error`, `overthinking_stated`, `overthinking_mentioned`, `output_tokens`, `think_end_pos`, `finish_reason`.
+- `results.json`: the inputs with their manifests' SHA-256, the SHA-256 of `grades.jsonl`, the commit, the library versions, and the summary.
+
+**Which text is graded.** The text after `</think>`. If a trace ends with an EOS token but has no `</think>`, its whole output is graded. If the token limit cut it off before `</think>`, it has no answer and counts as wrong, even if its reasoning contains a box.
+
+**Which answer.** The last complete `\boxed{}`. Without one, the last "the answer is X" or "Answer: X". A bare number does not count. An answer split over several boxes is graded by the last box only.
+
+**What counts as correct.**
+- Math: math-verify, on the answer and the gold answer. We correct three things: a currency sign or a final full stop is removed; plain words after a number ("18 dollars") are read as a unit; and two different number bases are a mismatch, which math-verify ignores. As math-verify does, 10% equals both 10 and 0.1, and an answer without its base or degree sign is accepted.
+- GPQA-Diamond: the letter, or the exact text of one choice.
+- If math-verify fails or times out, the answer counts as wrong, `grading_error` holds the reason, and the summary counts such cases.
+
+**Metrics.** `pass_at_1` is the share of correct traces per seed, averaged over seeds. An overthinking error is defined in [4] as a wrong answer from a trace whose reasoning reached the correct solution at some point. That paper has GPT-5 judge each wrong trace. We use two string tests instead (a deviation), so our rates are not directly comparable to the paper's:
+- `overthinking_stated`: the reasoning gives the gold answer in `\boxed{}` or in "the answer is X". This is strict: models often reach an answer without these words.
+- `overthinking_mentioned`: the gold answer occurs anywhere in the reasoning, in a common spelling. This is loose: a short answer, or one named in the question, can occur by chance. It is null for GPQA-Diamond, where the question itself lists every choice.
+
+**Check by hand.** `python -m edgeexit.eval.reference` samples answers with Hugging Face and records our grades. `tests/eval/data/hf_answers.jsonl` keeps the final answers of such a sample with verdicts made by reading them, and a test compares the grader with those verdicts.
 
 ---
 
