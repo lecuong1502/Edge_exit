@@ -73,7 +73,7 @@ This document specifies what we build to answer the research questions in [`RESE
 ├── edgeexit/                       # Tier 2: Python package
 │   ├── runspec/  quant/  oracle/  probes/  fidelity/  eval/  analysis/
 ├── tests/                          # pytest for the Python tier
-├── configs/                        # YAML: models/ (one per model), benchmarks.yaml, runspec.yaml
+├── configs/                        # YAML: models/ (one per model), benchmarks.yaml, runspec.yaml, quant.yaml, baselines.yaml
 ├── third_party/                    # third-party inventory (README.md) and licenses; pinned versions
 ├── data/                           # git-ignored: checkpoints, traces, signals, results
 └── docs/  SPEC.md  RESEARCH_PLAN.md  adr/  gates/  research/   # research/: paper notes, citation audit
@@ -244,6 +244,8 @@ All CLIs take a config file plus overrides, and write outputs together with a ma
 | `python -m edgeexit.oracle.greedy --spec <runspec> --traces <file> --out <file> [--threads <n>] [--bf16-device cpu\|cuda]` | run spec, `traces.jsonl` | JSON report; fails on an unexplained mismatch (§6.9) |
 | `python -m edgeexit.eval --spec <runspec> --traces <dir>... [--out <dir>]` | run spec, one traces directory per seed | `data/grades/<run-id>/`: `grades.jsonl`, `results.json` (§6.10) |
 | `python -m edgeexit.eval.reference --model <name> --sample <benchmark>=<n>... --out <dir> [--skip-thinking] [--seed <n>] [--batch <n>] [--max-new-tokens <n>]` | run specs, HF checkpoint | `config.json`, `reference.jsonl`: HF answers with our grades, for the check by hand (§6.10) |
+| `python -m edgeexit.analysis.generate --model <name> --benchmark <name> --seed <n> --run <precision>:<batch>... [--minutes <n>]` | run spec, models | `data/traces/<model>/<benchmark>/<precision>/seed<n>/`, and its timed log `seed<n>.log`; resumes in time slots (#21) |
+| `python -m edgeexit.analysis.accuracy <grading run>... [--out <dir>]` | grading runs, `configs/baselines.yaml` | `data/accuracy/<run-id>/`: `results.json`, `table.md`, against published numbers (#21) |
 | `python -m edgeexit.probes`, `.fidelity`, `.analysis` | — | offline-tier entry points |
 
 **`nanoinfer generate` in detail** (#8, #10–#14): `nanoinfer generate --spec <dir> --model <dir> --out <dir> [--precision bf16\|fp8\|w4-awq\|w4-gptq\|w3] [--seed <n>] [--greedy] [--max-new-tokens <n>] [--max-queries <n>] [--batch <n>] [--logit-hashes] [--no-cuda-graphs] [--measure [--idle-seconds <n>]]`.
