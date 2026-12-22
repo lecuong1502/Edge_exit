@@ -11,7 +11,7 @@ r1-distill-qwen-1.5b:
       w4-gptq: {accuracy: 83.0, std: 1.0}
       w3: {accuracy: 75.3, std: 0.4}  # GPTQ, as ours
     - ref: "[4]"
-      source: arXiv:2606.00206, Table 2 (average CoT length in tokens; seeds and limit not stated)
+      source: arXiv:2606.00206, Table 2 (average CoT length in tokens; seeds and limit not stated)  # some averages exceed 32768: a higher limit
       bf16: {accuracy: 85.6, tokens: 5156}
       w4-awq: {accuracy: 83.0, tokens: 6321}
       w4-gptq: {accuracy: 82.8, tokens: 6192}

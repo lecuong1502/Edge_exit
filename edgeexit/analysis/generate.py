@@ -1,7 +1,7 @@
 """Generate traces with NanoInfer, one precision after another, in slots of limited time.
 
     uv run --group ml python -m edgeexit.analysis.generate --model r1-distill-qwen-1.5b \\
-        --benchmark math500 --seed 0 --run bf16:2:direct --run w4-awq:3 --run w4-gptq:3 [--minutes 14]
+        --benchmark math500 --seed 0 --run bf16:2:direct --run w4-awq:3 --minutes 480
 
 Each ``--run`` is a precision and its batch size, with ``:direct`` to run without CUDA graphs, which
 saves GPU memory. Neither changes an output bit (T3; docs/SPEC.md §5). Traces go to
@@ -31,12 +31,13 @@ from pathlib import Path
 
 from edgeexit.manifest import MANIFEST_NAME
 from edgeexit.paths import DATA_DIR, REPO_ROOT
-from edgeexit.quant.__main__ import snapshot
+from edgeexit.quant.__main__ import QUANTIZED_ROOT, snapshot
 from edgeexit.runspec.config import load_model
 from edgeexit.runspec.pipeline import default_output_dir
 
 NANOINFER = REPO_ROOT / "build" / "nanoinfer" / "nanoinfer"
 TRACES_ROOT = DATA_DIR / "traces"
+_BATCH = re.compile(r"--batch (\d+)")
 _QUERY = re.compile(r"\[\d+/\d+\] query \d+: (\d+) tokens")
 
 
@@ -85,8 +86,12 @@ def run_logged(command: Sequence[str], log: Path, *, seconds: float | None = Non
 
 @dataclass(frozen=True)
 class Throughput:
-    tokens: int
-    seconds: float
+    """The speed of a run over all its slots: wall-clock, for planning only (SPEC §6.7)."""
+
+    tokens: int  # of finished batches
+    seconds: float  # spent on finished batches
+    slot_seconds: float  # whole slots: also setup, batches cut off, and failed starts
+    settings: list[str]  # batch size and launch mode of the slots, each once
 
     @property
     def tokens_per_second(self) -> float:
@@ -94,40 +99,62 @@ class Throughput:
 
 
 def throughput(log: Path) -> Throughput:
-    """Output tokens and wall-clock seconds over all slots in a log.
+    """Add up the slots in a log.
 
-    A slot counts from the end of its setup (the "CUDA graphs" line) to its last finished batch,
-    so neither loading nor a batch cut off at the end of a slot counts. A wall-clock speed for
-    planning, not a measurement (docs/SPEC.md §6.7).
+    ``seconds`` counts each slot from the end of its setup (the "CUDA graphs" line) to its last
+    finished batch. A slot that starts again from the first query replaces the earlier ones, whose
+    traces are gone, but their time stays in ``slot_seconds``.
     """
-    tokens, seconds = 0, 0.0
-    start = None
+    tokens, seconds, slot_seconds = 0, 0.0, 0.0
+    settings: list[str] = []
+    setting, resumed = "", False
+    start = previous = None
     for line in log.read_text(encoding="utf-8").splitlines():
         stamp, _, text = line.partition(" ")
+        now = float(stamp)
         if text.startswith("$ "):
-            start = None
+            batch = _BATCH.search(text)
+            setting = f"batch {batch.group(1) if batch else 1}"
+            setting += ", no CUDA graphs" if "--no-cuda-graphs" in text else ""
+            start, resumed = None, False
+        else:
+            slot_seconds += now - previous
+        previous = now
+        if text.startswith("resuming after"):
+            resumed = True
         elif text.startswith("CUDA graphs"):
-            start = float(stamp)
+            start = now
+            if not resumed:
+                tokens, seconds, settings = 0, 0.0, []
         elif (m := _QUERY.match(text)) and start is not None:
             tokens += int(m.group(1))
-            seconds += float(stamp) - start
-            start = float(stamp)
+            seconds += now - start
+            start = now
+            if setting not in settings:
+                settings.append(setting)
     if not tokens:
         raise ValueError(f"{log}: no finished query")
-    return Throughput(tokens, seconds)
+    return Throughput(tokens, seconds, slot_seconds, settings)
 
 
-def parse_run(text: str) -> tuple[str, int, bool]:
-    """``PRECISION:BATCH[:direct]`` as (precision, batch, without CUDA graphs)."""
+@dataclass(frozen=True)
+class Run:
+    precision: str
+    batch: int
+    cuda_graphs: bool = True
+
+
+def parse_run(text: str) -> Run:
+    """Read ``PRECISION:BATCH[:direct]``; "direct" launches kernels without CUDA graphs."""
     precision, batch, *rest = text.split(":")
     if rest not in ([], ["direct"]):
         raise ValueError(f"--run {text}: expected PRECISION:BATCH[:direct]")
-    return precision, int(batch), bool(rest)
+    return Run(precision, int(batch), cuda_graphs=not rest)
 
 
 def model_dir(model_name: str, precision: str) -> Path:
     if precision != "bf16":
-        return DATA_DIR / "quantized" / model_name / precision
+        return QUANTIZED_ROOT / model_name / precision
     return snapshot(load_model(model_name))
 
 
@@ -142,21 +169,30 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--seed", type=int, required=True)
     parser.add_argument("--run", action="append", required=True, metavar="PRECISION:BATCH[:direct]")
     parser.add_argument("--engine", type=Path, default=NANOINFER, help="nanoinfer binary")
-    parser.add_argument("--minutes", type=float, help="time for all runs together")
+    parser.add_argument(
+        "--minutes", type=float, help="time for all runs together (default: no limit)"
+    )
     args = parser.parse_args(argv)
 
     runs = [parse_run(run) for run in args.run]
     deadline = None if args.minutes is None else time.monotonic() + args.minutes * 60
-    for precision, batch, direct in runs:
-        out = TRACES_ROOT / args.model / args.benchmark / precision / f"seed{args.seed}"
+    for run in runs:
+        out = TRACES_ROOT / args.model / args.benchmark / run.precision / f"seed{args.seed}"
         if (out / MANIFEST_NAME).exists():
             print(f"{out}: finished, skipped")
             continue
         command = [str(args.engine), "generate"]
         command += ["--spec", str(default_output_dir(args.model, args.benchmark))]
-        command += ["--model", str(model_dir(args.model, precision)), "--out", str(out)]
-        command += ["--precision", precision, "--seed", str(args.seed), "--batch", str(batch)]
-        command += ["--no-cuda-graphs"] if direct else []
+        command += ["--model", str(model_dir(args.model, run.precision)), "--out", str(out)]
+        command += [
+            "--precision",
+            run.precision,
+            "--seed",
+            str(args.seed),
+            "--batch",
+            str(run.batch),
+        ]
+        command += ["--no-cuda-graphs"] if not run.cuda_graphs else []
         left = None if deadline is None else deadline - time.monotonic()
         code = run_logged(command, log_path(out), seconds=left)
         if code is None:

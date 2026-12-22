@@ -3,7 +3,7 @@
     uv run python -m edgeexit.analysis.accuracy data/grades/RUN [RUN ...] [--out DIR]
 
 Each RUN is a run directory of ``edgeexit.eval``, one per precision of the same model and benchmark.
-Reports accuracy with its 95% Wilson interval over queries, output length, overthinking errors, and
+Reports accuracy with its 95% interval, output and reasoning (CoT) length, overthinking errors, and
 the generation speed from the logs of ``edgeexit.analysis.generate``, next to the published numbers
 of ``configs/baselines.yaml``. Writes ``results.json`` and ``table.md`` into a new run directory
 under ``data/accuracy/``.
@@ -17,6 +17,7 @@ import argparse
 import json
 import math
 import statistics
+import sys
 from collections.abc import Mapping, Sequence
 from datetime import UTC, datetime
 from pathlib import Path
@@ -27,11 +28,13 @@ from edgeexit.manifest import file_sha256, repo_commit
 from edgeexit.paths import CONFIG_DIR, DATA_DIR
 from edgeexit.runspec.config import load_model, load_yaml, model_names
 
+BASELINES = CONFIG_DIR / "baselines.yaml"
 ACCURACY_ROOT = DATA_DIR / "accuracy"
 Z95 = 1.959964
+SAME_FIELDS = ("model_id", "model_revision", "benchmark", "split", "sampling", "runspec")
 
 
-def wilson(correct: int, total: int) -> tuple[float, float]:
+def wilson(correct: float, total: int) -> tuple[float, float]:
     """95% Wilson score interval of a proportion."""
     p, z2 = correct / total, Z95**2
     center = (p + z2 / (2 * total)) / (1 + z2 / total)
@@ -52,40 +55,54 @@ def read_run(directory: Path) -> dict[str, Any]:
 
 def summarize_run(run: Mapping[str, Any]) -> dict[str, Any]:
     grades, summary = run["grades"], run["summary"]
-    correct, n = sum(g["correct"] for g in grades), len(grades)
-    low, high = wilson(correct, n)
+    accuracy, queries = summary["pass_at_1"], summary["queries"]
+    # Over queries: the seeds of one query are not independent, so they do not narrow it.
+    low, high = wilson(accuracy * queries, queries)
     lengths = [g["output_tokens"] for g in grades]
+    # Up to </think>, or everything if the token limit came first.
+    reasoning = [
+        g["output_tokens"] if g["think_end_pos"] is None else g["think_end_pos"] for g in grades
+    ]
     logs = [log_path(Path(t["path"])) for t in run["traces"]]
-    speeds = [throughput(log) for log in logs if log.exists()]
-    seconds = sum(s.seconds for s in speeds)
+    # A speed needs every seed's log: a missing one would understate the time.
+    speeds = [throughput(log) for log in logs] if all(log.exists() for log in logs) else []
     return {
         "grade_run": run["run_id"],
         "precision": run["precision"],
         "seeds": len(run["traces"]),
-        "traces": n,
-        "accuracy": 100 * summary["pass_at_1"],
+        "queries": queries,
+        "traces": len(grades),
+        "inputs": run["traces"],
+        "accuracy": 100 * accuracy,
         "accuracy_ci95": [100 * low, 100 * high],
         "tokens_mean": statistics.fmean(lengths),
         "tokens_median": statistics.median(lengths),
+        "reasoning_tokens_mean": statistics.fmean(reasoning),
         "max_tokens": summary["max_tokens"],
         "errors": summary["errors"],
         "overthinking_stated": summary["overthinking_stated"],
         "overthinking_mentioned": summary["overthinking_mentioned"],
-        "tokens_per_second": sum(s.tokens for s in speeds) / seconds if speeds else None,
-        "generation_hours": seconds / 3600 if speeds else None,
+        "speed": {
+            "tokens_per_second": sum(s.tokens for s in speeds) / sum(s.seconds for s in speeds),
+            "gpu_hours": sum(s.slot_seconds for s in speeds) / 3600,
+            "settings": sorted({x for s in speeds for x in s.settings}),
+            "log_sha256": [file_sha256(log) for log in logs],
+        }
+        if speeds
+        else None,
     }
 
 
 def compare(runs: Sequence[Mapping[str, Any]], baselines: Sequence[Mapping[str, Any]]) -> list:
     """One row per run, with each published result and our difference from it."""
-    for field in ("model_id", "model_revision", "benchmark"):
-        if len({r[field] for r in runs}) != 1:
+    for field in SAME_FIELDS:
+        if any(r[field] != runs[0][field] for r in runs):
             raise ValueError(f"the runs differ in {field}")
     precisions = [r["precision"] for r in runs]
     if len(set(precisions)) != len(precisions):
         raise ValueError("two runs have the same precision; grade its seeds together instead")
-    if len({frozenset(g["query_id"] for g in r["grades"]) for r in runs}) != 1:
-        raise ValueError("the runs must cover the same queries")
+    if len({frozenset((g["query_id"], g["seed"]) for g in r["grades"]) for r in runs}) != 1:
+        raise ValueError("the runs must cover the same queries and seeds")
     rows = []
     for run in runs:
         row = summarize_run(run)
@@ -105,8 +122,9 @@ def compare(runs: Sequence[Mapping[str, Any]], baselines: Sequence[Mapping[str, 
 def markdown_table(rows: Sequence[Mapping[str, Any]], run_id: str) -> str:
     refs = list(dict.fromkeys(p["ref"] for r in rows for p in r["published"]))
     head = ["Precision", "Accuracy % (95% CI)", *(f"{ref} acc. (ours − theirs)" for ref in refs)]
-    head += ["Mean tokens", *(f"{ref} tokens" for ref in refs)]
-    head += ["Median tokens", "Cut off", "Overthinking stated / mentioned / errors", "tok/s"]
+    head += ["Mean CoT tokens", "Mean output tokens", *(f"{ref} tokens" for ref in refs)]
+    head += ["Median tokens", "Cut off", "Overthinking stated / mentioned / errors"]
+    head += ["tok/s (rough)", "GPU hours"]
     lines = ["| " + " | ".join(head) + " |", "|---" * len(head) + "|"]
     for r in rows:
         published = {p["ref"]: p for p in r["published"]}
@@ -117,16 +135,26 @@ def markdown_table(rows: Sequence[Mapping[str, Any]], run_id: str) -> str:
             accuracy.append(f"{p['accuracy']}{std} ({p['difference']:+.1f})" if p else "—")
             tokens.append(str(p["tokens"]) if p and "tokens" in p else "—")
         low, high = r["accuracy_ci95"]
-        speed = r["tokens_per_second"]
+        speed = r["speed"]
         cells = [r["precision"], f"{r['accuracy']:.1f} ({low:.1f}–{high:.1f})", *accuracy]
-        cells += [f"{r['tokens_mean']:.0f}", *tokens, f"{r['tokens_median']:.0f}"]
+        cells += [
+            f"{r['reasoning_tokens_mean']:.0f}",
+            f"{r['tokens_mean']:.0f}",
+            *tokens,
+            f"{r['tokens_median']:.0f}",
+        ]
         cells += [f"{r['max_tokens']}/{r['traces']}"]
         cells += [
             f"{r['overthinking_stated']} / {r['overthinking_mentioned']} / {r['errors']}",
-            f"{speed:.0f}" if speed else "—",
+            f"{speed['tokens_per_second']:.0f} ({'; '.join(speed['settings'])})" if speed else "—",
+            f"{speed['gpu_hours']:.1f}" if speed else "—",
         ]
         lines.append("| " + " | ".join(cells) + " |")
-    lines.append(f"\nRun `{run_id}`.")
+    first = rows[0]
+    lines.append(
+        f"\nRun `{run_id}`: {first['queries']} queries, {first['seeds']} seed(s). Speed is "
+        "wall-clock time from the logs, for planning; it is not a measurement."
+    )
     return "\n".join(lines)
 
 
@@ -143,9 +171,7 @@ def main(argv: list[str] | None = None) -> int:
     runs = [read_run(d) for d in args.runs]
     names = {load_model(n).model_id: n for n in model_names()}
     baselines = (
-        load_yaml(CONFIG_DIR / "baselines.yaml")
-        .get(names.get(runs[0]["model_id"]), {})
-        .get(runs[0]["benchmark"], [])
+        load_yaml(BASELINES).get(names.get(runs[0]["model_id"]), {}).get(runs[0]["benchmark"], [])
     )
     rows = compare(runs, baselines)
     commit = repo_commit()
@@ -157,9 +183,9 @@ def main(argv: list[str] | None = None) -> int:
         "run_id": run_id,
         "created_at": datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
         "nanoinfer_commit": commit,
-        "model_id": runs[0]["model_id"],
-        "model_revision": runs[0]["model_revision"],
-        "benchmark": runs[0]["benchmark"],
+        "command": "python -m edgeexit.analysis.accuracy " + " ".join(argv or sys.argv[1:]),
+        **{field: runs[0][field] for field in SAME_FIELDS},
+        "baselines_sha256": file_sha256(BASELINES),
         "baselines": [{"ref": b["ref"], "source": b["source"]} for b in baselines],
         "inputs": [
             {"path": str(d), "results_sha256": file_sha256(d / "results.json")} for d in args.runs

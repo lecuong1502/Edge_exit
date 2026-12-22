@@ -485,6 +485,14 @@ The command fails if any mismatch is unexplained. The report lists every mismatc
 
 **Check by hand.** `python -m edgeexit.eval.reference` samples answers with Hugging Face and records our grades. With `--skip-thinking` it closes the think block at once, so that every query gets a short answer; the token limit of a short check otherwise cuts most queries off. `tests/eval/data/hf_answers.jsonl` keeps the ends of such answers with verdicts made by reading them, and a test compares the grader with those verdicts. For GPQA-Diamond it keeps only the answer line, because the authors ask that questions are not posted.
 
+### 6.11 Accuracy comparison
+
+`python -m edgeexit.analysis.accuracy` (#21) compares grading runs (§6.10) of one model and benchmark, one per precision, with the published numbers in `configs/baselines.yaml`. The runs must share the run spec, sampling settings, queries, and seeds. It writes a new run directory `data/accuracy/<run-id>/`, with no `manifest.json` (as for perplexity, §4.2): `table.md` and `results.json`, which pins its inputs by SHA-256. Per precision it gives:
+- accuracy (pass@1) with its 95% Wilson interval over queries. Several seeds do not narrow it, because the seeds of one query are not independent;
+- the mean length of the reasoning (CoT: up to `</think>`, or all of a trace cut off before it) and of the whole output. The papers do not say which one they count;
+- overthinking errors (§6.10);
+- tokens per second over finished batches, and GPU hours including setup and lost batches, from the logs of `python -m edgeexit.analysis.generate`. These are wall-clock times for planning, such as the rental gate (ADR-0008), not measurements (§6.7).
+
 ---
 
 ## 7. Methods

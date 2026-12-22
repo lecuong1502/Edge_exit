@@ -4,7 +4,7 @@ import json
 
 import pytest
 
-from edgeexit.analysis.accuracy import compare, main, markdown_table, wilson
+from edgeexit.analysis.accuracy import compare, main, markdown_table, summarize_run, wilson
 from edgeexit.manifest import file_sha256
 from edgeexit.paths import CONFIG_DIR
 from edgeexit.runspec.config import load_yaml
@@ -17,7 +17,13 @@ BASELINES = [
 
 def run(precision, correct, tokens=(100, 200, 300, 600), **fields):
     grades = [
-        {"query_id": i, "seed": 0, "correct": c, "output_tokens": t}
+        {
+            "query_id": i,
+            "seed": 0,
+            "correct": c,
+            "output_tokens": t,
+            "think_end_pos": None if t == 600 else t - 50,
+        }
         for i, (c, t) in enumerate(zip(correct, tokens, strict=True))
     ]
     return {
@@ -25,10 +31,14 @@ def run(precision, correct, tokens=(100, 200, 300, 600), **fields):
         "model_id": "m",
         "model_revision": "r",
         "benchmark": "math500",
+        "split": "test",
+        "sampling": {"max_new_tokens": 600},
+        "runspec": {"manifest_sha256": "s"},
         "precision": precision,
         "traces": [{"path": f"/nowhere/{precision}/seed0"}],
         "grades": grades,
         "summary": {
+            "queries": len(grades),
             "pass_at_1": sum(correct) / len(correct),
             "errors": correct.count(False),
             "max_tokens": 1,
@@ -48,6 +58,7 @@ def test_compares_each_precision_with_its_published_numbers():
     rows = compare([run("bf16", [True, True, True, False]), run("w3", [True] * 4)], BASELINES)
     assert rows[0]["accuracy"] == 75.0
     assert (rows[0]["tokens_mean"], rows[0]["tokens_median"]) == (300, 250)
+    assert rows[0]["reasoning_tokens_mean"] == 262.5  # 50, 150, 250, and all 600 of the cut-off one
     assert [(p["ref"], p["difference"]) for p in rows[0]["published"]] == [
         ("[3]", 5.0),
         ("[4]", -5.0),
@@ -61,6 +72,8 @@ def test_refuses_runs_that_cannot_be_compared():
     a = run("bf16", [True] * 4)
     with pytest.raises(ValueError, match="benchmark"):
         compare([a, run("w3", [True] * 4, benchmark="gsm8k")], BASELINES)
+    with pytest.raises(ValueError, match="sampling"):
+        compare([a, run("w3", [True] * 4, sampling={"max_new_tokens": 64})], BASELINES)
     with pytest.raises(ValueError, match="same precision"):
         compare([a, a], BASELINES)
     with pytest.raises(ValueError, match="same queries"):
@@ -86,3 +99,24 @@ def test_cli_reads_grading_runs_and_refuses_changed_records(tmp_path):
     grades.write_text(grades.read_text() + "\n")
     with pytest.raises(ValueError, match="is not the file"):
         main([str(d), "--out", str(tmp_path / "out")])
+
+
+def test_more_seeds_do_not_narrow_the_interval():
+    one = run("bf16", [True, True, True, False])
+    two = run("bf16", [True, True, True, False])
+    two["grades"] = one["grades"] + [g | {"seed": 1} for g in one["grades"]]
+    assert summarize_run(two)["accuracy_ci95"] == summarize_run(one)["accuracy_ci95"]
+
+
+def test_reads_the_speed_of_every_seed_or_none(tmp_path):
+    r = run("bf16", [True] * 4, traces=[{"path": str(tmp_path / f"seed{s}")} for s in (0, 1)])
+    log = (
+        "0.0 $ nanoinfer generate --batch 2\n1800.0 CUDA graphs: off\n"
+        "3600.0 [1/1] query 0: 3600 tokens, eos\n"
+    )
+    (tmp_path / "seed0.log").write_text(log)
+    assert summarize_run(r)["speed"] is None
+    (tmp_path / "seed1.log").write_text(log)
+    speed = summarize_run(r)["speed"]
+    assert (speed["tokens_per_second"], speed["gpu_hours"]) == (2.0, 2.0)
+    assert speed["settings"] == ["batch 2"]
