@@ -25,6 +25,12 @@ CHOICES = {"A": "10^-11 eV", "B": "10^-4 eV", "C": "10^-8 eV", "D": "10^-9 eV"}
             r"\left( 3, \frac{\pi}{2} \right)",
             "boxed",
         ),
+        # One answer over several boxes, as R1-Distill wrote for MATH-500 (issue #21).
+        ("\\[\n\\boxed{3}, \\boxed{5}, \\boxed{7}\n\\]", "3, 5, 7", "boxed"),
+        (r"\boxed{3 + a} \quad \text{and} \quad \boxed{3 - a}", "3 + a, 3 - a", "boxed"),
+        (r"\(\boxed{1}\) and \(\boxed{-2}\).", "1, -2", "boxed"),
+        (r"so \boxed{2}. Adding 3 gives \boxed{5}", "5", "boxed"),  # steps, not one answer
+        (r"\[\boxed{5}\] \[\boxed{5}\]", "5", "boxed"),  # the same answer twice
         (r"\boxed{\{1, 2\}}", r"\{1, 2\}", "boxed"),  # escaped braces are balanced too
         (r"\boxed{5} so \boxed{1", "5", "boxed"),  # a box cut off by the token limit
         (r"\boxed{}", None, None),

@@ -42,15 +42,31 @@ _STATED = re.compile(
 _CLAUSE = re.compile(r"[a-z]+(?:\s+[A-Za-z]+){2,}")
 
 
+# What may stand between the boxes of one answer: "\\boxed{1} \\text{ and } \\boxed{-2}".
+_BETWEEN_BOXES = re.compile(
+    r"(?:[\s$]|\\[()\[\],;]|\\q?quad)*(?:,|and|or|\\text\s*\{\s*,?\s*(?:and|or)\s*\})"
+    r"(?:[\s$]|\\[()\[\],;]|\\q?quad|and|or)*"
+)
+
+
 def boxed_answers(text: str) -> list[str]:
-    """The content of every complete, non-empty ``\\boxed{...}``, in order."""
-    found = []
+    """The answers in complete, non-empty ``\\boxed{...}``, in order.
+
+    Boxes joined only by a comma, "and", or "or" are one answer, and are given as a list: "1, -2".
+    """
+    found: list[str] = []
+    previous_end = None
     start = text.find(_BOX)
     while start >= 0:
         begin = start + len(_BOX)
         end = _closing_brace(text, begin)
         if end is not None and text[begin:end].strip():
-            found.append(text[begin:end].strip())
+            content = text[begin:end].strip()
+            if previous_end is not None and _BETWEEN_BOXES.fullmatch(text, previous_end, start):
+                found[-1] += ", " + content
+            else:
+                found.append(content)
+            previous_end = end + 1
         start = text.find(_BOX, begin)
     return found
 

@@ -168,6 +168,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--benchmark", required=True)
     parser.add_argument("--seed", type=int, required=True)
     parser.add_argument("--run", action="append", required=True, metavar="PRECISION:BATCH[:direct]")
+    parser.add_argument("--max-queries", type=int, help="run only the first queries")
     parser.add_argument("--engine", type=Path, default=NANOINFER, help="nanoinfer binary")
     parser.add_argument(
         "--minutes", type=float, help="time for all runs together (default: no limit)"
@@ -176,8 +177,10 @@ def main(argv: list[str] | None = None) -> int:
 
     runs = [parse_run(run) for run in args.run]
     deadline = None if args.minutes is None else time.monotonic() + args.minutes * 60
+    # A run of the first queries is finished for good, so it does not use the full run's directory.
+    name = f"seed{args.seed}" + (f"-first{args.max_queries}" if args.max_queries else "")
     for run in runs:
-        out = TRACES_ROOT / args.model / args.benchmark / run.precision / f"seed{args.seed}"
+        out = TRACES_ROOT / args.model / args.benchmark / run.precision / name
         if (out / MANIFEST_NAME).exists():
             print(f"{out}: finished, skipped")
             continue
@@ -192,6 +195,7 @@ def main(argv: list[str] | None = None) -> int:
             "--batch",
             str(run.batch),
         ]
+        command += ["--max-queries", str(args.max_queries)] if args.max_queries else []
         command += ["--no-cuda-graphs"] if not run.cuda_graphs else []
         left = None if deadline is None else deadline - time.monotonic()
         code = run_logged(command, log_path(out), seconds=left)

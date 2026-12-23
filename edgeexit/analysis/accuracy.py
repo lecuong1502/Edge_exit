@@ -121,19 +121,24 @@ def compare(runs: Sequence[Mapping[str, Any]], baselines: Sequence[Mapping[str, 
 
 def markdown_table(rows: Sequence[Mapping[str, Any]], run_id: str) -> str:
     refs = list(dict.fromkeys(p["ref"] for r in rows for p in r["published"]))
+    counted = [
+        ref
+        for ref in refs
+        if any("tokens" in p for r in rows for p in r["published"] if p["ref"] == ref)
+    ]
     head = ["Precision", "Accuracy % (95% CI)", *(f"{ref} acc. (ours − theirs)" for ref in refs)]
-    head += ["Mean CoT tokens", "Mean output tokens", *(f"{ref} tokens" for ref in refs)]
+    head += ["Mean CoT tokens", "Mean output tokens", *(f"{ref} tokens" for ref in counted)]
     head += ["Median tokens", "Cut off", "Overthinking stated / mentioned / errors"]
     head += ["tok/s (rough)", "GPU hours"]
     lines = ["| " + " | ".join(head) + " |", "|---" * len(head) + "|"]
     for r in rows:
         published = {p["ref"]: p for p in r["published"]}
-        accuracy, tokens = [], []
+        accuracy = []
         for ref in refs:
             p = published.get(ref)
             std = f" ± {p['std']}" if p and "std" in p else ""
             accuracy.append(f"{p['accuracy']}{std} ({p['difference']:+.1f})" if p else "—")
-            tokens.append(str(p["tokens"]) if p and "tokens" in p else "—")
+        tokens = [str(published.get(ref, {}).get("tokens", "—")) for ref in counted]
         low, high = r["accuracy_ci95"]
         speed = r["speed"]
         cells = [r["precision"], f"{r['accuracy']:.1f} ({low:.1f}–{high:.1f})", *accuracy]

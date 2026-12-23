@@ -244,7 +244,7 @@ All CLIs take a config file plus overrides, and write outputs together with a ma
 | `python -m edgeexit.oracle.greedy --spec <runspec> --traces <file> --out <file> [--threads <n>] [--bf16-device cpu\|cuda]` | run spec, `traces.jsonl` | JSON report; fails on an unexplained mismatch (§6.9) |
 | `python -m edgeexit.eval --spec <runspec> --traces <dir>... [--out <dir>]` | run spec, one traces directory per seed | `data/grades/<run-id>/`: `grades.jsonl`, `results.json` (§6.10) |
 | `python -m edgeexit.eval.reference --model <name> --sample <benchmark>=<n>... --out <dir> [--skip-thinking] [--seed <n>] [--batch <n>] [--max-new-tokens <n>]` | run specs, HF checkpoint | `config.json`, `reference.jsonl`: HF answers with our grades, for the check by hand (§6.10) |
-| `python -m edgeexit.analysis.generate --model <name> --benchmark <name> --seed <n> --run <precision>:<batch>[:direct]... [--minutes <n>] [--engine <binary>]` | run spec, models | `data/traces/<model>/<benchmark>/<precision>/seed<n>/`, and its timed log `seed<n>.log`; resumes in time slots (#21) |
+| `python -m edgeexit.analysis.generate --model <name> --benchmark <name> --seed <n> --run <precision>:<batch>[:direct]... [--minutes <n>] [--max-queries <n>] [--engine <binary>]` | run spec, models | `data/traces/<model>/<benchmark>/<precision>/seed<n>/`, and its timed log `seed<n>.log`; `seed<n>-first<k>` with `--max-queries <k>`; resumes in time slots (#21) |
 | `python -m edgeexit.analysis.accuracy <grading run>... [--out <dir>]` | grading runs, `configs/baselines.yaml` | `data/accuracy/<run-id>/`: `results.json`, `table.md`, against published numbers (#21) |
 | `python -m edgeexit.probes`, `.fidelity`, `.analysis` | — | offline-tier entry points |
 
@@ -472,7 +472,7 @@ The command fails if any mismatch is unexplained. The report lists every mismatc
 
 **Which text is graded.** The text after `</think>`. If a trace ends with an EOS token but has no `</think>`, its whole output is graded. If the token limit cut it off before `</think>`, it has no answer and counts as wrong, even if its reasoning contains a box.
 
-**Which answer.** The last complete `\boxed{}`. Without one, the last "the answer is X" or "Answer: X" (`stated`). Without either, for math and only if the trace ended with EOS, the answer in the last sentence (`concluded`): its last math or bold span, or its only number. An answer split over several boxes is graded by the last box only.
+**Which answer.** The last complete `\boxed{}`. Without one, the last "the answer is X" or "Answer: X" (`stated`). Without either, for math and only if the trace ended with EOS, the answer in the last sentence (`concluded`): its last math or bold span, or its only number. Boxes joined only by a comma, "and", or "or" are one answer (`\boxed{1} and \boxed{-2}` is read as "1, -2").
 
 **What counts as correct.**
 - Math: math-verify, on the answer and the gold answer. We correct what it misreads: a currency sign, a final full stop, or a thin space between thousands is removed; plain words after a number ("18 dollars") are a unit; "5 million" is 5,000,000; and two different number bases are a mismatch. As math-verify does, 10% equals both 10 and 0.1, and an answer without its base or degree sign is accepted. It is also lenient about brackets: (1,2) equals {1,2}.
