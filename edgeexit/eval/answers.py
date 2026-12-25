@@ -183,6 +183,19 @@ def _squash(text: str) -> str:
 _BASE = re.compile(r"^\s*[0-9A-Za-z]+_\{?(\d+)\}?\s*$")
 
 
+_COLUMN = re.compile(r"\s*\\begin\{([pb]matrix)\}([^&]*?)(?:\\\\\s*)?\\end\{\1\}\s*")
+_COORDINATES = re.compile(r"\s*(?:\\left)?\s*\((.*)\)\s*", re.DOTALL)
+
+
+def _as_coordinates(vector: str, other: str) -> str:
+    """A column vector as "(a, b, c)" if ``other`` is written that way, or else unchanged."""
+    column = _COLUMN.fullmatch(vector)
+    if not column or not _COORDINATES.fullmatch(other):
+        return vector
+    entries = column.group(2).split("\\\\")
+    return f"({', '.join(entry.strip() for entry in entries)})"
+
+
 def _same_math(gold: str, answer: str) -> bool:
     from math_verify import verify
     from math_verify.errors import TimeoutException
@@ -192,6 +205,7 @@ def _same_math(gold: str, answer: str) -> bool:
     bases = _BASE.match(gold), _BASE.match(answer)
     if all(bases) and bases[0].group(1) != bases[1].group(1):
         return False
+    gold, answer = _as_coordinates(gold, answer), _as_coordinates(answer, gold)
     try:
         return verify(_parse(gold), _parse(answer), raise_on_error=True)
     except (Exception, TimeoutException) as e:  # TimeoutException is not an Exception

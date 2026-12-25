@@ -137,6 +137,31 @@ def test_rejects_wrong_answers(gold, answer):
     assert not is_correct(gold, answer)
 
 
+COLUMN = r"\begin{pmatrix} -18 \\ -49 \\ 96 \end{pmatrix}"
+
+
+@pytest.mark.parametrize(
+    ("gold", "answer", "correct"),
+    [
+        (COLUMN, "(-18, -49, 96)", True),  # as R1-Distill wrote for MATH-500 (issue #21)
+        ("(-18, -49, 96)", COLUMN, True),
+        (COLUMN, r"\left( -18, -49, 96 \right)", True),
+        (
+            r"\begin{pmatrix} -1/3 \\ 2/3 \end{pmatrix}",
+            r"\left(-\dfrac{1}{3}, \frac{2}{3}\right)",
+            True,
+        ),
+        (COLUMN, "(-18, 96, -49)", False),  # the order counts
+        (COLUMN, "(-18, -49)", False),
+        (COLUMN, r"\{-18, -49, 96\}", False),  # a set has no order
+        (COLUMN, r"\begin{pmatrix} -18 & -49 & 96 \end{pmatrix}", False),  # a row is not a column
+        (r"\begin{pmatrix} 1 & 2 \\ 3 & 4 \end{pmatrix}", "(1, 2, 3, 4)", False),
+    ],
+)
+def test_reads_a_column_vector_written_as_coordinates(gold, answer, correct):
+    assert is_correct(gold, answer) is correct
+
+
 @pytest.mark.parametrize(
     "answer",
     [
