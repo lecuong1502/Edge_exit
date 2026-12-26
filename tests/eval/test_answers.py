@@ -25,6 +25,12 @@ CHOICES = {"A": "10^-11 eV", "B": "10^-4 eV", "C": "10^-8 eV", "D": "10^-9 eV"}
             r"\left( 3, \frac{\pi}{2} \right)",
             "boxed",
         ),
+        # One answer over several boxes, as R1-Distill wrote for MATH-500 (issue #21).
+        ("\\[\n\\boxed{3}, \\boxed{5}, \\boxed{7}\n\\]", "3, 5, 7", "boxed"),
+        (r"\boxed{3 + a} \quad \text{and} \quad \boxed{3 - a}", "3 + a, 3 - a", "boxed"),
+        (r"\(\boxed{1}\) and \(\boxed{-2}\).", "1, -2", "boxed"),
+        (r"so \boxed{2}. Adding 3 gives \boxed{5}", "5", "boxed"),  # steps, not one answer
+        (r"\[\boxed{5}\] \[\boxed{5}\]", "5", "boxed"),  # the same answer twice
         (r"\boxed{\{1, 2\}}", r"\{1, 2\}", "boxed"),  # escaped braces are balanced too
         (r"\boxed{5} so \boxed{1", "5", "boxed"),  # a box cut off by the token limit
         (r"\boxed{}", None, None),
@@ -129,6 +135,31 @@ def test_accepts_other_spellings_of_the_gold_answer(gold, answer):
 )
 def test_rejects_wrong_answers(gold, answer):
     assert not is_correct(gold, answer)
+
+
+COLUMN = r"\begin{pmatrix} -18 \\ -49 \\ 96 \end{pmatrix}"
+
+
+@pytest.mark.parametrize(
+    ("gold", "answer", "correct"),
+    [
+        (COLUMN, "(-18, -49, 96)", True),  # as R1-Distill wrote for MATH-500 (issue #21)
+        ("(-18, -49, 96)", COLUMN, True),
+        (COLUMN, r"\left( -18, -49, 96 \right)", True),
+        (
+            r"\begin{pmatrix} -1/3 \\ 2/3 \end{pmatrix}",
+            r"\left(-\dfrac{1}{3}, \frac{2}{3}\right)",
+            True,
+        ),
+        (COLUMN, "(-18, 96, -49)", False),  # the order counts
+        (COLUMN, "(-18, -49)", False),
+        (COLUMN, r"\{-18, -49, 96\}", False),  # a set has no order
+        (COLUMN, r"\begin{pmatrix} -18 & -49 & 96 \end{pmatrix}", False),  # a row is not a column
+        (r"\begin{pmatrix} 1 & 2 \\ 3 & 4 \end{pmatrix}", "(1, 2, 3, 4)", False),
+    ],
+)
+def test_reads_a_column_vector_written_as_coordinates(gold, answer, correct):
+    assert is_correct(gold, answer) is correct
 
 
 @pytest.mark.parametrize(
