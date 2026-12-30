@@ -15,6 +15,12 @@ std::string_view finish_reason_name(FinishReason reason) {
   return reason == FinishReason::kEos ? "eos" : "max_tokens";
 }
 
+kernels::SamplingParams sampling_params(const io::Sampling& s) {
+  return {.temperature = static_cast<float>(s.temperature),
+          .top_p = static_cast<float>(s.top_p),
+          .top_k = static_cast<std::int32_t>(s.top_k)};
+}
+
 namespace {
 
 void require(bool ok, const std::string& what) {
@@ -113,12 +119,13 @@ std::vector<Generation> decode_batch(model::CausalLm& model, KvCache& cache,
     }
     const auto prompt = static_cast<std::int64_t>(slot.prompt_ids.size());
     const int capacity = std::min(cache.capacity(slot.sequence), model.max_length());
-    require(prompt > 0 && max_new_tokens >= 1 && max_new_tokens <= capacity - prompt,
-            "a prompt of " + std::to_string(prompt) + " tokens and " +
-                std::to_string(max_new_tokens) + " new tokens do not fit a capacity of " +
-                std::to_string(capacity));
+    require(slot.first_position >= 0 && prompt > 0 && max_new_tokens >= 1 &&
+                max_new_tokens <= capacity - slot.first_position - prompt,
+            "a prompt of " + std::to_string(prompt) + " tokens at position " +
+                std::to_string(slot.first_position) + " and " + std::to_string(max_new_tokens) +
+                " new tokens do not fit a capacity of " + std::to_string(capacity));
     try {  // The first prefill call's write, so that no slot runs if one cannot.
-      (void)cache.check_write(slot.sequence, 0,
+      (void)cache.check_write(slot.sequence, slot.first_position,
                               static_cast<int>(std::min<std::int64_t>(prompt, kernels::kMaxRows)));
     } catch (const std::invalid_argument& e) {
       throw std::invalid_argument("decode: slot " + std::to_string(i) + ": " + e.what());
@@ -131,7 +138,8 @@ std::vector<Generation> decode_batch(model::CausalLm& model, KvCache& cache,
   std::vector<bool> done(n, false);
   // Where slot i's next token goes: its position, which also keys its draw.
   auto next_position = [&](int i) {
-    return static_cast<int>(slots[i].prompt_ids.size() + out[i].output_ids.size());
+    return slots[i].first_position +
+           static_cast<int>(slots[i].prompt_ids.size() + out[i].output_ids.size());
   };
   auto key = [&](int i) {
     const DecodeOptions& o = slots[i].options;
@@ -174,7 +182,7 @@ std::vector<Generation> decode_batch(model::CausalLm& model, KvCache& cache,
     for (std::int64_t first = 0; first < prompt; first += kernels::kMaxRows) {
       const auto rows = std::min<std::int64_t>(kernels::kMaxRows, prompt - first);
       model.forward(cache, slots[i].sequence, slots[i].prompt_ids.subspan(first, rows),
-                    static_cast<int>(first));
+                    slots[i].first_position + static_cast<int>(first));
       last_row = static_cast<int>(rows) - 1;
     }
     const int row[] = {i};

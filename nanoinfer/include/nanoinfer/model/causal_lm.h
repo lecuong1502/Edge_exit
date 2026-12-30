@@ -78,6 +78,16 @@ class CausalLm {
   // last row, so the LM head is not part of forward().
   const float* logits(int first_row, int rows);
 
+  // From the next forward() on, also keeps the hidden states of these layers, for hidden(layer).
+  // Layers are numbered as Hugging Face's hidden_states: 0 is the embeddings, k the output of
+  // decoder layer k, and num_layers the last one's after the final norm, which is hidden(). Changes
+  // no result. Drops the graphs captured so far. Throws std::invalid_argument on a layer outside
+  // [0, num_layers], and std::runtime_error if the device lacks memory.
+  void keep_hidden(std::span<const int> layers);
+  // The kept hidden states of `layer`, one row per token of the last forward(). A device pointer.
+  // Throws std::invalid_argument if the layer is not kept.
+  const kernels::Bf16* hidden(int layer) const;
+
   const ModelConfig& config() const { return weights_.config; }
   int max_length() const { return max_length_; }
 
@@ -101,6 +111,7 @@ class CausalLm {
   void run_kernels(runtime::KvCache& cache, int rows, int max_len);
   void attention_block(runtime::KvCache& cache, std::size_t layer, int rows, int max_len);
   void mlp_block(std::size_t layer, int rows);
+  void copy_if_kept(int layer, int rows);  // hidden_, if keep_hidden() asked for this layer.
   // The graph of run_kernels(cache, rows, graph_bucket(max_len)), captured if it is new.
   const runtime::CudaGraph& graph(runtime::KvCache& cache, int rows, int max_len);
 
@@ -111,6 +122,8 @@ class CausalLm {
   int rows_ = 0;                                              // Of the last forward().
   std::map<std::pair<int, int>, runtime::CudaGraph> graphs_;  // By (rows, length bucket).
   std::vector<const kernels::Bf16*> graph_cache_;             // Keys and values of each layer.
+
+  std::map<int, DeviceArray<kernels::Bf16>> kept_;  // By layer: [kMaxRows, hidden_size].
 
   DeviceArray<float> inv_freq_;
   DeviceArray<std::int32_t> ids_, positions_;   // [kMaxRows]

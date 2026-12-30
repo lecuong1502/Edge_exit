@@ -34,15 +34,15 @@
             "manifest_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
         }
     ],
+    "extractors": [
+        "dynasor@1",
+        "eat@1",
+        "rom@1"
+    ],
     "files": {
         "signals/dynasor@1.jsonl": "cf9d7a82ae3c36a5ecb2ad79c813de6f01676ff146f87a07da566cec7a446071",
         "signals/eat@1.jsonl": "1d6da98f4591b2b947d9df769c9f86c5a91d650a36797c091ed21d1fa473ddc4",
         "signals/rom@1.jsonl": "e5b74a9004d71de7213d4ca8e830b39e74b9ea760024674b988f873de8f25d8c",
         "trace_index.jsonl": "a8dcd252befae0c4be1022ae0c4e64599dc52358e063e90506a4342e41889104"
-    },
-    "extractors": [
-        "dynasor@1",
-        "eat@1",
-        "rom@1"
-    ]
+    }
 }

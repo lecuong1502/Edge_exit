@@ -64,6 +64,36 @@ TEST(RunSpec, ReadsTheBenchmarkTheThinkEndSpellingsAndTheManifestsHash) {
   EXPECT_ERROR(write_run_spec("rs_think_vocab", f), "think_end_ids");
 }
 
+// What the signal pass and exit answers need (docs/SPEC.md §6.2, §6.4).
+TEST(RunSpec, ReadsTheCheckpointTokensAndTheSideBranches) {
+  using nanoinfer::io::BranchKind;
+  using Spellings = std::vector<std::vector<std::int32_t>>;
+  const RunSpec s = read_run_spec(write_run_spec("rs_branches"));
+  EXPECT_EQ(s.step_boundary_ids, (std::vector<std::int32_t>{20, 21}));
+  EXPECT_EQ(s.cue_sets.at("deer"), (Spellings{{30}, {31}}));
+  EXPECT_EQ(s.cue_sets.at("lynx"), (Spellings{{32}, {33, 34}, {30}, {31}}));
+  EXPECT_EQ(s.probe_prompts, (Spellings{{40, 41}, {42}}));
+  EXPECT_EQ(s.exit_suffixes, (Spellings{{5, 50}, {5, 51, 52}}));
+  EXPECT_EQ(s.side_branches.at(BranchKind::kTrialAnswer).code, 1u);
+  EXPECT_EQ(s.side_branches.at(BranchKind::kProbe).code, 2u);
+  EXPECT_EQ(s.side_branches.at(BranchKind::kProbe).sampling.temperature, 0.6);
+  EXPECT_EQ(s.side_branches.at(BranchKind::kExitAnswer).code, 3u);
+  EXPECT_EQ(s.side_branches.at(BranchKind::kExitAnswer).sampling.max_new_tokens, 6);
+  EXPECT_EQ(s.side_branches.at(BranchKind::kLabelAnswer).sampling.max_new_tokens, 3);
+}
+
+TEST(RunSpec, RefusesBranchFieldsThatDisagree) {
+  auto with = [](const std::string& from, const std::string& to) {
+    FakeRunSpec f;
+    f.branches.replace(f.branches.find(from), from.size(), to);
+    return write_run_spec("rs_bad_branches", f);
+  };
+  EXPECT_ERROR(with(R"("deer": ["Wait"])", R"("deer": ["Hold"])"), "Hold");
+  EXPECT_ERROR(with(R"({"variant": 1, "ids": [42]})", R"({"variant": 2, "ids": [42]})"), "variant");
+  EXPECT_ERROR(with("[5, 50]", "[5, 100]"), "exit_suffixes");
+  EXPECT_ERROR(with(R"("probe": 2)", R"("probe": 128)"), "branch_kind_codes");
+}
+
 TEST(RunSpec, RefusesAManifestOfAnotherKindOrVersion) {
   FakeRunSpec f;
   f.kind = "traces";

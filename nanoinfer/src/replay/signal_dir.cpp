@@ -1,15 +1,13 @@
 #include "nanoinfer/replay/signal_dir.h"
 
 #include <cmath>
-#include <fstream>
-#include <iterator>
-#include <limits>
 #include <ostream>
 #include <stdexcept>
 #include <string_view>
 #include <utility>
 
 #include "nanoinfer/io/json.h"
+#include "nanoinfer/io/records.h"
 #include "nanoinfer/io/sha256.h"
 
 namespace nanoinfer::replay {
@@ -25,54 +23,14 @@ constexpr std::string_view kTraceIndex = "trace_index.jsonl";
 
 [[noreturn]] void refuse(const std::string& what) { throw std::runtime_error(what); }
 
-// The text of a file the manifest lists, if it still has the hash recorded there.
-std::string read_listed(const fs::path& dir, const io::SignalsManifest& manifest,
-                        const std::string& name) {
-  const std::string path = (dir / "manifest.json").string();
-  const auto listed = manifest.files.find(name);
-  if (listed == manifest.files.end()) refuse(path + ": does not list " + name);
-  std::ifstream in(dir / name, std::ios::binary);
-  if (!in) refuse(path + ": cannot read listed file " + name);
-  std::string text(std::istreambuf_iterator<char>(in), {});
-  if (io::sha256_hex(std::as_bytes(std::span(text))) != listed->second) {
-    refuse(path + ": the SHA-256 of " + name + " does not match the manifest");
-  }
-  return text;
-}
-
-// Calls f(record) for each line, adding the file and line number to what it throws.
-void each_record(const fs::path& path, std::string_view text, auto&& f) {
-  for (int number = 1; !text.empty(); ++number) {
-    const std::size_t end = text.find('\n');
-    try {
-      const io::JsonDocument doc = io::JsonDocument::parse(text.substr(0, end));
-      f(doc.root());
-    } catch (const std::runtime_error& e) {
-      refuse(path.string() + ":" + std::to_string(number) + ": " + e.what());
-    }
-    text.remove_prefix(end == std::string_view::npos ? text.size() : end + 1);
-  }
-}
-
-std::uint32_t query_id(const JsonValue& record) {
-  const std::uint64_t id = record.at("query_id").as_uint64();
-  if (id > std::numeric_limits<std::uint32_t>::max()) refuse("query_id does not fit in 32 bits");
-  return static_cast<std::uint32_t>(id);
-}
-
-std::optional<std::uint64_t> seed(const JsonValue& record) {
-  const JsonValue v = record.at("seed");
-  return v.is_null() ? std::nullopt : std::optional(v.as_uint64());
-}
-
 std::vector<TraceEntry> read_index(const fs::path& path, std::string_view text,
                                    const io::SignalsManifest& manifest) {
   std::vector<TraceEntry> traces;
   std::set<std::pair<std::uint32_t, std::optional<std::uint64_t>>> seen;
   const std::set<std::optional<std::uint64_t>> seeds(manifest.seeds.begin(), manifest.seeds.end());
-  each_record(path, text, [&](const JsonValue& r) {
-    const TraceEntry t{.query_id = query_id(r),
-                       .seed = seed(r),
+  io::each_record(path, text, [&](const JsonValue& r) {
+    const TraceEntry t{.query_id = io::record_query_id(r),
+                       .seed = io::record_seed(r),
                        .last_exit_pos = r.at("last_exit_pos").as_int64()};
     if (!seen.emplace(t.query_id, t.seed).second) refuse("the query and seed appear twice");
     if (!seeds.contains(t.seed)) refuse("the manifest does not have this seed");
@@ -126,13 +84,8 @@ TraceSignals read_trace(const JsonValue& r, const TraceEntry& trace, SignalType&
     if (type == SignalType::kScore) {
       c.score = score(values[i]);
     } else {
-      for (const JsonValue& id : values[i].elements()) {
-        const std::int64_t token = id.as_int64();
-        if (token < 0 || token > std::numeric_limits<std::int32_t>::max()) {
-          refuse(id.path() + ": not a token ID");
-        }
-        out.answer_ids.push_back(static_cast<std::int32_t>(token));
-      }
+      const std::vector<std::int32_t> ids = io::record_token_ids(values[i]);
+      out.answer_ids.insert(out.answer_ids.end(), ids.begin(), ids.end());
       answer_ends.push_back(out.answer_ids.size());
     }
     out.checkpoints.push_back(c);
@@ -148,9 +101,10 @@ TraceSignals read_trace(const JsonValue& r, const TraceEntry& trace, SignalType&
 ExtractorSignals read_extractor(const fs::path& path, std::string_view text,
                                 const std::vector<TraceEntry>& traces) {
   ExtractorSignals out;
-  each_record(path, text, [&](const JsonValue& r) {
+  io::each_record(path, text, [&](const JsonValue& r) {
     const std::size_t i = out.traces.size();
-    if (i == traces.size() || query_id(r) != traces[i].query_id || seed(r) != traces[i].seed) {
+    if (i == traces.size() || io::record_query_id(r) != traces[i].query_id ||
+        io::record_seed(r) != traces[i].seed) {
       refuse("not the trace at this place in " + std::string(kTraceIndex));
     }
     out.traces.push_back(read_trace(r, traces[i], out.type));
@@ -187,11 +141,13 @@ SignalDir read_signal_dir(const fs::path& dir, const std::set<std::string>& extr
   }
   check_inputs(dir, out.manifest, log);
   const std::string index(kTraceIndex);
-  out.traces = read_index(dir / index, read_listed(dir, out.manifest, index), out.manifest);
+  out.traces =
+      read_index(dir / index, io::read_listed(dir, out.manifest.files, index), out.manifest);
   for (const std::string& name : extractors) {
     const std::string file = "signals/" + name + ".jsonl";
     out.extractors.emplace(
-        name, read_extractor(dir / file, read_listed(dir, out.manifest, file), out.traces));
+        name,
+        read_extractor(dir / file, io::read_listed(dir, out.manifest.files, file), out.traces));
   }
   return out;
 }

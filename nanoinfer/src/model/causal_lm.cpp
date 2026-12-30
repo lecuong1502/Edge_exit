@@ -277,12 +277,44 @@ void CausalLm::run_kernels(runtime::KvCache& cache, int rows, int max_len) {
   const int hidden = static_cast<int>(c.hidden_size);
   kernels::embedding(bf16(weights_.embed_tokens), static_cast<int>(c.vocab_size), hidden,
                      ids_.get(), rows, hidden_.get(), stream_.get());
-  for (std::size_t layer = 0; layer < weights_.layers.size(); ++layer) {
+  copy_if_kept(0, rows);
+  const std::size_t layers = weights_.layers.size();
+  for (std::size_t layer = 0; layer < layers; ++layer) {
     attention_block(cache, layer, rows, max_len);
     mlp_block(layer, rows);
+    if (layer + 1 < layers) copy_if_kept(static_cast<int>(layer) + 1, rows);
   }
   kernels::rmsnorm(hidden_.get(), bf16(weights_.final_norm), hidden, rows,
                    static_cast<float>(c.rms_norm_eps), hidden_.get(), stream_.get());
+  copy_if_kept(static_cast<int>(layers), rows);
+}
+
+void CausalLm::keep_hidden(std::span<const int> layers) {
+  const int last = static_cast<int>(weights_.layers.size());
+  std::map<int, DeviceArray<Bf16>> kept;
+  for (const int layer : layers) {
+    require(layer >= 0 && layer <= last, "hidden states of layer " + std::to_string(layer) +
+                                             ", but the model has 0 to " + std::to_string(last));
+    kept[layer] = DeviceArray<Bf16>(hidden_.size());
+  }
+  graphs_.clear();  // They copy to the old buffers, or not at all.
+  kept_ = std::move(kept);
+}
+
+const Bf16* CausalLm::hidden(int layer) const {
+  const auto it = kept_.find(layer);
+  require(it != kept_.end(), "the hidden states of layer " + std::to_string(layer) +
+                                 " are not kept; see keep_hidden()");
+  return it->second.get();
+}
+
+void CausalLm::copy_if_kept(int layer, int rows) {
+  const auto it = kept_.find(layer);
+  if (it == kept_.end()) return;
+  check_cuda(cudaMemcpyAsync(it->second.get(), hidden_.get(),
+                             std::size_t(rows) * weights_.config.hidden_size * sizeof(Bf16),
+                             cudaMemcpyDeviceToDevice, stream_.get()),
+             "keeping the hidden states of layer " + std::to_string(layer));
 }
 
 void CausalLm::attention_block(runtime::KvCache& cache, std::size_t layer, int rows, int max_len) {

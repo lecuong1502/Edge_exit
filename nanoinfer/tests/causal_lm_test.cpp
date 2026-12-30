@@ -11,7 +11,9 @@
 #include <string>
 
 #include "kernels/support.h"
+#include "nanoinfer/kernels/philox.h"
 #include "nanoinfer/model/device_weights.h"
+#include "nanoinfer/runtime/decode.h"
 #include "support/real_model.h"
 
 namespace {
@@ -166,6 +168,39 @@ TEST_P(ModelGolden, RowsOfSeveralSequencesGiveTheBitsEachGivesAlone) {
                                                     alone.begin() + (step + 1) * vocab)))
           << "lane " << order[r] << " step " << step;
     }
+  }
+}
+
+// T3 for side branches (docs/SPEC.md §9): the sampled tokens and logprobs of branches decoded four
+// at a time are those of each branch decoded alone.
+TEST_P(ModelGolden, SampledSideBranchesGetTheSameTokensAtBatchOneAndFour) {
+  using namespace nanoinfer::runtime;
+  const auto ids = i32(load("model/chat_math/ids"));
+  const int n = static_cast<int>(ids.size());
+  const std::vector<std::int32_t> inserted(ids.begin(), ids.begin() + 3);
+  const auto decode_forks = [&](std::span<const int> forks) {
+    KvCache cache(model_->config(), {.capacity = n, .branches = 4, .branch_capacity = 32});
+    for (int i = 0; i < n; i += kMaxRows) {
+      const int rows = std::min(kMaxRows, n - i);
+      model_->forward(cache, cache.main(0), std::span(ids).subspan(i, rows), i);
+    }
+    std::vector<Slot> slots;
+    for (const int fork : forks) {
+      slots.push_back({.sequence = cache.fork(cache.main(0), fork),
+                       .prompt_ids = inserted,
+                       .options = {.sampling = {0.6f, 0.95f, 0},
+                                   .seed = 5,
+                                   .branch_id = nanoinfer::kernels::side_branch_id(2, 0, 0, fork)},
+                       .first_position = fork + 1});
+    }
+    return decode_batch(*model_, cache, slots, {}, 20);
+  };
+  const std::vector<int> forks = {n - 1, 5, n / 2, n / 2 + 1};
+  const auto together = decode_forks(forks);
+  for (std::size_t i = 0; i < forks.size(); ++i) {
+    const auto alone = decode_forks(std::span(forks).subspan(i, 1))[0];
+    EXPECT_EQ(together[i].output_ids, alone.output_ids) << "fork " << forks[i];
+    EXPECT_EQ(together[i].sampled_logprobs, alone.sampled_logprobs) << "fork " << forks[i];
   }
 }
 

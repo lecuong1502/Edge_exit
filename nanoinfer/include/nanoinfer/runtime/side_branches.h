@@ -1,0 +1,50 @@
+#pragma once
+
+// Side branches of a stored or running trace (docs/SPEC.md §4.3, ADR-0009, ADR-0010): each forks
+// from a prefix of the main sequence, inserts a string of the run spec, and decodes with the
+// settings of its kind.
+
+#include <cstdint>
+#include <optional>
+#include <span>
+#include <vector>
+
+#include "nanoinfer/io/run_spec.h"
+#include "nanoinfer/model/causal_lm.h"
+#include "nanoinfer/runtime/decode.h"
+#include "nanoinfer/runtime/kv_cache.h"
+
+namespace nanoinfer::runtime {
+
+// The strings a branch of this kind may insert, by variant: the run spec's exit_suffixes for exit
+// and label answers, and its probe_prompts for the others.
+const std::vector<std::vector<std::int32_t>>& inserted_strings(const io::RunSpec& spec,
+                                                               io::BranchKind kind);
+
+// The most tokens a branch holds after its prefix, which sizes the KV cache's branches. Throws
+// std::invalid_argument if there is no such variant.
+std::int64_t branch_tokens(const io::RunSpec& spec, io::BranchKind kind, std::uint32_t variant);
+
+// The main sequence that branches fork from, as KvCache holds it: the prompt, then output tokens.
+struct MainSequence {
+  KvCache::Sequence sequence;
+  std::int64_t prompt_tokens = 0;
+  std::uint32_t query_id = 0;
+  std::optional<std::uint64_t> seed;
+};
+
+struct Fork {
+  std::int64_t position = 0;  // The output tokens kept: the branch starts after the first ones.
+  std::uint32_t variant = 0;  // Of the inserted string.
+};
+
+// Decodes one side branch per fork, `batch` at a time, and returns their tokens in order. The
+// batch changes no bit (T3). The cache needs `batch` free branches of branch_tokens(). Throws
+// std::invalid_argument if a fork or the batch does not fit the cache or the model, and
+// std::runtime_error if this kind is sampled but the trace has no seed.
+std::vector<Generation> decode_side_branches(model::CausalLm& model, KvCache& cache,
+                                             const MainSequence& main, const io::RunSpec& spec,
+                                             io::BranchKind kind, std::span<const Fork> forks,
+                                             int batch);
+
+}  // namespace nanoinfer::runtime

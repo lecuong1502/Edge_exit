@@ -75,14 +75,16 @@ inline std::filesystem::path write_tiny_qwen2(
 enum class LmHead { kOwn, kTied, kCopyOfEmbeddings };
 
 // A tiny model the kernels can run (head_dim 32, vocabulary 100), with seeded random weights. The
-// LM head comes last, so the other weights do not depend on `lm_head`.
+// LM head comes last, so the other weights do not depend on `lm_head`; and a model of fewer layers
+// has the embeddings and first layers of one with more.
 inline std::filesystem::path write_runnable_qwen2(const std::string& name,
-                                                  LmHead lm_head = LmHead::kOwn) {
+                                                  LmHead lm_head = LmHead::kOwn, int layers = 2) {
   const auto dir = fresh_dir(name);
   write_file(dir / "config.json", std::string(R"({"model_type": "qwen2", "hidden_size": 64,
-    "intermediate_size": 128, "num_hidden_layers": 2, "num_attention_heads": 2,
-    "num_key_value_heads": 1, "vocab_size": 100, "max_position_embeddings": 512,
-    "rms_norm_eps": 1e-06, "rope_theta": 10000.0, "tie_word_embeddings": )") +
+    "intermediate_size": 128, "num_attention_heads": 2, "num_key_value_heads": 1,
+    "num_hidden_layers": )") + std::to_string(layers) +
+                                      R"(, "vocab_size": 100, "max_position_embeddings": 512,
+    "rms_norm_eps": 1e-06, "rope_theta": 10000.0, "tie_word_embeddings": )" +
                                       std::string(lm_head == LmHead::kTied ? "true" : "false") +
                                       "}");
   std::mt19937 gen(50);

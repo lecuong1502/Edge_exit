@@ -1,13 +1,11 @@
 #pragma once
 
 // Reads a run spec directory written by `python -m edgeexit.runspec build` (docs/SPEC.md §6.2):
-// what to run, in token IDs (ADR-0006). CUDA-free.
-//
-// Only the fields the engine uses today are read; later milestones add the probe strings, cue
-// sets, and side-branch settings.
+// what to run, in token IDs (ADR-0006). Only the fields the engine uses are read. CUDA-free.
 
 #include <cstdint>
 #include <filesystem>
+#include <map>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -26,6 +24,14 @@ struct Sampling {
   std::int64_t max_new_tokens = 0;
 };
 
+// The kinds of side branch (docs/SPEC.md §6.2, ADR-0009).
+enum class BranchKind { kTrialAnswer, kProbe, kExitAnswer, kLabelAnswer };
+
+struct SideBranch {
+  std::uint32_t code = 0;  // The `kind` field of the branch ID (docs/SPEC.md §4.3).
+  Sampling sampling;
+};
+
 struct Query {
   std::uint32_t query_id = 0;
   std::vector<std::int32_t> prompt_ids;
@@ -42,12 +48,20 @@ struct RunSpec {
   // Every tokenization of "</think>" (docs/SPEC.md §6.2), each a non-empty ID sequence.
   std::vector<std::vector<std::int32_t>> think_end_ids;
   Sampling main_sampling;
-  std::vector<Query> queries;  // In file order.
+  // Tokens whose text contains "\n\n".
+  std::vector<std::int32_t> step_boundary_ids;
+  // For each cue set, every spelling of every cue in it, each a non-empty ID sequence.
+  std::map<std::string, std::vector<std::vector<std::int32_t>>> cue_sets;
+  // The strings a side branch starts with. The index is the string's variant.
+  std::vector<std::vector<std::int32_t>> probe_prompts;
+  std::vector<std::vector<std::int32_t>> exit_suffixes;
+  std::map<BranchKind, SideBranch> side_branches;  // Every kind.
+  std::vector<Query> queries;                      // In file order.
 };
 
 // Throws RunSpecError, naming the file, if the manifest is missing, has another schema version or
 // kind, does not cover both data files, or records a different SHA-256 for one of them (ADR-0005);
-// if the files disagree with each other; or if a prompt is empty or has an ID outside the
+// if the files or fields disagree with each other; or if a prompt is empty or has an ID outside the
 // vocabulary.
 RunSpec read_run_spec(const std::filesystem::path& dir);
 

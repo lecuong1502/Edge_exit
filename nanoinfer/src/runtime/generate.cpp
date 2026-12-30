@@ -17,120 +17,21 @@
 #include "nanoinfer/device_array.h"
 #include "nanoinfer/io/json.h"
 #include "nanoinfer/io/manifest.h"
+#include "nanoinfer/io/output_dir.h"
 #include "nanoinfer/io/run_spec.h"
 #include "nanoinfer/io/sha256.h"
 #include "nanoinfer/io/trace.h"
-#include "nanoinfer/io/trace_dir.h"
 #include "nanoinfer/measure/meter.h"
 #include "nanoinfer/model/causal_lm.h"
 #include "nanoinfer/model/config.h"
 #include "nanoinfer/model/device_weights.h"
 #include "nanoinfer/runtime/decode.h"
 #include "nanoinfer/runtime/kv_cache.h"
+#include "run_setup.h"
 
 namespace nanoinfer::runtime {
 
 namespace {
-
-namespace fs = std::filesystem;
-
-// The main models share shapes (ADR-0007), so the wrong weights would load and run. A quantized
-// model's manifest names the model it was made from. A snapshot directory of the Hugging Face cache
-// is named by its revision; another directory cannot be checked.
-void check_model(const io::RunSpec& spec, const fs::path& model_dir,
-                 const std::optional<io::QuantizedModel>& quantized, std::ostream& log) {
-  const fs::path dir = fs::canonical(model_dir);
-  if (quantized) {
-    if (quantized->model_id != spec.model_id || quantized->model_revision != spec.model_revision) {
-      throw std::runtime_error(dir.string() + " is not the run spec's model: it was made from " +
-                               quantized->model_id + " at revision " + quantized->model_revision +
-                               ", and the run spec needs " + spec.model_id + " at revision " +
-                               spec.model_revision);
-    }
-  } else if (dir.parent_path().filename() == "snapshots") {
-    if (dir.filename() != spec.model_revision) {
-      throw std::runtime_error(dir.string() + " is not the run spec's model: it needs " +
-                               spec.model_id + " at revision " + spec.model_revision);
-    }
-  } else {
-    log << "warning: cannot check that " << dir.string() << " holds " << spec.model_id
-        << " at revision " << spec.model_revision << "\n";
-  }
-  const std::int64_t vocab = model::load_model_config(dir).vocab_size;
-  if (spec.vocab_size > vocab) {
-    throw std::runtime_error("the run spec's vocabulary (" + std::to_string(spec.vocab_size) +
-                             ") is larger than the model's (" + std::to_string(vocab) + ")");
-  }
-}
-
-std::string_view describe(model::WeightFormat format) {
-  switch (format) {
-    case model::WeightFormat::kBf16:
-      return "BF16 weights";
-    case model::WeightFormat::kW4:
-      return "W4 weights without zero points";
-    case model::WeightFormat::kW4ZeroPoints:
-      return "W4 weights with zero points";
-    case model::WeightFormat::kW3:
-      return "W3 weights";
-    case model::WeightFormat::kFp8:
-      return "FP8 weights";
-  }
-  throw std::logic_error("unknown weight format");
-}
-
-model::WeightFormat weight_format(const std::string& precision) {
-  if (precision == "bf16") return model::WeightFormat::kBf16;
-  if (precision == "w4-awq") return model::WeightFormat::kW4ZeroPoints;
-  if (precision == "w4-gptq") return model::WeightFormat::kW4;
-  if (precision == "w3") return model::WeightFormat::kW3;
-  if (precision == "fp8") return model::WeightFormat::kFp8;
-  throw std::runtime_error("precision '" + precision +
-                           "' is not supported: only bf16, fp8, w4-awq, w4-gptq, and w3");
-}
-
-// Checks that the weights are of the precision asked for, and reads a quantized model's manifest;
-// nullopt for BF16.
-std::optional<io::QuantizedModel> check_precision(const std::string& precision,
-                                                  const fs::path& model_dir) {
-  const model::WeightFormat want = weight_format(precision);
-  const model::WeightFormat got = model::load_model_config(model_dir).weight_format;
-  if (got != want) {
-    throw std::runtime_error(model_dir.string() + " has " + std::string(describe(got)) +
-                             ", but precision " + precision + " needs " +
-                             std::string(describe(want)));
-  }
-  if (want == model::WeightFormat::kBf16) return std::nullopt;
-  io::QuantizedModel quantized = io::read_quantized_model(model_dir);
-  if (quantized.precision != precision) {
-    throw std::runtime_error(model_dir.string() + " is a " + quantized.precision + " model, not " +
-                             precision);
-  }
-  return quantized;
-}
-
-// The SHA-256 of each weight file of the model, which the manifest records (docs/SPEC.md §6.1).
-std::map<std::string, std::string> checkpoint_sha256(const fs::path& model_dir, std::ostream& log) {
-  std::map<std::string, std::string> digests;
-  for (const fs::directory_entry& e : fs::directory_iterator(model_dir)) {
-    if (e.path().extension() != ".safetensors") continue;
-    log << "hashing " << e.path().filename().string() << std::endl;
-    digests[e.path().filename().string()] = io::sha256_file_hex(e.path());
-  }
-  if (digests.empty()) throw std::runtime_error(model_dir.string() + " holds no .safetensors file");
-  return digests;
-}
-
-// The device the traces are made on (docs/SPEC.md §6.1): CUDA device 0, the one the engine uses.
-io::DeviceRecord device_record() {
-  const DeviceInfo info = query_device(0);
-  int runtime = 0;
-  check_cuda(cudaRuntimeGetVersion(&runtime), "cudaRuntimeGetVersion");
-  return {.name = info.name,
-          .driver = measure::Nvml().driver_version(),
-          .cuda = std::to_string(runtime / 1000) + "." + std::to_string(runtime % 1000 / 10),
-          .sm_count = info.sm_count};
-}
 
 // One line of measurements.jsonl (docs/SPEC.md §6.7).
 std::string measurement_record(const io::Query& query, const GenerateOptions& options,
@@ -163,9 +64,7 @@ void generate(const GenerateOptions& options, std::ostream& log) {
   DecodeOptions settings;
   settings.seed = options.seed.value_or(0);
   if (sampled) {
-    settings.sampling = {.temperature = static_cast<float>(spec.main_sampling.temperature),
-                         .top_p = static_cast<float>(spec.main_sampling.top_p),
-                         .top_k = static_cast<std::int32_t>(spec.main_sampling.top_k)};
+    settings.sampling = sampling_params(spec.main_sampling);
   }
   const std::int64_t max_new = options.max_new_tokens.value_or(spec.main_sampling.max_new_tokens);
   if (max_new < 1) throw std::runtime_error("the token limit must be at least 1");
@@ -211,24 +110,11 @@ void generate(const GenerateOptions& options, std::ostream& log) {
   const int capacity = static_cast<int>(prompt + max_new);
   const KvCacheSize kv_size{.sequences = batch, .capacity = capacity};
   const model::ModelConfig config = model::load_model_config(options.model_dir);
-  if (capacity > config.max_position_embeddings) {
-    throw std::runtime_error("a prompt of " + std::to_string(prompt) + " tokens and " +
-                             std::to_string(max_new) + " new tokens exceed the model's " +
-                             std::to_string(config.max_position_embeddings) + " positions");
-  }
-  auto mib = [](std::size_t bytes) { return std::to_string(bytes >> 20) + " MiB"; };
-  const std::size_t weights = model::model_weight_bytes(options.model_dir);
-  const std::size_t kv = KvCache::bytes(config, kv_size);
-  const std::size_t buffers = model::CausalLm::workspace_bytes(config, capacity);
-  const std::string memory = "weights " + mib(weights) + ", KV cache for " + std::to_string(batch) +
-                             " x " + std::to_string(capacity) + " tokens " + mib(kv) +
-                             ", buffers " + mib(buffers);
-  require_free_memory(weights + kv + buffers, "this run (" + memory + ")");
-  log << "device memory: " << memory << "\n";
+  require_memory(options.model_dir, config, kv_size, capacity, log);
   // A measured run cannot resume: its two parts would be measured in different conditions.
   const bool may_resume = !options.measure;
   // The output directory's own checks, before the half minute of hashing the weights below.
-  io::TraceDir::check(options.out_dir, files, may_resume);
+  io::OutputDir::check(options.out_dir, files, may_resume);
 
   // Every cheap check has passed. Describe the traces, then open the output (or find the run it
   // resumes) before the slow weight upload, so that an interrupted run with other settings fails
@@ -267,7 +153,7 @@ void generate(const GenerateOptions& options, std::ostream& log) {
       .inputs = inputs};
   std::vector<std::uint32_t> query_ids;
   for (const io::Query& q : spec.queries) query_ids.push_back(q.query_id);
-  io::TraceDir out(options.out_dir, manifest, files, query_ids, may_resume);
+  io::OutputDir out(options.out_dir, io::manifest_text(manifest), files, query_ids, may_resume);
   const std::size_t total = spec.queries.size();
   if (out.resumed() > 0) {
     log << "resuming after " << out.resumed() << " of " << total << " queries" << std::endl;
@@ -279,9 +165,7 @@ void generate(const GenerateOptions& options, std::ostream& log) {
                                             : model::CausalLm::Launch::kDirect);
   KvCache cache(model.config(), kv_size);
   if (options.cuda_graphs) {  // All of them now, so that a lack of memory shows at once.
-    const std::size_t bytes = model.capture_graphs(cache, batch);
-    log << "CUDA graphs: " << model.cuda_graph_count() << " captured, for 1 to " << batch
-        << " rows, " << mib(bytes) << std::endl;
+    capture_graphs(model, cache, batch, log);
   } else {
     log << "CUDA graphs: off" << std::endl;
   }
