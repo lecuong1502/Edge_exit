@@ -128,7 +128,7 @@ The LM head stays BF16, as the builder's example recipes leave it (below). Its d
   - Each graph takes device memory, which the memory check before the weight upload does not count. So `nanoinfer generate` captures every graph it can need, for 1 to `--batch` rows and every bucket, right after the upload, uploads each to the device, and logs how much memory they took. A run short of memory then fails before its first query. A decode step whose graph is missing captures it.
   - A graph holds device pointers: the weights, the buffers, and the KV cache. Token IDs, positions, and where each row's sequence is are copied to the device before each launch, so one graph serves any tokens. A forward pass on another `KvCache` drops the graphs and captures new ones.
   - Attention's grid covers the bucket, and blocks past a row's position do nothing (§4.7), so a graph gives the bits of launching each kernel directly. `CausalLm::Launch::kDirect` and `nanoinfer generate --no-cuda-graphs` launch each kernel; tests compare the two bit for bit.
-  - Outside the graphs, launched directly at every step: the LM head, `softmax_entropy`, `sample`, and `logit_hash`, and the copies of inputs and results. The signal pass and exit-answer generation (#24) and hidden-state probes (#29) do not exist yet. Their own kernels must also run outside the forward graphs, so that phase timing (§6.7) can give their time to the probe and answer phases.
+  - Outside the graphs, launched directly at every step: the LM head, `softmax_entropy`, `sample`, and `logit_hash`, and the copies of inputs and results. The probes of the signal pass (#24) use only these. The kernels of hidden-state probes (#29), which do not exist yet, must also run outside the forward graphs, so that phase timing (§6.7) can give their time to the probe and answer phases.
 - Static batch (`nanoinfer/runtime/decode.h`, #11): a fixed set of up to 16 main sequences, each with its own prompt, sampling settings, and sampler key, runs until its last sequence finishes.
   - Each prompt is prefilled on its own, in calls of up to 16 positions.
   - Each decode step then runs one token of every sequence still going, each at its own position, as the rows of one forward pass. A sequence that finishes leaves the rows, and the batch does not refill its slot (no continuous batching).
@@ -151,6 +151,8 @@ The LM head stays BF16, as the builder's example recipes leave it (below). Its d
   - The main sequence can go on decoding while a side branch lives. Writing at or before the fork of a live branch is refused, because it would change that branch's prefix.
   - Every write is checked before it runs, and recorded once it has run: no gap after the last token, nothing past the sequence's entries, nothing into a branch's shared prefix. `kv_store` also drops any row whose position is outside its sequence's own entries, so a side branch cannot change another sequence even if a check were missed.
   - A side branch forks only from a main sequence, not from another side branch.
+- Side branches that decode (`nanoinfer/runtime/side_branches.h`, #24): up to 16 branches of one main sequence, forked at any positions, run as a static batch. Each starts with its inserted string, then decodes with its kind's settings and its own branch ID. The batch changes no bit, so the signal pass can probe many checkpoints at once and get what an online run gets one at a time.
+- Hidden states: `CausalLm::keep_hidden()` keeps those of chosen layers at every forward pass. Layers are numbered as Hugging Face's `hidden_states`: 0 is the embeddings, k the output of decoder layer k, and the last one is after the final norm.
 - Phase timing with CUDA events: prefill, decode, probe, answer.
 
 ### 4.4 Determinism contract (ADR-0003)
@@ -233,8 +235,8 @@ All CLIs take a config file plus overrides, and write outputs together with a ma
 | Command | Input | Output |
 |---|---|---|
 | `nanoinfer generate --spec <runspec> --precision <code> --batch <B> --out <dir>` | run spec, checkpoint | `traces.jsonl` + manifest (#14; details below) |
-| `nanoinfer signals --traces <dir> --extractors <list> --out <dir>` | traces, probe weights | `signals/<extractor>@<version>.jsonl` (+ `hidden/` for dev/train) |
-| `nanoinfer answers --traces <dir> --requests <file> --out <dir>` | traces, (query, position, suffix) requests | `answers.jsonl` (cached by key) |
+| `nanoinfer signals --traces <dir> --model <dir> --extractors <list> --out <dir>` | traces, checkpoint | signals directory (§6.4) + manifest (#24; details below) |
+| `nanoinfer answers --traces <dir> --model <dir> (--requests <file> \| --steps <n>) --out <dir>` | traces, checkpoint, (query, position, suffix) requests | `answers.jsonl` (cached by key) + manifest (§6.6, #24; details below) |
 | `nanoinfer run --spec <runspec> --method <name> --config <cfg> --out <dir>` | run spec, method config | per-query outputs + `measurements.jsonl` |
 | `edgeexit-replay --signals <dir> --rules <sweep.json> --out <dir>` | signals, rules file (§6.5) | `decisions.jsonl`, `configs.jsonl` + manifest (§6.5) |
 | `python -m edgeexit.runspec build --model <name> --benchmark <name> \| --all [--replace]`; `python -m edgeexit.runspec check <dir>...` | `configs/` (named model and benchmark, not a single file) | `data/runspecs/<model>/<benchmark>/` + manifest; T6 result |
@@ -244,6 +246,7 @@ All CLIs take a config file plus overrides, and write outputs together with a ma
 | `python -m edgeexit.quant perplexity [--model <name>]... [--precision <code>]... [--root <dir>] [--out <dir>]` | quantized models | `data/perplexity/<run-id>/results.json` (§4.2) |
 | `python -m edgeexit.oracle.greedy --spec <runspec> --traces <file> --out <file> [--threads <n>] [--bf16-device cpu\|cuda]` | run spec, `traces.jsonl` | JSON report; fails on an unexplained mismatch (§6.9) |
 | `python -m edgeexit.eval --spec <runspec> --traces <dir>... [--out <dir>]` | run spec, one traces directory per seed | `data/grades/<run-id>/`: `grades.jsonl`, `results.json` (§6.10) |
+| `python -m edgeexit.eval.labels --spec <runspec> --answers <dir> [--out <dir>]` | run spec, answers directory | `data/labels/<run-id>/`: `labels.jsonl`, `results.json` (§6.6) |
 | `python -m edgeexit.eval.reference --model <name> --sample <benchmark>=<n>... --out <dir> [--skip-thinking] [--seed <n>] [--batch <n>] [--max-new-tokens <n>]` | run specs, HF checkpoint | `config.json`, `reference.jsonl`: HF answers with our grades, for the check by hand (§6.10) |
 | `python -m edgeexit.analysis.generate --model <name> --benchmark <name> --seed <n> --run <precision>:<batch>[:direct]... [--minutes <n>] [--max-queries <n>] [--engine <binary>]` | run spec, models | `data/traces/<model>/<benchmark>/<precision>/seed<n>/`, and its timed log `seed<n>.log`; `seed<n>-first<k>` with `--max-queries <k>`; resumes in time slots (#21) |
 | `python -m edgeexit.analysis.accuracy <grading run>... [--out <dir>]` | grading runs, `configs/baselines.yaml` | `data/accuracy/<run-id>/`: `results.json`, `table.md`, against published numbers (#21) |
@@ -276,6 +279,16 @@ The command refuses:
 
 All of these checks and the memory check (§4.5) run in milliseconds, before the weights are hashed. Two checks wait for the hashes: that a quantized model's weights are the ones its manifest lists, and that an interrupted run has the same settings, since the manifest holds the hashes. Everything runs before the weights are uploaded.
 
+**`nanoinfer signals` and `nanoinfer answers` in detail** (#24).
+- Both take `--traces <dir>` (from `generate`), `--model <dir>`, `--out <dir>`, `--batch <n>` (side branches decoded at once, 1 to 16, default 16), and `--no-cuda-graphs`. Neither of the last two changes an output bit.
+- The run spec is the one the traces' manifest names, by the path recorded there, so run them from the directory the traces were made from (the repository root). The precision is the traces'.
+- They refuse, before the weights are uploaded: traces or a run spec whose manifest or hashes do not match; weights whose SHA-256 is not the one in the traces' manifest; and a run that does not fit the memory (§4.5).
+- `signals --extractors <name@version>,...` runs each trace through the model again and computes the extractors' signals. `--max-queries <n>` takes the first n traces. An interrupted pass resumes as `generate` does.
+- `signals --hidden-layers <k>,... --hidden-at <rule>`, with or without extractors, also stores hidden states (§6.4). The rule is `step`, `every_token`, `every_n:<n>`, `cue:<cue set>` (before the cue), or `after_cue:<cue set>`. It refuses traces whose split is not `dev` or `train` (ADR-0005). Such a pass cannot be resumed.
+- `answers --requests <file>` generates the exit answer of each distinct key in a JSONL file of `query_id`, `position`, and `exit_suffix_id`. It refuses a query without a trace and a position after `last_exit_pos` (§6.4).
+- `answers --steps <n> [--exit-suffix <variant>] [--max-queries <n>]` asks instead for the first `step` checkpoint of each trace and every n-th after it, for correctness labels (§6.6).
+- The output directory of `answers` is its cache. A run generates only the keys that the directory lacks, and adds them. It refuses a directory made with other traces, settings, engine commit, or device. An interrupted run keeps the batches it finished.
+
 ---
 
 ## 6. Data contracts (schema v1, draft)
@@ -283,7 +296,7 @@ All of these checks and the memory check (§4.5) run in milliseconds, before the
 All files are UTF-8 JSONL or raw little-endian binary with a JSON index. Each output directory has a `manifest.json`, and readers refuse to read a schema or provenance mismatch (ADR-0005).
 
 ### 6.1 Manifest
-`manifest.json`, schema version 1. `edgeexit/manifest.py` reads every kind and writes those the Python tier makes; the C++ tier writes those of traces (below) and decisions (§6.5) itself.
+`manifest.json`, schema version 1. `edgeexit/manifest.py` reads every kind and writes those the Python tier makes; the C++ tier writes those of traces (below), signals (§6.4), answers (§6.6), and decisions (§6.5) itself.
 
 Every manifest carries:
 - `schema_version` (1)
@@ -311,6 +324,8 @@ Schema v1 extensions (#23, approved by the author on 2026-12-30): `trace_index.j
 
 The engine writes its traces manifests itself (`nanoinfer/io/manifest.h`, #14), with exactly the fields of the kind, so it needs no field check of its own. `nanoinfer_commit` is the commit the binary was built from, recorded at every build by `cmake/nanoinfer_commit.cmake`, with `-dirty` if the tree had changes then. As in Python's manifests, two builds with different uncommitted changes record the same value, so traces meant for results must come from a clean tree. `created_at` is when the manifest was written, at the end of the run. `checkpoint_sha256` maps each `.safetensors` file of the model to its SHA-256. `seeds` is `[seed]`, or `[null]` without one. `sampling` is what decoding used: the run spec's values, or temperature 0, top-p 1, and top-k 0 when greedy. `device.driver` comes from NVML, and `device.cuda` is the CUDA runtime version. `inputs` has the run spec's directory and, for a quantized model, the model's directory (kind `quantized_model`). The committed `nanoinfer/tests/data/traces/` is the contract: the C++ writer must produce its manifest byte for byte, and `edgeexit.manifest.read_manifest` must read it. Its values are made up.
 
+The manifests of signals and answers (#24) are the traces' own fields, but for `nanoinfer_commit` and `device`, which are those of the pass, and `inputs`, which has the traces and then the traces' inputs. For signals, `sampling` is that of the traces; for answers it is that of the exit answers. The committed `nanoinfer/tests/data/signals/` and `nanoinfer/tests/data/answers/` are their contracts, as above.
+
 A reader refuses:
 - another schema version or kind;
 - a field that differs from what the caller expects, such as `model_revision`;
@@ -335,7 +350,7 @@ Built by `python -m edgeexit.runspec build` into `data/runspecs/<model>/<benchma
 - `benchmark`: the dataset source and the prompt template.
 - `vocab_size` and `eos_ids` (from `generation_config.json`).
 - `think_end_ids` and each entry of `answer_delimiters`: every tokenization of the string found between a fixed set of neighbouring characters. Each tokenization is listed as an alternative ID sequence, and may include characters that BPE merged in from its neighbours. When `</think>` is a special token there is one alternative; when it is plain text, as for the Nemotron models, there are many.
-- `step_boundary_ids`: every ordinary token whose text contains `"\n\n"`. Two consecutive tokens that together spell `"\n\n"`, such as two `"\n"` tokens, are not listed; the step extractor must handle that case itself.
+- `step_boundary_ids`: every ordinary token whose text contains `"\n\n"`. Two consecutive tokens that together spell `"\n\n"`, such as two `"\n"` tokens, are not listed, and the engine does not find them (§6.4, §12).
 - `cue_ids`: for each cue, the matching single tokens plus its multi-token spellings. A `word` cue matches a token whose text, without surrounding spaces and trailing punctuation, equals the word; a `substring` cue matches a token whose text contains it.
 - `cue_sets`: which cues each method watches.
 - `probe_prompts` and `exit_suffixes`: inserted strings with their source, each tokenized once on its own (ADR-0006). At most 256 entries each. Each entry's `variant` is its index in its list, which goes into the side-branch ID (§4.3); entries are only ever appended.
@@ -350,7 +365,15 @@ Built by `python -m edgeexit.runspec build` into `data/runspecs/<model>/<benchma
 `sampled_logprobs[i]` is the natural log of the probability of `output_ids[i]` under the model's own distribution: softmax of the raw logits, at temperature 1, with no top-k or top-p. It does not depend on the sampling settings, so traces sampled with different settings can be compared; the probability under the truncated distribution follows from the logits if a method needs it. It is computed as z[token] − logsumexp(z), with the log-sum-exp from `softmax_entropy`.
 
 ### 6.4 Signals
-A signals directory holds `manifest.json` (kind `signals`), `trace_index.jsonl`, and one file per extractor version, `signals/<name>@<version>.jsonl`. `nanoinfer/replay/signal_dir.h` reads it (#23); `nanoinfer signals` will write it (#24). The committed `nanoinfer/tests/data/signals/` is an example with made-up values.
+A signals directory holds `manifest.json` (kind `signals`), `trace_index.jsonl`, and one file per extractor version, `signals/<name>@<version>.jsonl`. `nanoinfer signals` (#24) writes it, and `nanoinfer/replay/signal_dir.h` (#23) reads it. The committed `nanoinfer/tests/data/signals/` is an example with made-up values. The data files are a function of the traces, the model, and the extractors: a second pass writes the same bytes, and the manifests differ only in `created_at`.
+
+**Extractors** are named in a registry (`nanoinfer/signals/extractor.h`) as `name@version`. A change that changes a value needs a new version. An extractor says where its checkpoints go, and gets everything it asks of the model through a probe object that counts the cost. The methods' extractors come with their own issues (#25–#29). The one built in with the framework, `next_token_entropy@1`, is the entropy of the model's next token at every token. It is for analysis and is no method's signal.
+
+**Checkpoints** (`nanoinfer/signals/checkpoints.h`):
+- `step`: after each token of the run spec's `step_boundary_ids`. A `"\n\n"` that two tokens spell together is **not** found, since the run spec does not say which tokens end or start with a newline (§6.2, §12);
+- `cue`: before each occurrence of a cue of a cue set, or after it with the exit before the cue. A position has one checkpoint, however many cues match there; one after a cue exits before the longest cue that ends there;
+- `every_n`: after every n output tokens;
+- `every_token`: after each output token.
 
 **Positions** count output tokens: position p stands after the first p output tokens. A checkpoint before output token i is at position i, and one after it is at i + 1.
 
@@ -361,13 +384,15 @@ A signals directory holds `manifest.json` (kind `signals`), `trace_index.jsonl`,
 - `positions[]`: the checkpoints, increasing, none after `last_exit_pos`.
 - `values[]`, one per checkpoint: a float score, or a trial answer as a list of token IDs. A file holds only one of the two. An empty list is a probe that gave no usable answer.
 - `exit_positions[]`, optional: where an exit at each checkpoint would cut the trace, at or before the checkpoint. It is absent if that is the checkpoint itself. ROM triggers at a token and exits at the previous newline or sentence boundary; LYNX scores a cue token once it is emitted, and exits before it.
-- `probe_tokens`, `probe_forwards`: the extractor's probe cost counters. Replay does not read them.
+- `probe_tokens`, `probe_forwards`: the extractor's probe cost counters, as an online run would pay them. `probe_tokens` counts the tokens run through the model on side branches: the inserted ones, and the decoded ones but for the last, which is chosen and never run. `probe_forwards` counts the forward passes for them: one per 16 inserted tokens, then one per decoded token. Neither depends on how many checkpoints the pass probes at once. Replay does not read them.
 
 Other small vectors, such as the entropy bounds of EAT + BEP, are not supported yet; they come with BEP (#39).
 
 A score is written as the shortest text that reads back to the same float. Replay turns it back into that float, so that it compares the number an online run has.
 
-Per-token extractors (ROM) store one value per generated token up to `last_exit_pos`. Hidden states for the dev/train split are stored at `hidden/<layer>.bf16.bin` plus `hidden/index.jsonl`.
+Per-token extractors (ROM) store one value per generated token up to `last_exit_pos`.
+
+**Hidden states**, for the dev/train split only (ADR-0005). `hidden/<layer>.bf16.bin` holds little-endian BF16 rows, one per checkpoint, each the hidden state of the last token before the checkpoint; layers are numbered as in §4.3. `hidden/index.jsonl` has one record per trace: `query_id`, `seed`, `checkpoint_kind`, `positions[]`, `exit_positions[]` (optional, as above), `first_row` (the row of its first checkpoint in every layer's file), and `width` (the values per row). No run spec has a dev or train split yet; the split comes with probe training (#29).
 
 ### 6.5 Exit decisions
 `edgeexit-replay` (#23) applies stopping rules to a signals directory (§6.4). The rules are those of `exitrules` (`exitrules/rules.h`), which online runs link too (ADR-0004).
@@ -405,8 +430,16 @@ EAT's paper and code differ (`research/core-papers.md`). The paper's rule is `fr
 
 **Refusals.** Replay refuses, before it writes anything: an output directory that has a manifest; another schema version or kind; a manifest without a field of its kind; an extractor version the signals do not have; a file it reads whose SHA-256 changed; an upstream directory whose manifest changed; a record that does not fit its trace; and a rule that cannot read its extractor's kind of value. The upstream path is taken as the manifest records it, so run replay from the repository root; if no manifest is there, it cannot be checked, and replay says so. Files that no rule reads are not hashed.
 
-### 6.6 Correctness labels
-These are used for calibration analysis (AUROC, ECE) and for exit regret. An exit answer is generated and graded at every `step` checkpoint of the eval traces, possibly with a stride. The stride is fixed after the pilot measures the cost (§11).
+### 6.6 Exit answers and correctness labels
+**Exit answers.** `nanoinfer answers` (§5, #24) writes `answers.jsonl` and a manifest of kind `answers`. One record per answer, in increasing order of its key: `query_id`, `seed`, `position` (the output tokens kept, §6.4), `exit_suffix_id` (the variant in `exit_suffixes`), `output_ids` (what follows the exit suffix, ending with the EOS token if there was one), and `finish_reason` (eos | max_tokens). The key is (`query_id`, `position`, `exit_suffix_id`): one directory holds the answers for one traces directory, so one seed. The bytes depend only on the keys, not on the runs that added them. Answers use the run spec's `exit_answer` settings. Adding answers changes the manifest, so what was graded from the smaller directory no longer matches it.
+
+**Correctness labels** are used for calibration analysis (AUROC, ECE) and for exit regret. An exit answer is generated and graded at every `step` checkpoint of the eval traces, possibly with a stride (`nanoinfer answers --steps`). The stride is fixed after the pilot measures the cost (§11, §12).
+
+`python -m edgeexit.eval.labels` grades an answers directory into a new run directory `data/labels/<run-id>/`, without a `manifest.json` (as for grades, §6.10):
+- `labels.jsonl`: one record per exit answer: its key and `seed`, `answer`, `answer_method`, `correct`, `grading_error`, `answer_tokens`, `finish_reason`.
+- `results.json`: the inputs with their manifests' SHA-256, the SHA-256 of `labels.jsonl`, the commit, the library versions, and the summary.
+
+An exit answer is graded by the rules of §6.10, on the text after `</think>` of the exit suffix and the answer together, since a suffix may open the `\boxed{` that the answer closes.
 
 ### 6.7 Measurements
 `measurements.jsonl`: one record per online query, in query order, written by `nanoinfer generate --measure` (#13) and later by `nanoinfer run` (#31). Online queries run at batch 1. `nanoinfer/measure/` takes the readings; it only reads, and changes no GPU setting (§11). `edgeexit/analysis/measurements.py` reads the file and refuses a missing or unknown field or a value of the wrong type. The committed `nanoinfer/tests/data/measurements.jsonl` is the contract: the C++ writer must produce it byte for byte, and the Python reader must read it. Its values are made up.
@@ -415,7 +448,7 @@ Each record has:
 - `query_id`, `seed` (the run's `--seed`, as in `traces.jsonl`; null if it had none), `prompt_tokens`, `output_tokens`.
 - `time_ms`: the time of each phase, `prefill`, `decode`, `probe`, and `answer`, from CUDA events in the legacy default stream. Such an event is recorded only once the work queued before it, in every blocking stream (the model's included), is done. So a phase runs from the end of one phase's work to the end of its own, on the GPU's clock, not the time the host took to queue it. It is elapsed time, not busy time: it includes the gaps where the GPU waits for the host, such as each decode step reading its token back.
   - Prefill runs from the start of the query, after its buffers are allocated, until its first output token is chosen, that token's LM head and sampling included. Decode runs from then until the last token is chosen.
-  - `probe` and `answer` stay 0 until side branches exist (#24, #29). Their kernels run outside the forward graphs (§4.3), so their time can go to their own phases.
+  - `probe` and `answer` stay 0 until online runs probe and answer (#31). Their kernels run outside the forward graphs (§4.3), so their time can go to their own phases.
 - `wall_ms`: the host's steady clock over the same window as the energy. The window starts once the GPU has finished all earlier work, and ends once it has finished the query's.
 - `energy_mj`: the difference of NVML's total energy counter (`nvmlDeviceGetTotalEnergyConsumption`) over that window.
 - `idle_power_mw`: the run's idle baseline, measured once, before the first query. It is the counter's rate over `--idle-seconds`, with the model loaded and the GPU idle. It is taken after the GPU has rested for as long again, since a GPU that has just worked draws more while its clocks come down. A later change of the GPU's idle power, as it heats up, is not followed. The energy above idle is `energy_mj − idle_power_mw × wall_ms / 1000`. The analysis reports both totals (RESEARCH_PLAN.md §6.5).
@@ -614,7 +647,11 @@ Methods without reference code are marked "reimplemented from paper", with every
 - `logit_hashes` cover every generated position, the first token's included (from the last prompt row's logits). Prompt positions are not hashed, but every generated position's logits depend on them through the KV cache.
 - On the 6 GB measurement GPU, the KV cache for 4 × (prompt + 32768) tokens does not fit beside the BF16 weights, and `nanoinfer generate` refuses it before loading anything. A batch-4 run therefore needs a smaller `--max-new-tokens`, the same in all three runs; the memory check names the sizes, so try a limit and lower it until it is accepted.
 - CUDA graphs are on by default (#12), so the procedure above tests them. To check that graphs change no bit, also compare a `--no-cuda-graphs` run with a graph run.
-- Not covered yet: sampled tokens on side branches, which have no runtime until exit-answer generation (#24). T3 must be extended, and rerun, when it lands.
+- Side branches (#24), label `gpu`:
+  - `ModelGolden.SampledSideBranchesGetTheSameTokensAtBatchOneAndFour`: on the real weights of every main-matrix model at every precision, the sampled tokens and logprobs of four side branches decoded together are those of each decoded alone.
+  - `SideBranches.GetTheTokensOfAnOrdinarySequenceAtEveryBatchSize`: on a tiny random model, greedy and sampled branches at batch 1, 4, 7, and 16 give the tokens and logprobs of the same tokens in a main sequence.
+  - `Signals.ASecondPassGivesTheSameBytesAtEveryBatchWithOrWithoutCudaGraphs`, and the same for `Answers`: the files are the same bytes.
+- On the real model, run `nanoinfer answers --steps <n>` over the same traces at two values of `--batch`, and compare the two `answers.jsonl` files with `cmp`; likewise two passes of `nanoinfer signals`.
 
 **T9 in practice** (#13).
 - Unit tests:
@@ -659,7 +696,8 @@ The full protocol is in `RESEARCH_PLAN.md` §6.5. The facts below were verified 
 
 ## 12. Open items
 
-- Label stride for §6.6, set from the pilot's measured cost.
+- Label stride for §6.6, set from the pilot's measured cost. `nanoinfer answers` logs its tokens and time.
+- Step boundaries that two tokens spell together (§6.2, §6.4): the engine cannot see them. Finding them needs a new run-spec field (the tokens that end, and those that start, with a newline), and new run specs no longer match the manifests of stored traces.
 - The exact checkpoint definitions and default thresholds for each method, fixed when its fidelity check passes. Paper/code disagreements to settle there are listed in `docs/research/core-papers.md` (for example DEER's confidence mean, EAT's prefix string and de-biasing).
 - The linear probe [12] needs an online chunk rule (paragraph boundary followed by a keyword) and an exit answer in place of the paper's LLM-extracted intermediate answer. Both are deviations to record.
 - Hidden states for LYNX are needed at several layers per cue, so `hidden/<layer>` must cover each probed layer (§6.4).
