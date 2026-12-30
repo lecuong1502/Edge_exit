@@ -15,13 +15,7 @@ constexpr std::int64_t kSchemaVersion = 1;
 
 void write_seeds(JsonWriter& w, const std::vector<std::optional<std::uint64_t>>& seeds) {
   w.key("seeds").begin_array();
-  for (const auto& seed : seeds) {
-    if (seed) {
-      w.value(*seed);
-    } else {
-      w.null();
-    }
-  }
+  for (const auto& seed : seeds) w.value_or_null(seed);
   w.end_array();
 }
 

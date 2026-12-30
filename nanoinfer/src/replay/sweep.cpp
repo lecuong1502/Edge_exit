@@ -131,18 +131,9 @@ std::vector<RuleConfig> read_sweep(const std::filesystem::path& path) {
 std::string config_json(std::size_t index, const RuleConfig& c) {
   JsonWriter w;
   w.begin_object().key("config").value(static_cast<std::uint64_t>(index));
-  w.key("rule").value(exitrules::rule_name(c.params)).key("extractor");
-  if (c.extractor) {
-    w.value(std::string_view(*c.extractor));
-  } else {
-    w.null();
-  }
-  w.key("exit_suffix_id");
-  if (c.exit_suffix_id) {
-    w.value(*c.exit_suffix_id);
-  } else {
-    w.null();
-  }
+  w.key("rule").value(exitrules::rule_name(c.params));
+  w.key("extractor").value_or_null(c.extractor);
+  w.key("exit_suffix_id").value_or_null(c.exit_suffix_id);
   w.key("params").begin_object();
   exitrules::RuleParams params = c.params;
   std::visit(

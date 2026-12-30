@@ -283,7 +283,7 @@ All of these checks and the memory check (§4.5) run in milliseconds, before the
 All files are UTF-8 JSONL or raw little-endian binary with a JSON index. Each output directory has a `manifest.json`, and readers refuse to read a schema or provenance mismatch (ADR-0005).
 
 ### 6.1 Manifest
-`manifest.json`, schema version 1. `edgeexit/manifest.py` reads every kind and writes those the Python tier makes; the engine writes its traces manifests itself (below).
+`manifest.json`, schema version 1. `edgeexit/manifest.py` reads every kind and writes those the Python tier makes; the C++ tier writes those of traces (below) and decisions (§6.5) itself.
 
 Every manifest carries:
 - `schema_version` (1)
@@ -358,12 +358,14 @@ A signals directory holds `manifest.json` (kind `signals`), `trace_index.jsonl`,
 - `query_id`, `seed`, `checkpoint_kind`.
 - `positions[]`: the checkpoints, increasing, none after `last_exit_pos`.
 - `values[]`, one per checkpoint: a float score, or a trial answer as a list of token IDs. A file holds only one of the two. An empty list is a probe that gave no usable answer.
-- `exit_positions[]`, optional: where an exit at each checkpoint would cut the trace, at or before the checkpoint. It is absent if that is the checkpoint itself. ROM triggers at a token and exits at the previous newline or sentence boundary.
+- `exit_positions[]`, optional: where an exit at each checkpoint would cut the trace, at or before the checkpoint. It is absent if that is the checkpoint itself. ROM triggers at a token and exits at the previous newline or sentence boundary; LYNX scores a cue token once it is emitted, and exits before it.
 - `probe_tokens`, `probe_forwards`: the extractor's probe cost counters. Replay does not read them.
+
+Other small vectors, such as the entropy bounds of EAT + BEP, are not supported yet; they come with BEP (#39).
 
 A score is written as the shortest text that reads back to the same float. Replay turns it back into that float, so that it compares the number an online run has.
 
-Per-token extractors (ROM) store one value per generated token. Hidden states for the dev/train split are stored at `hidden/<layer>.bf16.bin` plus `hidden/index.jsonl`.
+Per-token extractors (ROM) store one value per generated token up to `last_exit_pos`. Hidden states for the dev/train split are stored at `hidden/<layer>.bf16.bin` plus `hidden/index.jsonl`.
 
 ### 6.5 Exit decisions
 `edgeexit-replay` (#23) applies stopping rules to a signals directory (§6.4). The rules are those of `exitrules` (`exitrules/rules.h`), which online runs link too (ADR-0004).
@@ -388,13 +390,18 @@ Per-token extractors (ROM) store one value per generated token. Hidden states fo
 | `ema_variance` | `alpha`, `delta`, `from_first`, `debias`, `warmup` | the exponential moving variance of the score is below `delta`, but not at the first `warmup` checkpoints | EAT |
 | `conformal` | `max_nonconformity` | 1 − score ≤ `max_nonconformity`, the conformal quantile found in calibration | LYNX |
 
-EAT's paper and code differ (`research/core-papers.md`). The paper's rule is `from_first` false, `debias` true, `warmup` 0. The code's is `from_first` true, `debias` false, `warmup` 26: its `min_distance` of 25 does not count the first checkpoint.
+EAT's paper and code differ (`research/core-papers.md`). The paper's rule is `from_first` false, `debias` true, `warmup` 0. The code's is `from_first` true, `debias` false, `warmup` 26: its `min_distance` of 25 does not count the first checkpoint. One deviation remains: the code reports the checkpoint before the one whose variance met the bound, and ours exits at the one that met it. The fidelity check (#26) must allow for that.
 
 **Output.** A directory with a `manifest.json` of kind `decisions`, whose `extractors` are those the rules read. The committed `nanoinfer/tests/data/decisions/` is the contract: the C++ writer must produce it byte for byte, and `edgeexit.manifest.read_manifest` must read it. Its decisions were worked out by hand.
 - `configs.jsonl`: one record per config: `config` (its index), `rule`, `extractor`, `exit_suffix_id`, `params`.
 - `decisions.jsonl`: one record per config and trace: `query_id`, `seed`, `rule`, `config`, `exit_pos` (the output tokens kept, or null for no exit), `exit_suffix_id` (null for no exit), `checkpoints_evaluated`. The last counts the checkpoints whose signal the rule read, up to and including the one where it exits; it is 0 for a rule that reads none.
 
-**Refusals.** Replay refuses, before it writes anything: an output directory that has a manifest; another schema version or kind; a manifest without a field of its kind; an extractor version the signals do not have; a file it reads whose SHA-256 changed; an upstream directory whose manifest changed; a record that does not fit its trace; and a rule that cannot read its extractor's kind of value. If the upstream directory is not on the machine it cannot be checked, and replay says so. Files that no rule reads are not hashed.
+**What an online run must do to decide the same** (T5, #31):
+- show the rule only checkpoints up to `last_exit_pos`: none once `</think>` is complete, and none after the last token the limit allows. A `</think>` of several tokens is complete at its last one, while `think_end_pos` is its first;
+- for a rule that reads no signal, show it every position from 1;
+- call `reset()` before each query, and exit at `exit_position`.
+
+**Refusals.** Replay refuses, before it writes anything: an output directory that has a manifest; another schema version or kind; a manifest without a field of its kind; an extractor version the signals do not have; a file it reads whose SHA-256 changed; an upstream directory whose manifest changed; a record that does not fit its trace; and a rule that cannot read its extractor's kind of value. The upstream path is taken as the manifest records it, so run replay from the repository root; if no manifest is there, it cannot be checked, and replay says so. Files that no rule reads are not hashed.
 
 ### 6.6 Correctness labels
 These are used for calibration analysis (AUROC, ECE) and for exit regret. An exit answer is generated and graded at every `step` checkpoint of the eval traces, possibly with a stride. The stride is fixed after the pilot measures the cost (§11).
@@ -550,7 +557,7 @@ Every method is a signal extractor (in NanoInfer) plus a stopping rule (in `exit
 | NoThinking [20] | prompt variant (empty think) | — | — | — | — | — |
 | Answer stability (simple) | probe answer IDs | every N | P1 | k identical in a row | — | — |
 | DEER [2] | confidence of a greedy trial answer (≤ 20 tokens): mean of max-token probabilities (geometric in the paper; the code defaults to arithmetic for R1-Distill and geometric for Qwen3) | cue: before an emitted "Wait" | P1 | C > λ, λ = 0.95 | yes, MIT | 2-level |
-| Dynasor-CoT [9][10] | probe answer IDs (sampled probe, ≤ 20 tokens) | every N tokens, N = 64 | P1 | last k answers equal, non-empty, no hesitation word; k ∈ {2, 3, 5, 8} | yes, MIT | 2-level |
+| Dynasor-CoT [9][10] | probe answer IDs (sampled probe, ≤ 20 tokens) | every N tokens, N = 64 | P1 | last k answers equal, non-empty, no hesitation word (the extractor stores an empty answer for a probe with one, which breaks the run); k ∈ {2, 3, 5, 8} | yes, MIT | 2-level |
 | EAT [11] | entropy of the next token after `</think>` + answer prefix, over the full vocabulary | step ("\n\n" line end) | P2 | de-biased EMA variance < δ, α ≈ 0.2, δ swept | yes, no license file | 2-level |
 | EAT + BEP | entropy bounds | step | P2 (bounded) | same rule; decide from bounds, fall back if inconclusive | — | agreement with EAT |
 | Linear probe [12] | 2-layer MLP (or linear) on the last-layer hidden state | step: end of a reasoning chunk (paper: keyword split + offline LLM answer extraction; online we need a token rule, a deviation) | P3 | p > Thr, Thr = 0.85–0.9 | yes, no license file | 2-level |

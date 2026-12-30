@@ -17,24 +17,16 @@ namespace {
 
 namespace fs = std::filesystem;
 
-void write_optional(io::JsonWriter& w, const auto& value) {
-  if (value) {
-    w.value(*value);
-  } else {
-    w.null();
-  }
-}
-
 std::string decision_json(const TraceEntry& t, std::size_t index, const RuleConfig& c,
                           const Decision& d) {
   io::JsonWriter w;
-  w.begin_object().key("query_id").value(t.query_id).key("seed");
-  write_optional(w, t.seed);
+  w.begin_object().key("query_id").value(t.query_id).key("seed").value_or_null(t.seed);
   w.key("rule").value(exitrules::rule_name(c.params));
-  w.key("config").value(static_cast<std::uint64_t>(index)).key("exit_pos");
-  write_optional(w, d.exit_pos);
-  w.key("exit_suffix_id");
-  write_optional(w, d.exit_pos ? c.exit_suffix_id : std::nullopt);
+  w.key("config")
+      .value(static_cast<std::uint64_t>(index))
+      .key("exit_pos")
+      .value_or_null(d.exit_pos);
+  w.key("exit_suffix_id").value_or_null(d.exit_pos ? c.exit_suffix_id : std::nullopt);
   w.key("checkpoints_evaluated").value(d.checkpoints_evaluated).end_object();
   return w.finish();
 }

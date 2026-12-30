@@ -77,7 +77,8 @@ class ThresholdRule final : public Stateless {
 class EmaVarianceRule final : public StoppingRule {
  public:
   explicit EmaVarianceRule(const EmaVariance& p) : p_(p) {
-    require(p.alpha > 0 && p.alpha <= 1, "ema_variance: alpha must be above 0 and at most 1");
+    // Also refuses an alpha so small that 1 - alpha rounds to 1.
+    require(1.0 - p.alpha < 1.0 && p.alpha <= 1, "ema_variance: alpha must be in (0, 1]");
     require(p.delta > 0 && std::isfinite(p.delta), "ema_variance: delta must be positive");
     require(p.warmup >= 0, "ema_variance: warmup must not be negative");
   }

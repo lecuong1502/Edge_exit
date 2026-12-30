@@ -164,6 +164,8 @@ TEST(Rules, RefuseParametersOutOfRange) {
   EXPECT_NE(error_of(ema(0.0, 1, 0)).find("alpha"), std::string::npos);
   EXPECT_NE(error_of(ema(1.5, 1, 0)).find("alpha"), std::string::npos);
   EXPECT_NE(error_of(ema(kNan, 1, 0)).find("alpha"), std::string::npos);
+  // 1 - alpha would round to 1, and the de-biased variance be 0 / 0.
+  EXPECT_NE(error_of(ema(1e-17, 1, 0)).find("alpha"), std::string::npos);
   EXPECT_NE(error_of(ema(0.2, 0, 0)).find("delta"), std::string::npos);
   EXPECT_NE(error_of(ema(0.2, 1, -1)).find("warmup"), std::string::npos);
   EXPECT_EQ(error_of(ema(1.0, 1, 0)), "");

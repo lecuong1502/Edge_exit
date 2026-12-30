@@ -127,6 +127,10 @@ class JsonWriter {
   JsonWriter& value(double v);
   JsonWriter& value(std::string_view v);
   JsonWriter& value(const char* v) { return value(std::string_view(v)); }
+  template <class T>
+  JsonWriter& value_or_null(const std::optional<T>& v) {
+    return v ? value(*v) : null();
+  }
 
   // A whole array of numbers.
   JsonWriter& array(std::span<const std::int32_t> values);
