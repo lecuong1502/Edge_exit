@@ -29,6 +29,17 @@ target_include_directories(nanoinfer_core PUBLIC include)
 add_dependencies(nanoinfer_core nanoinfer_commit_source)
 target_link_libraries(nanoinfer_core PRIVATE yyjson)
 
+# Replay of stopping rules over stored signals (docs/SPEC.md §6.5). CUDA-free (ADR-0004).
+add_library(nanoinfer_replay
+  src/replay/replay.cpp
+  src/replay/signal_dir.cpp
+  src/replay/sweep.cpp
+)
+target_link_libraries(nanoinfer_replay PUBLIC nanoinfer_core exitrules)
+add_executable(edgeexit_replay tools/edgeexit_replay_main.cpp)
+set_target_properties(edgeexit_replay PROPERTIES OUTPUT_NAME edgeexit-replay)
+target_link_libraries(edgeexit_replay PRIVATE nanoinfer_replay)
+
 if(BUILD_TESTING)
   add_executable(nanoinfer_core_tests
     tests/bf16_test.cpp
@@ -49,6 +60,22 @@ if(BUILD_TESTING)
   target_compile_definitions(nanoinfer_core_tests PRIVATE
     EDGEEXIT_TEST_DATA_DIR="${CMAKE_CURRENT_SOURCE_DIR}/tests/data")
   gtest_discover_tests(nanoinfer_core_tests)
+
+  add_executable(nanoinfer_replay_tests tests/replay_test.cpp)
+  target_link_libraries(nanoinfer_replay_tests PRIVATE nanoinfer_replay GTest::gtest_main)
+  target_compile_definitions(nanoinfer_replay_tests PRIVATE
+    EDGEEXIT_TEST_DATA_DIR="${CMAKE_CURRENT_SOURCE_DIR}/tests/data")
+  gtest_discover_tests(nanoinfer_replay_tests)
+
+  add_test(NAME edgeexit_replay.version COMMAND edgeexit_replay --version)
+  set_tests_properties(edgeexit_replay.version PROPERTIES
+    PASS_REGULAR_EXPRESSION "^edgeexit-replay ${PROJECT_VERSION}")
+  add_test(NAME edgeexit_replay.needs_rules COMMAND edgeexit_replay --signals x --out y)
+  set_tests_properties(edgeexit_replay.needs_rules PROPERTIES
+    PASS_REGULAR_EXPRESSION "--rules is needed")
+  add_test(NAME edgeexit_replay.unknown_option COMMAND edgeexit_replay --signal x)
+  set_tests_properties(edgeexit_replay.unknown_option PROPERTIES
+    PASS_REGULAR_EXPRESSION "unknown option --signal")
 
   # Loads the real main-matrix weights from the HF cache and checks them against their golden
   # sets in git-ignored data/; skips when either is absent, as on CI.

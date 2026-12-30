@@ -1,7 +1,8 @@
 #pragma once
 
 // Manifests (docs/SPEC.md §6.1), in the schema of edgeexit/manifest.py: the engine writes those of
-// traces (§6.3), and reads those of the quantized models it runs (§4.2). CUDA-free.
+// traces (§6.3) and of exit decisions (§6.5), and reads those of the quantized models it runs
+// (§4.2) and of signals (§6.4). CUDA-free.
 
 #include <chrono>
 #include <cstdint>
@@ -67,12 +68,50 @@ struct QuantizedModel {
 // `checkpoint_sha256`. Throws std::runtime_error naming the file and the problem.
 QuantizedModel read_quantized_model(const std::filesystem::path& dir);
 
+// What replay needs from the manifest of a signals directory.
+struct SignalsManifest {
+  std::string model_id;
+  std::string model_revision;
+  std::string precision;
+  std::string benchmark;
+  std::string split;
+  std::vector<std::optional<std::uint64_t>> seeds;
+  std::vector<std::string> extractors;       // As name@version.
+  std::vector<ManifestInput> inputs;         // The traces the signals were computed over.
+  std::map<std::string, std::string> files;  // File name -> SHA-256.
+  std::string manifest_sha256;
+};
+
+// Reads dir/manifest.json, which must be of kind "signals" and have every field of that kind. The
+// caller checks the hashes of the files it reads. Throws std::runtime_error naming the file and the
+// problem.
+SignalsManifest read_signals_manifest(const std::filesystem::path& dir);
+
+// The fields of a decisions manifest.
+struct DecisionsManifest {
+  std::string nanoinfer_commit;
+  std::string model_id;
+  std::string model_revision;
+  std::string precision;
+  std::string benchmark;
+  std::string split;
+  std::vector<std::optional<std::uint64_t>> seeds;
+  std::vector<std::string> extractors;  // Those the rules read.
+  std::vector<ManifestInput> inputs;
+};
+
+// The whole manifest.json text of kind "decisions".
+std::string manifest_json(const DecisionsManifest& m, std::string_view created_at,
+                          const std::map<std::string, std::string>& files);
+
 // The time as manifests write it, such as "2026-12-20T05:01:02Z" (UTC, whole seconds).
 std::string utc_timestamp(std::chrono::system_clock::time_point t);
 
 // Hashes `files` (names in `dir`) and writes dir/manifest.json, created now. Throws
 // std::runtime_error if the manifest exists already or a file cannot be read.
 void write_manifest(const std::filesystem::path& dir, const TracesManifest& m,
+                    std::span<const std::string> files);
+void write_manifest(const std::filesystem::path& dir, const DecisionsManifest& m,
                     std::span<const std::string> files);
 
 }  // namespace nanoinfer::io

@@ -1,0 +1,2 @@
+{"query_id":0,"seed":7,"checkpoint_kind":"every_n","positions":[8,16,24,32],"values":[[4],[5,1],[5,1],[5,1]],"probe_tokens":80,"probe_forwards":80}
+{"query_id":4,"seed":7,"checkpoint_kind":"every_n","positions":[8,12],"values":[[5,1],[]],"probe_tokens":40,"probe_forwards":40}

@@ -87,7 +87,7 @@ arXiv:2509.26522v3 (2026-04-08). No venue stated. Code: xidulu/EAT (no license f
 
 **Rule (Alg. 1).** EMA mean M_n = (1 − α)M_{n−1} + α·EAT_n and EMA variance V_n = (1 − α)V_{n−1} + α(EAT_n − M_n)², starting from M_0 = V_0 = 0. De-biased V'_n = V_n / (1 − (1 − α)^n). Exit when V'_n < δ or when `</think>` is generated.
 - Defaults: α ≈ 0.2. δ is swept over 2^−k for k = 0 … 39. Max reasoning budget 10K tokens.
-- Code (`early_stopping_utils.py`): the EMA mean starts at the first value rather than 0, there is no de-biasing, and there is a warm-up `min_distance = 25` lines before any exit. Code and paper therefore differ in three details.
+- Code (`early_stopping_utils.py`): the EMA mean starts at the first value rather than 0, there is no de-biasing, and there is a warm-up `min_distance = 25` lines before any exit. Code and paper therefore differ in three details. The code (at 93a46f7) skips the first 25 checkpoints after the first one, so 26 in all, and returns the index of the checkpoint before the one that met the threshold.
 
 **Notes for us.**
 - Probe type P2. Cost per checkpoint: one forward over the suffix tokens plus a full-vocabulary softmax. This is the target of Part G.
@@ -158,7 +158,7 @@ arXiv:2603.22016v4 (2026-10-29). No venue stated. Code: SaFo-Lab/ROM (MIT). Trai
 
 **Notes for us.**
 - Probe type P3, but per token and stateful. Its overhead grows with context, so it is not "near zero" by construction. Measure it.
-- `exitrules` must support an exit position that differs from the trigger position (a backtrace to a boundary token). See SPEC §12.
+- `exitrules` must support an exit position that differs from the trigger position (a backtrace to a boundary token). See `exit_positions` in SPEC §6.4.
 - Fidelity: we train the head ourselves with the released data and code, then compare signals with identical head weights in both implementations. Reference-code status is "yes (code and data), no released heads".
 
 ---

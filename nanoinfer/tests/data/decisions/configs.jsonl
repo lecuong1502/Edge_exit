@@ -1,0 +1,10 @@
+{"config":0,"rule":"never","extractor":null,"exit_suffix_id":null,"params":{}}
+{"config":1,"rule":"budget","extractor":null,"exit_suffix_id":0,"params":{"tokens":12}}
+{"config":2,"rule":"budget","extractor":null,"exit_suffix_id":0,"params":{"tokens":13}}
+{"config":3,"rule":"k_identical","extractor":"dynasor@1","exit_suffix_id":1,"params":{"k":2}}
+{"config":4,"rule":"k_identical","extractor":"dynasor@1","exit_suffix_id":1,"params":{"k":3}}
+{"config":5,"rule":"threshold","extractor":"rom@1","exit_suffix_id":3,"params":{"threshold":0.5}}
+{"config":6,"rule":"threshold","extractor":"rom@1","exit_suffix_id":3,"params":{"threshold":0.95}}
+{"config":7,"rule":"ema_variance","extractor":"eat@1","exit_suffix_id":0,"params":{"alpha":0.5,"delta":2.0,"from_first":false,"debias":true,"warmup":0}}
+{"config":8,"rule":"ema_variance","extractor":"eat@1","exit_suffix_id":0,"params":{"alpha":0.5,"delta":1.0,"from_first":false,"debias":true,"warmup":0}}
+{"config":9,"rule":"conformal","extractor":"rom@1","exit_suffix_id":2,"params":{"max_nonconformity":0.5}}
