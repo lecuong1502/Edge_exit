@@ -11,32 +11,15 @@ under ``data/grades/``, named by its run ID, and prints the summary.
 from __future__ import annotations
 
 import argparse
-import importlib.metadata
-import json
 import sys
-from datetime import UTC, datetime
 from pathlib import Path
-from typing import TYPE_CHECKING
 
 from edgeexit.eval.grade import grade_traces, summarize
-from edgeexit.manifest import MANIFEST_NAME, file_sha256, read_manifest, repo_commit
+from edgeexit.eval.runs import input_record, load_tokenizer, write_run
+from edgeexit.manifest import read_manifest
 from edgeexit.paths import DATA_DIR
 
-if TYPE_CHECKING:
-    from transformers import PreTrainedTokenizerBase
-
 GRADES_ROOT = DATA_DIR / "grades"
-LIBRARIES = ("math-verify", "latex2sympy2-extended", "sympy", "transformers", "tokenizers")
-
-
-def load_tokenizer(model_id: str, revision: str) -> PreTrainedTokenizerBase:
-    from transformers import AutoTokenizer
-
-    return AutoTokenizer.from_pretrained(model_id, revision=revision)
-
-
-def _input(directory: Path) -> dict[str, str]:
-    return {"path": str(directory), "manifest_sha256": file_sha256(directory / MANIFEST_NAME)}
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -53,35 +36,19 @@ def main(argv: list[str] | None = None) -> int:
     spec = read_manifest(args.spec, kind="runspec")
     tok = load_tokenizer(spec["model_id"], spec["model_revision"])
     grades = grade_traces(args.spec, args.traces, tok)
-    traces = read_manifest(args.traces[0], kind="traces", verify_files=False)
-
-    commit = repo_commit()
-    run_id = f"grade-{datetime.now():%Y%m%d-%H%M%S}-{commit[:7]}"
-    out = args.out / run_id
-    out.mkdir(parents=True)
-    with open(out / "grades.jsonl", "w", encoding="utf-8") as f:
-        for g in grades:
-            f.write(json.dumps(g, ensure_ascii=False) + "\n")
-    results = {
-        "run_id": run_id,
-        "created_at": datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
-        "nanoinfer_commit": commit,
-        "command": "python -m edgeexit.eval " + " ".join(argv or sys.argv[1:]),
-        "model_id": spec["model_id"],
-        "model_revision": spec["model_revision"],
-        "benchmark": spec["benchmark"],
-        "split": spec["split"],
-        "precision": traces["precision"],
-        "sampling": traces["sampling"],
-        "runspec": _input(args.spec),
-        "traces": [_input(d) for d in args.traces],
-        "grades_sha256": file_sha256(out / "grades.jsonl"),
-        "libraries": {lib: importlib.metadata.version(lib) for lib in LIBRARIES},
-        "summary": summarize(grades),
-    }
-    (out / "results.json").write_text(json.dumps(results, indent=2, ensure_ascii=False) + "\n")
-    print(json.dumps(results["summary"], indent=2))
-    print(f"results: {out / 'results.json'}")
+    write_run(
+        args.out,
+        "grade",
+        "grades",
+        grades,
+        command="python -m edgeexit.eval " + " ".join(argv or sys.argv[1:]),
+        made_from=read_manifest(args.traces[0], kind="traces", verify_files=False),
+        inputs={
+            "runspec": input_record(args.spec),
+            "traces": [input_record(d) for d in args.traces],
+        },
+        summary=summarize(grades),
+    )
     return 0
 
 
