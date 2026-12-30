@@ -1,8 +1,10 @@
 // nanoinfer: command-line entry point of the engine (docs/SPEC.md §5).
-// Subcommands signals, answers, and run are added by later milestones.
+// The subcommand run is added by a later milestone.
 #include "nanoinfer/device.h"
 #include "nanoinfer/kernels/kernel.h"
+#include "nanoinfer/runtime/answers.h"
 #include "nanoinfer/runtime/generate.h"
+#include "nanoinfer/runtime/signals.h"
 #include "nanoinfer/version.h"
 
 #include <charconv>
@@ -10,10 +12,12 @@
 #include <cstdint>
 #include <exception>
 #include <iostream>
+#include <optional>
 #include <span>
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include <vector>
 
 namespace {
 
@@ -23,6 +27,8 @@ constexpr std::string_view kUsage =
     "commands:\n"
     "  device      print CUDA device 0 and check that it is supported (sm_89)\n"
     "  generate    run the queries of a run spec and write their traces\n"
+    "  signals     compute signals over stored traces\n"
+    "  answers     generate exit answers for stored traces\n"
     "  --version   print the version\n"
     "\n"
     "generate --spec <dir> --model <dir> --out <dir> [options]\n"
@@ -44,7 +50,32 @@ constexpr std::string_view kUsage =
     "                          output, only the speed\n"
     "  --measure               also write measurements.jsonl: GPU time per phase, energy, and\n"
     "                          GPU state per query; needs --batch 1; changes no output\n"
-    "  --idle-seconds <n>      how long --measure measures the idle power first (default 10)\n";
+    "  --idle-seconds <n>      how long --measure measures the idle power first (default 10)\n"
+    "\n"
+    "signals --traces <dir> --model <dir> --out <dir> [--extractors <list>] [options]\n"
+    "  --traces <dir>          from `nanoinfer generate`; run from the directory it ran in\n"
+    "  --model <dir>           the model the traces were made with\n"
+    "  --out <dir>             where to write the signals; an interrupted run resumes\n"
+    "  --extractors <list>     such as next_token_entropy@1; separated by commas\n"
+    "  --hidden-layers <list>  also store the hidden states of these layers, such as 14,28: 0 is\n"
+    "                          the embeddings; only for traces of a dev or train split\n"
+    "  --hidden-at <rule>      where: step, every_token, every_n:<n>, cue:<set>, or\n"
+    "                          after_cue:<set>\n"
+    "  --max-queries <n>       only the first n traces\n"
+    "  --batch <n>             side branches decoded at once, 1 to 16 (default 16); changes no\n"
+    "                          output\n"
+    "  --no-cuda-graphs        as for generate\n"
+    "\n"
+    "answers --traces <dir> --model <dir> --out <dir> (--requests <file> | --step-stride <n>)\n"
+    "        [options]\n"
+    "  --out <dir>             where to write answers.jsonl; answers that are there already are\n"
+    "                          kept, and not generated again\n"
+    "  --requests <file>       JSON lines of query_id, position, and exit_suffix_id\n"
+    "  --step-stride <n>       instead: at the first step checkpoint of each trace and every n-th\n"
+    "                          after it, for correctness labels\n"
+    "  --exit-suffix <n>       with --step-stride: the exit suffix's variant (default 0)\n"
+    "  --max-queries <n>       with --step-stride: only the first n traces\n"
+    "  --batch, --no-cuda-graphs, --traces, --model    as for signals\n";
 
 class UsageError : public std::runtime_error {
  public:
@@ -69,14 +100,125 @@ std::uint64_t parse_seed(std::string_view text) {
   return value;
 }
 
-int cmd_generate(std::span<char*> args) {
-  nanoinfer::runtime::GenerateOptions o;
+int parse_batch(std::string_view option, std::string_view text) {
+  const std::int64_t batch = parse_int(option, text);
+  if (batch < 1 || batch > nanoinfer::kernels::kMaxRows) {
+    throw UsageError("--batch needs 1 to " + std::to_string(nanoinfer::kernels::kMaxRows) +
+                     ", not " + std::to_string(batch));
+  }
+  return static_cast<int>(batch);
+}
+
+std::vector<std::string> parse_list(std::string_view text) {
+  std::vector<std::string> out;
+  while (true) {
+    const std::size_t comma = text.find(',');
+    out.emplace_back(text.substr(0, comma));
+    if (comma == std::string_view::npos) return out;
+    text.remove_prefix(comma + 1);
+  }
+}
+
+// Calls take(option, value) for each option; value() gives the text after it. Throws UsageError if
+// take() returns false.
+template <class Take>
+void each_option(std::span<char*> args, Take take) {
   for (std::size_t i = 0; i < args.size(); ++i) {
     const std::string_view option = args[i];
-    auto value = [&]() -> std::string_view {
+    const auto value = [&]() -> std::string_view {
       if (++i == args.size()) throw UsageError(std::string(option) + " needs a value");
       return args[i];
     };
+    if (!take(option, value)) throw UsageError("unknown option '" + std::string(option) + "'");
+  }
+}
+
+// The options that signals and answers share. False if `option` is not one of them.
+template <class Options, class Value>
+bool take_stored_traces_option(Options& o, std::string_view option, Value value) {
+  if (option == "--traces") {
+    o.traces_dir = value();
+  } else if (option == "--model") {
+    o.model_dir = value();
+  } else if (option == "--out") {
+    o.out_dir = value();
+  } else if (option == "--max-queries") {
+    o.max_queries = parse_int(option, value());
+  } else if (option == "--batch") {
+    o.batch = parse_batch(option, value());
+  } else if (option == "--no-cuda-graphs") {
+    o.cuda_graphs = false;
+  } else {
+    return false;
+  }
+  return true;
+}
+
+template <class Options>
+void require_directories(const Options& o, const std::string& command) {
+  if (o.traces_dir.empty()) throw UsageError(command + " needs --traces");
+  if (o.model_dir.empty()) throw UsageError(command + " needs --model");
+  if (o.out_dir.empty()) throw UsageError(command + " needs --out");
+}
+
+int cmd_signals(std::span<char*> args) {
+  nanoinfer::runtime::SignalsOptions o;
+  each_option(args, [&](std::string_view option, auto value) {
+    if (take_stored_traces_option(o, option, value)) return true;
+    if (option == "--extractors") {
+      o.extractors = parse_list(value());
+    } else if (option == "--hidden-layers") {
+      for (const std::string& layer : parse_list(value())) {
+        const std::int64_t n = parse_int(option, layer);
+        if (n < 0 || n > 1000) throw UsageError("--hidden-layers: there is no layer " + layer);
+        o.hidden_layers.push_back(static_cast<int>(n));
+      }
+    } else if (option == "--hidden-at") {
+      o.hidden_at = value();
+    } else {
+      return false;
+    }
+    return true;
+  });
+  require_directories(o, "signals");
+  if (o.extractors.empty() && o.hidden_layers.empty()) {
+    throw UsageError("signals needs --extractors or --hidden-layers");
+  }
+  nanoinfer::runtime::signals(o, std::cerr);
+  return 0;
+}
+
+int cmd_answers(std::span<char*> args) {
+  nanoinfer::runtime::AnswersOptions o;
+  std::optional<std::uint32_t> suffix;
+  each_option(args, [&](std::string_view option, auto value) {
+    if (take_stored_traces_option(o, option, value)) return true;
+    if (option == "--requests") {
+      o.requests = value();
+    } else if (option == "--step-stride") {
+      o.step_stride = parse_int(option, value());
+    } else if (option == "--exit-suffix") {
+      const std::int64_t n = parse_int(option, value());
+      if (n < 0 || n > 255) throw UsageError("--exit-suffix needs 0 to 255");
+      suffix = static_cast<std::uint32_t>(n);
+    } else {
+      return false;
+    }
+    return true;
+  });
+  require_directories(o, "answers");
+  if (o.requests.empty() == !o.step_stride) {
+    throw UsageError("answers needs one of --requests and --step-stride");
+  }
+  if (suffix && !o.step_stride) throw UsageError("--exit-suffix goes with --step-stride");
+  o.exit_suffix_id = suffix.value_or(0);
+  nanoinfer::runtime::answers(o, std::cerr);
+  return 0;
+}
+
+int cmd_generate(std::span<char*> args) {
+  nanoinfer::runtime::GenerateOptions o;
+  each_option(args, [&](std::string_view option, auto value) {
     if (option == "--spec") {
       o.spec_dir = value();
     } else if (option == "--model") {
@@ -94,12 +236,7 @@ int cmd_generate(std::span<char*> args) {
     } else if (option == "--max-queries") {
       o.max_queries = parse_int(option, value());
     } else if (option == "--batch") {
-      const std::int64_t batch = parse_int(option, value());
-      if (batch < 1 || batch > nanoinfer::kernels::kMaxRows) {
-        throw UsageError("--batch needs 1 to " + std::to_string(nanoinfer::kernels::kMaxRows) +
-                         ", not " + std::to_string(batch));
-      }
-      o.batch = static_cast<int>(batch);
+      o.batch = parse_batch(option, value());
     } else if (option == "--logit-hashes") {
       o.logit_hashes = true;
     } else if (option == "--no-cuda-graphs") {
@@ -113,9 +250,10 @@ int cmd_generate(std::span<char*> args) {
       }
       o.idle_window = std::chrono::seconds(seconds);
     } else {
-      throw UsageError("unknown option '" + std::string(option) + "'");
+      return false;
     }
-  }
+    return true;
+  });
   if (o.spec_dir.empty()) throw UsageError("generate needs --spec");
   if (o.model_dir.empty()) throw UsageError("generate needs --model");
   if (o.out_dir.empty()) throw UsageError("generate needs --out");
@@ -148,6 +286,8 @@ int main(int argc, char** argv) {
   const std::span<char*> args(argv + 2, static_cast<std::size_t>(argc - 2));
   try {
     if (command == "generate") return cmd_generate(args);
+    if (command == "signals") return cmd_signals(args);
+    if (command == "answers") return cmd_answers(args);
     if (!args.empty()) throw UsageError("'" + std::string(command) + "' takes no arguments");
     if (command == "--version") {
       std::cout << "nanoinfer " << nanoinfer::version() << "\n";

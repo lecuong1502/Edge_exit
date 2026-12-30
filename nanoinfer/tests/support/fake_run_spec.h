@@ -16,6 +16,7 @@ struct FakeRunSpec {
   int schema_version = 1;
   std::string model_revision = "abc123";
   std::string manifest_revision = "abc123";
+  std::string split = "test";
   int vocab_size = 100;
   int eos_id = 9;  // Beside 7.
   double temperature = 0.6;
@@ -25,6 +26,14 @@ struct FakeRunSpec {
   int query_count = 2;
   std::string think_end_ids = "[[5], [8, 6]]";  // Two spellings, as for a plain-text </think>.
   bool list_queries = true;                     // In the manifest's "files".
+  // What the signal pass and exit answers read (docs/SPEC.md §6.2).
+  std::string branches =
+      R"("step_boundary_ids": [20, 21],
+      "cue_ids": {"Wait": [[30], [31]], "hmm": [[32], [33, 34]]},
+      "cue_sets": {"deer": ["Wait"], "lynx": ["hmm", "Wait"]},
+      "probe_prompts": [{"variant": 0, "ids": [40, 41]}, {"variant": 1, "ids": [42]}],
+      "exit_suffixes": [{"variant": 0, "ids": [5, 50]}, {"variant": 1, "ids": [5, 51, 52]}],
+      "branch_kind_codes": {"trial_answer": 1, "probe": 2, "exit_answer": 3, "label_answer": 4})";
   std::string queries =
       "{\"query_id\": 0, \"source_id\": \"a\", \"prompt_ids\": [1, 2, 3], \"meta\": {}}\n"
       "{\"query_id\": 4, \"source_id\": \"b\", \"prompt_ids\": [99], \"meta\": {}}\n";
@@ -37,7 +46,12 @@ inline std::filesystem::path write_run_spec(const std::string& name, const FakeR
       R"(, "model": {"model_id": "test/tiny", "revision": ")" + f.model_revision +
       R"("}, "benchmark": {"name": "bench"}, "vocab_size": )" + std::to_string(f.vocab_size) +
       R"(, "eos_ids": [7, )" + std::to_string(f.eos_id) + R"(], "think_end_ids": )" +
-      f.think_end_ids + R"(, "sampling": {"main": {"temperature": )" +
+      f.think_end_ids + ", " + f.branches + R"(, "sampling": {
+        "trial_answer": {"temperature": 0.0, "top_p": 1.0, "top_k": 0, "max_new_tokens": 5},
+        "probe": {"temperature": 0.6, "top_p": 0.95, "top_k": 0, "max_new_tokens": 4},
+        "exit_answer": {"temperature": 0.0, "top_p": 1.0, "top_k": 0, "max_new_tokens": 6},
+        "label_answer": {"temperature": 0.0, "top_p": 1.0, "top_k": 0, "max_new_tokens": 3},
+        "main": {"temperature": )" +
       std::to_string(f.temperature) + R"(, "top_p": )" + std::to_string(f.top_p) +
       R"(, "top_k": )" + std::to_string(f.top_k) + R"(, "max_new_tokens": )" +
       std::to_string(f.max_new_tokens) + "}}}\n";
@@ -49,8 +63,8 @@ inline std::filesystem::path write_run_spec(const std::string& name, const FakeR
   write_file(dir / "manifest.json",
              R"({"schema_version": )" + std::to_string(f.schema_version) + R"(, "kind": ")" +
                  f.kind + R"(", "model_id": "test/tiny", "model_revision": ")" +
-                 f.manifest_revision + R"(", "benchmark": "bench", "split": "test", "files": {)" +
-                 files + "}}\n");
+                 f.manifest_revision + R"(", "benchmark": "bench", "split": ")" + f.split +
+                 R"(", "files": {)" + files + "}}\n");
   return dir;
 }
 

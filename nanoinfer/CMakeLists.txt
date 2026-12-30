@@ -13,17 +13,22 @@ add_custom_target(nanoinfer_commit_source ALL
 # -DEDGEEXIT_ENABLE_CUDA=OFF.
 add_library(nanoinfer_core
   ${NANOINFER_COMMIT_SOURCE}
+  src/io/answers.cpp
   src/io/json.cpp
   src/io/manifest.cpp
   src/io/mapped_file.cpp
+  src/io/output_dir.cpp
+  src/io/partial_files.cpp
+  src/io/records.cpp
   src/io/run_spec.cpp
   src/io/safetensors.cpp
   src/io/sha256.cpp
   src/io/trace.cpp
-  src/io/trace_dir.cpp
   src/measure/measurement.cpp
   src/model/config.cpp
   src/model/weight_specs.cpp
+  src/signals/checkpoints.cpp
+  src/signals/signal_file.cpp
 )
 target_include_directories(nanoinfer_core PUBLIC include)
 add_dependencies(nanoinfer_core nanoinfer_commit_source)
@@ -42,17 +47,20 @@ target_link_libraries(edgeexit_replay PRIVATE nanoinfer_replay)
 
 if(BUILD_TESTING)
   add_executable(nanoinfer_core_tests
+    tests/answers_test.cpp
     tests/bf16_test.cpp
+    tests/checkpoints_test.cpp
     tests/fp8_test.cpp
     tests/json_test.cpp
     tests/measurement_test.cpp
     tests/model_config_test.cpp
     tests/philox_test.cpp
     tests/weight_specs_test.cpp
+    tests/output_dir_test.cpp
     tests/run_spec_test.cpp
     tests/safetensors_test.cpp
     tests/sha256_test.cpp
-    tests/trace_dir_test.cpp
+    tests/signal_file_test.cpp
     tests/trace_test.cpp
   )
   target_include_directories(nanoinfer_core_tests PRIVATE tests)
@@ -116,10 +124,15 @@ add_library(nanoinfer
   src/measure/phase_timer.cpp
   src/model/device_weights.cpp
   src/model/causal_lm.cpp
+  src/runtime/answers.cpp
   src/runtime/generate.cpp
+  src/runtime/run_setup.cpp
+  src/runtime/side_branches.cpp
+  src/runtime/signals.cpp
   src/runtime/cuda_graph.cpp
   src/runtime/decode.cpp
   src/runtime/kv_cache.cpp
+  src/signals/extractor.cpp
   src/version.cpp
 )
 target_include_directories(nanoinfer PUBLIC include)
@@ -144,12 +157,16 @@ if(BUILD_TESTING)
   add_executable(nanoinfer_gpu_tests
     tests/device_query_test.cpp
     tests/device_weights_test.cpp
+    tests/engine_answers_test.cpp
+    tests/engine_signals_test.cpp
     tests/generate_test.cpp
+    tests/hidden_states_test.cpp
     tests/cuda_graphs_test.cpp
     tests/decode_test.cpp
     tests/kv_cache_test.cpp
     tests/kv_fork_test.cpp
     tests/measure_test.cpp
+    tests/side_branches_test.cpp
   )
   target_include_directories(nanoinfer_gpu_tests PRIVATE tests)
   target_link_libraries(nanoinfer_gpu_tests PRIVATE nanoinfer GTest::gtest_main)
@@ -230,4 +247,19 @@ if(BUILD_TESTING)
   add_test(NAME nanoinfer_cli.generate_bad_seed COMMAND nanoinfer_cli generate --seed -1)
   set_tests_properties(nanoinfer_cli.generate_bad_seed PROPERTIES
     PASS_REGULAR_EXPRESSION "--seed needs an unsigned 64-bit integer, not '-1'")
+  add_test(NAME nanoinfer_cli.signals_needs_traces COMMAND nanoinfer_cli signals --model y --out x)
+  set_tests_properties(nanoinfer_cli.signals_needs_traces PROPERTIES
+    PASS_REGULAR_EXPRESSION "signals needs --traces")
+  add_test(NAME nanoinfer_cli.signals_needs_work COMMAND nanoinfer_cli signals --traces z --model y --out x)
+  set_tests_properties(nanoinfer_cli.signals_needs_work PROPERTIES
+    PASS_REGULAR_EXPRESSION "signals needs --extractors or --hidden-layers")
+  add_test(NAME nanoinfer_cli.signals_unknown_option COMMAND nanoinfer_cli signals --extractor x)
+  set_tests_properties(nanoinfer_cli.signals_unknown_option PROPERTIES
+    PASS_REGULAR_EXPRESSION "unknown option '--extractor'")
+  add_test(NAME nanoinfer_cli.answers_needs_requests COMMAND nanoinfer_cli answers --traces z --model y --out x)
+  set_tests_properties(nanoinfer_cli.answers_needs_requests PROPERTIES
+    PASS_REGULAR_EXPRESSION "answers needs one of --requests and --step-stride")
+  add_test(NAME nanoinfer_cli.answers_bad_batch COMMAND nanoinfer_cli answers --batch 0)
+  set_tests_properties(nanoinfer_cli.answers_bad_batch PROPERTIES
+    PASS_REGULAR_EXPRESSION "--batch needs 1 to 16, not 0")
 endif()

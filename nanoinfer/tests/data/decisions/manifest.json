@@ -20,7 +20,7 @@
         {
             "kind": "signals",
             "path": "data/signals/tiny/bench/bf16/seed7",
-            "manifest_sha256": "d0fd0a045ccf6cfaaf4286813239caa7d4c5e1a1862929ebd3386516687dee61"
+            "manifest_sha256": "c746a9239d28719aea51f89e66f6dd015547c3de77874406991edea5c3f64bb3"
         }
     ],
     "files": {

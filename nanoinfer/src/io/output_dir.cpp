@@ -1,47 +1,18 @@
-#include "nanoinfer/io/trace_dir.h"
+#include "nanoinfer/io/output_dir.h"
 
 #include <algorithm>
 #include <chrono>
-#include <iterator>
 #include <map>
-#include <sstream>
 #include <stdexcept>
 
 #include "nanoinfer/io/json.h"
+#include "partial_files.h"
 
 namespace nanoinfer::io {
 
 namespace {
 
 namespace fs = std::filesystem;
-
-fs::path partial(const fs::path& path) { return fs::path(path) += ".partial"; }
-
-std::string read_text(const fs::path& path) {
-  std::ifstream in(path, std::ios::binary);
-  if (!in) throw std::runtime_error("cannot read " + path.string());
-  return std::string(std::istreambuf_iterator<char>(in), {});
-}
-
-std::vector<std::string> split_lines(const std::string& text) {
-  std::vector<std::string> lines;
-  std::istringstream in(text);
-  for (std::string line; std::getline(in, line);) lines.push_back(line);
-  return lines;
-}
-
-// The first top-level field at which two manifest texts (as manifest_json() writes them) differ.
-std::string first_difference(const std::string& got, const std::string& want) {
-  const auto a = split_lines(got);
-  const auto b = split_lines(want);
-  std::string field = "the manifest";
-  for (std::size_t i = 0; i < std::max(a.size(), b.size()); ++i) {
-    const std::string& line = i < a.size() ? a[i] : b[i];
-    if (line.starts_with("    \"")) field = line.substr(5, line.find('"', 5) - 5);
-    if (i >= a.size() || i >= b.size() || a[i] != b[i]) return field;
-  }
-  return field;
-}
 
 // How many lines from the start of `text` are complete records of query_ids[0], [1], ...: each
 // ends with a newline and is a JSON object whose query_id is the one at its place.
@@ -73,7 +44,7 @@ std::string first_lines(const std::string& text, std::size_t count) {
 
 }  // namespace
 
-void TraceDir::check(const fs::path& dir, std::span<const std::string> files, bool may_resume) {
+void OutputDir::check(const fs::path& dir, std::span<const std::string> files, bool may_resume) {
   if (fs::exists(dir / "manifest.json")) {
     throw std::runtime_error((dir / "manifest.json").string() + " exists already");
   }
@@ -93,28 +64,26 @@ void TraceDir::check(const fs::path& dir, std::span<const std::string> files, bo
   fs::create_directories(dir);
 }
 
-TraceDir::TraceDir(fs::path dir, const TracesManifest& manifest, std::vector<std::string> files,
-                   std::span<const std::uint32_t> query_ids, bool may_resume)
-    : dir_(std::move(dir)), manifest_(manifest), files_(std::move(files)) {
+OutputDir::OutputDir(fs::path dir, ManifestText manifest, std::vector<std::string> files,
+                     std::span<const std::uint32_t> query_ids, bool may_resume,
+                     const std::vector<std::string>& binaries)
+    : dir_(std::move(dir)),
+      manifest_(std::move(manifest)),
+      files_(std::move(files)),
+      record_files_(files_.size()) {
+  if (may_resume && !binaries.empty()) {
+    throw std::invalid_argument("OutputDir: a run with binary files cannot be resumed");
+  }
+  files_.insert(files_.end(), binaries.begin(), binaries.end());
   check(dir_, files_, may_resume);
+  for (const std::string& name : files_) fs::create_directories((dir_ / name).parent_path());
   std::map<std::string, std::string> unhashed;
   for (const std::string& name : files_) unhashed[name] = "";
   const fs::path manifest_partial = partial(dir_ / "manifest.json");
   std::vector<std::string> kept;  // The records each file keeps, when resuming.
   const bool resuming = fs::exists(manifest_partial);
   if (resuming) {
-    const std::string left = read_text(manifest_partial);
-    std::string created_at;
-    try {
-      created_at = JsonDocument::parse(left).root().at("created_at").as_string();
-    } catch (const std::runtime_error& e) {
-      throw std::runtime_error(manifest_partial.string() + ": " + e.what());
-    }
-    if (const std::string want = manifest_json(manifest_, created_at, unhashed); left != want) {
-      throw std::runtime_error(
-          dir_.string() + " holds an interrupted run with another " + first_difference(left, want) +
-          ": resume it with the settings it was started with, or use another directory");
-    }
+    check_same_manifest(manifest_partial, manifest_, unhashed, "holds an interrupted run");
     std::vector<std::string> texts;
     std::size_t count = query_ids.size();
     for (const std::string& name : files_) {
@@ -127,7 +96,7 @@ TraceDir::TraceDir(fs::path dir, const TracesManifest& manifest, std::vector<std
     resumed_ = count;
   } else {
     std::ofstream out(manifest_partial);
-    out << manifest_json(manifest_, utc_timestamp(std::chrono::system_clock::now()), unhashed);
+    out << manifest_(utc_timestamp(std::chrono::system_clock::now()), unhashed);
     if (!out.flush()) throw std::runtime_error("cannot write " + manifest_partial.string());
   }
   for (std::size_t i = 0; i < files_.size(); ++i) {
@@ -139,20 +108,30 @@ TraceDir::TraceDir(fs::path dir, const TracesManifest& manifest, std::vector<std
   }
 }
 
-void TraceDir::write_records(std::span<const std::string> lines) {
-  if (lines.size() != files_.size()) {
-    throw std::invalid_argument("TraceDir: " + std::to_string(lines.size()) + " records for " +
-                                std::to_string(files_.size()) + " files");
+void OutputDir::write_records(std::span<const std::string> lines) {
+  if (lines.size() != record_files_) {
+    throw std::invalid_argument("OutputDir: " + std::to_string(lines.size()) + " records for " +
+                                std::to_string(record_files_) + " files");
   }
-  for (std::size_t i = 0; i < files_.size(); ++i) {
+  for (std::size_t i = 0; i < record_files_; ++i) {
     out_[i] << lines[i] << '\n' << std::flush;
     if (!out_[i]) throw std::runtime_error("cannot write " + partial(dir_ / files_[i]).string());
   }
 }
 
-void TraceDir::commit() {
+void OutputDir::write_binary(std::size_t i, std::span<const std::byte> bytes) {
+  std::ofstream& out = out_.at(record_files_ + i);
+  out.write(reinterpret_cast<const char*>(bytes.data()),
+            static_cast<std::streamsize>(bytes.size()));
+  if (!out) {
+    throw std::runtime_error("cannot write " + partial(dir_ / files_[record_files_ + i]).string());
+  }
+}
+
+void OutputDir::commit() {
   for (std::size_t i = 0; i < files_.size(); ++i) {
     out_[i].close();
+    if (!out_[i]) throw std::runtime_error("cannot write " + partial(dir_ / files_[i]).string());
     fs::rename(partial(dir_ / files_[i]), dir_ / files_[i]);
   }
   write_manifest(dir_, manifest_, files_);

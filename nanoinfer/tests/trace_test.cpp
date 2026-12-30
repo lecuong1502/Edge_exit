@@ -43,6 +43,21 @@ TEST(ThinkEndPos, IsWhereTheFirstSpellingOfThinkEndStarts) {
   EXPECT_EQ(think_end_pos(std::vector<std::int32_t>{1, 8, 6}, many), std::nullopt);  // Cut off.
 }
 
+// docs/SPEC.md §6.4: `</think>` is not complete within the first p tokens, and one follows them.
+TEST(LastExitPos, IsTheLastPositionBeforeThinkEndIsCompleteOrTheOutputEnds) {
+  using Ids = std::vector<std::int32_t>;
+  const std::vector<Ids> one = {{5}}, many = {{8, 6, 4}, {6, 4}, {2, 5, 5}, {5}};
+  EXPECT_EQ(last_exit_pos(Ids{1, 2, 5, 3, 5}, one), 2);  // Its think_end_pos.
+  EXPECT_EQ(last_exit_pos(Ids{5, 1}, one), 0);
+  EXPECT_EQ(last_exit_pos(Ids{1, 2, 3}, one), 2);
+  EXPECT_EQ(last_exit_pos(Ids{1, 2, 5}, one), 2);
+  EXPECT_EQ(last_exit_pos(Ids{1}, one), 0);
+  EXPECT_EQ(last_exit_pos(Ids{1, 8, 6, 4, 9}, many), 3);  // Complete after four tokens.
+  EXPECT_EQ(last_exit_pos(Ids{1, 8, 6}, many), 2);        // Cut off.
+  EXPECT_EQ(last_exit_pos(Ids{2, 5, 5, 9}, many), 1);     // The spelling that is complete first.
+  EXPECT_THROW(last_exit_pos(Ids{}, one), std::invalid_argument);
+}
+
 // The committed fixture is the contract with edgeexit/manifest.py (tests/test_cpp_traces.py).
 // Its values are made up.
 TracesManifest fixture_manifest() {
@@ -98,7 +113,74 @@ TEST(ManifestJson, WritesTheManifestOfTheSharedFixture) {
             read(kFixture / "manifest.json"));
 }
 
-// TraceDir resumes a run only if its manifest text, but for created_at and the file hashes, is
+TEST(ReadTraces, ReadsBackTheSharedFixture) {
+  const TraceSet set = read_traces(kFixture);
+  const std::map<std::string, std::string> files = {
+      {"logit_hashes.jsonl", sha256_file_hex(kFixture / "logit_hashes.jsonl")},
+      {"traces.jsonl", sha256_file_hex(kFixture / "traces.jsonl")}};
+  EXPECT_EQ(manifest_json(set.manifest, "2026-12-20T05:01:02Z", files),
+            read(kFixture / "manifest.json"));
+  EXPECT_EQ(set.manifest_sha256, sha256_file_hex(kFixture / "manifest.json"));
+  std::string text;
+  for (const TraceRecord& t : set.traces) text += trace_json(t) + "\n";
+  EXPECT_EQ(text, read(kFixture / "traces.jsonl"));
+}
+
+TEST(ReadTraces, RefusesTracesThatAreNotWhatTheManifestSays) {
+  const auto error = [](const std::string& records, const std::string& listed) {
+    const fs::path dir = fresh_dir("read_traces");
+    write_file(dir / "traces.jsonl", listed);
+    write_manifest(dir, fixture_manifest(), std::vector<std::string>{"traces.jsonl"});
+    write_file(dir / "traces.jsonl", records);
+    try {
+      read_traces(dir);
+    } catch (const std::runtime_error& e) {
+      return std::string(e.what());
+    }
+    return std::string();
+  };
+  const auto record = [](int query, int seed, const std::string& ids) {
+    return R"({"query_id":)" + std::to_string(query) + R"(,"seed":)" + std::to_string(seed) +
+           R"(,"output_ids":)" + ids +
+           R"(,"sampled_logprobs":[],"finish_reason":"eos","think_end_pos":null})" + "\n";
+  };
+  const auto refusal = [&](const std::string& records) { return error(records, records); };
+  EXPECT_EQ(refusal(record(1, 7, "[3]")), "");
+  EXPECT_NE(error(record(1, 7, "[3]"), "{}\n").find("SHA-256"), std::string::npos);
+  EXPECT_NE(refusal(record(1, 8, "[3]")).find("traces.jsonl:1: the manifest has another seed"),
+            std::string::npos);
+  EXPECT_NE(refusal(record(1, 7, "[3]") + record(1, 7, "[4]")).find(":2: the query appears twice"),
+            std::string::npos);
+  EXPECT_NE(refusal(record(1, 7, "[]")).find("without tokens"), std::string::npos);
+  EXPECT_NE(refusal(record(1, 7, "[-1]")).find("not a token ID"), std::string::npos);
+}
+
+// The signals fixture is what replay reads (tests/replay_test.cpp), and tests/test_cpp_answers.py
+// reads the answers fixture.
+TEST(ManifestJson, WritesTheManifestsOfTheSignalsAndAnswersFixtures) {
+  const fs::path data = EDGEEXIT_TEST_DATA_DIR;
+  const auto digests = [](const fs::path& dir, const std::vector<std::string>& names) {
+    std::map<std::string, std::string> out;
+    for (const std::string& name : names) out[name] = sha256_file_hex(dir / name);
+    return out;
+  };
+  TracesManifest m = fixture_manifest();
+  m.inputs = {{.kind = "traces",
+               .path = "data/traces/tiny/bench/bf16/seed7",
+               .manifest_sha256 = std::string(64, 'a')}};
+  const std::vector<std::string> extractors = {"dynasor@1", "eat@1", "rom@1"};
+  EXPECT_EQ(signals_manifest_json(
+                m, extractors, "2026-12-20T05:01:02Z",
+                digests(data / "signals", {"signals/dynasor@1.jsonl", "signals/eat@1.jsonl",
+                                           "signals/rom@1.jsonl", "trace_index.jsonl"})),
+            read(data / "signals" / "manifest.json"));
+  m.sampling = {.temperature = 0.0, .top_p = 1.0, .top_k = 0, .max_new_tokens = 512};
+  EXPECT_EQ(answers_manifest_json(m, "2026-12-20T05:01:02Z",
+                                  digests(data / "answers", {"answers.jsonl"})),
+            read(data / "answers" / "manifest.json"));
+}
+
+// OutputDir resumes a run only if its manifest text, but for created_at and the file hashes, is
 // the same; every field that changes traces must therefore change the text.
 TEST(ManifestJson, ChangesWithEveryFieldThatChangesTraces) {
   const std::map<std::string, std::string> files = {{"traces.jsonl", ""}};

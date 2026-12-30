@@ -248,7 +248,7 @@ TEST_F(Generate, MeasuresEachQueryAtBatchOneAndChangesNoOutputBit) {
     const auto& t = r.at("time_ms");
     EXPECT_GT(t.at("prefill").as_double(), 0.0);
     EXPECT_GE(t.at("decode").as_double(), 0.0);
-    EXPECT_EQ(t.at("probe").as_double(), 0.0);  // No side branches yet (#24, #29).
+    EXPECT_EQ(t.at("probe").as_double(), 0.0);  // Generating traces has no side branches.
     EXPECT_EQ(t.at("answer").as_double(), 0.0);
     EXPECT_GE(r.at("wall_ms").as_double(),
               t.at("prefill").as_double() + t.at("decode").as_double());

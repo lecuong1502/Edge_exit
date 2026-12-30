@@ -72,6 +72,49 @@ Sampling sampling(const JsonValue& v) {
   return s;
 }
 
+std::vector<std::vector<std::int32_t>> spellings(const JsonValue& array, std::int64_t vocab_size) {
+  std::vector<std::vector<std::int32_t>> out;
+  for (const JsonValue& ids : array.elements()) out.push_back(token_ids(ids, vocab_size));
+  return out;
+}
+
+// The ids of probe_prompts or exit_suffixes, whose variants must be their indices.
+std::vector<std::vector<std::int32_t>> inserted(const JsonValue& array, std::int64_t vocab_size) {
+  std::vector<std::vector<std::int32_t>> out;
+  for (const JsonValue& v : array.elements()) {
+    if (v.at("variant").as_uint64() != out.size()) {
+      throw std::runtime_error(v.path() + ": its variant is not its index");
+    }
+    out.push_back(token_ids(v.at("ids"), vocab_size));
+  }
+  return out;
+}
+
+// What the signal pass and exit-answer generation read.
+void read_branches(const JsonValue& spec, RunSpec& out) {
+  out.step_boundary_ids = token_ids(spec.at("step_boundary_ids"), out.vocab_size);
+  const JsonValue cues = spec.at("cue_ids");
+  for (const auto& [set, names] : spec.at("cue_sets").members()) {
+    auto& all = out.cue_sets[std::string(set)];
+    for (const JsonValue& name : names.elements()) {
+      for (auto& ids : spellings(cues.at(name.as_string()), out.vocab_size)) {
+        all.push_back(std::move(ids));
+      }
+    }
+  }
+  out.probe_prompts = inserted(spec.at("probe_prompts"), out.vocab_size);
+  out.exit_suffixes = inserted(spec.at("exit_suffixes"), out.vocab_size);
+  for (const auto& [kind, name] :
+       {std::pair{BranchKind::kTrialAnswer, "trial_answer"}, std::pair{BranchKind::kProbe, "probe"},
+        std::pair{BranchKind::kExitAnswer, "exit_answer"},
+        std::pair{BranchKind::kLabelAnswer, "label_answer"}}) {
+    const JsonValue code = spec.at("branch_kind_codes").at(name);
+    if (code.as_uint64() >= 128) throw std::runtime_error(code.path() + ": does not fit in 7 bits");
+    out.side_branches[kind] = {.code = static_cast<std::uint32_t>(code.as_uint64()),
+                               .sampling = sampling(spec.at("sampling").at(name))};
+  }
+}
+
 Query query(const JsonValue& v, std::int64_t vocab_size) {
   const std::uint64_t id = v.at("query_id").as_uint64();
   if (id > std::numeric_limits<std::uint32_t>::max()) {
@@ -124,10 +167,9 @@ RunSpec read_run_spec(const fs::path& dir) {
     }
     out.vocab_size = spec.at("vocab_size").as_int64();
     out.eos_ids = token_ids(spec.at("eos_ids"), out.vocab_size);
-    for (const JsonValue& spelling : spec.at("think_end_ids").elements()) {
-      out.think_end_ids.push_back(token_ids(spelling, out.vocab_size));
-    }
+    out.think_end_ids = spellings(spec.at("think_end_ids"), out.vocab_size);
     out.main_sampling = sampling(spec.at("sampling").at("main"));
+    read_branches(spec, out);
     out.queries = read_queries(dir / "queries.jsonl", out.vocab_size);
     if (const auto n = spec.at("query_count").as_uint64(); n != out.queries.size()) {
       fail(reading, "query_count is " + std::to_string(n) + ", but queries.jsonl holds " +

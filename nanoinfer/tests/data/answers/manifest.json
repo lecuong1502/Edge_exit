@@ -1,0 +1,40 @@
+{
+    "schema_version": 1,
+    "kind": "answers",
+    "created_at": "2026-12-20T05:01:02Z",
+    "nanoinfer_commit": "0123456789abcdef0123456789abcdef01234567",
+    "model_id": "test/tiny",
+    "model_revision": "abc123",
+    "precision": "bf16",
+    "lm_head_dtype": "bf16",
+    "checkpoint_sha256": {
+        "model.safetensors": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"
+    },
+    "benchmark": "bench",
+    "split": "test",
+    "seeds": [
+        7
+    ],
+    "sampling": {
+        "temperature": 0.0,
+        "top_p": 1.0,
+        "top_k": 0,
+        "max_new_tokens": 512
+    },
+    "device": {
+        "name": "NVIDIA GeForce RTX 4050 Laptop GPU",
+        "driver": "580.196.07",
+        "cuda": "12.9",
+        "sm_count": 20
+    },
+    "inputs": [
+        {
+            "kind": "traces",
+            "path": "data/traces/tiny/bench/bf16/seed7",
+            "manifest_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        }
+    ],
+    "files": {
+        "answers.jsonl": "73dc060b20d380e4a2d29067519959f96ce32366d5a14da1529a637ef8ec7574"
+    }
+}
