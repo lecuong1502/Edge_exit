@@ -1,0 +1,11 @@
+{
+  "rules": [
+    {"rule": "never"},
+    {"rule": "budget", "exit_suffix_id": 0, "tokens": [12, 13]},
+    {"rule": "k_identical", "extractor": "dynasor@1", "exit_suffix_id": 1, "k": [2, 3]},
+    {"rule": "threshold", "extractor": "rom@1", "exit_suffix_id": 3, "threshold": [0.5, 0.95]},
+    {"rule": "ema_variance", "extractor": "eat@1", "exit_suffix_id": 0, "alpha": 0.5,
+     "delta": [2.0, 1.0], "from_first": false, "debias": true, "warmup": 0},
+    {"rule": "conformal", "extractor": "rom@1", "exit_suffix_id": 2, "max_nonconformity": 0.5}
+  ]
+}

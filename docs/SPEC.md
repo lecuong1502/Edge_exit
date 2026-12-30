@@ -64,6 +64,7 @@ This document specifies what we build to answer the research questions in [`RESE
 │   │   ├── kernels/                # rmsnorm, rope, attention, gemv (bf16, w4, w3, fp8), fp8 input, online softmax/entropy, bep
 │   │   ├── runtime/                # static KV cache, CUDA graphs, static batch, Philox sampler
 │   │   ├── signals/                # signal extractors
+│   │   ├── replay/                 # signals reader, sweeps, and replay of stopping rules (no CUDA)
 │   │   ├── steering/               # logits processors (NoWait, logit penalty)
 │   │   └── measure/                # CUDA events, NVML energy counter, thermal/clock log
 │   ├── exitrules/                  # stopping rules (pure C++, no CUDA): include/, src/, tests/
@@ -235,7 +236,7 @@ All CLIs take a config file plus overrides, and write outputs together with a ma
 | `nanoinfer signals --traces <dir> --extractors <list> --out <dir>` | traces, probe weights | `signals/<extractor>@<version>.jsonl` (+ `hidden/` for dev/train) |
 | `nanoinfer answers --traces <dir> --requests <file> --out <dir>` | traces, (query, position, suffix) requests | `answers.jsonl` (cached by key) |
 | `nanoinfer run --spec <runspec> --method <name> --config <cfg> --out <dir>` | run spec, method config | per-query outputs + `measurements.jsonl` |
-| `edgeexit-replay --signals <dir> --rules <sweep.yaml> --out <file>` | signals | exit decisions JSONL |
+| `edgeexit-replay --signals <dir> --rules <sweep.json> --out <dir>` | signals, rules file (§6.5) | `decisions.jsonl`, `configs.jsonl` + manifest (§6.5) |
 | `python -m edgeexit.runspec build --model <name> --benchmark <name> \| --all [--replace]`; `python -m edgeexit.runspec check <dir>...` | `configs/` (named model and benchmark, not a single file) | `data/runspecs/<model>/<benchmark>/` + manifest; T6 result |
 | `python -m edgeexit.oracle [--model <id>] [--revision <rev>] [--out <dir>] [--replace]` | HF checkpoint | `data/golden/<org>--<name>/` (§6.8) |
 | `python -m edgeexit.oracle --quantized <dir> [--out <dir>] [--replace]` | quantized model | `data/golden/<org>--<name>--<precision>/` (§6.8) |
@@ -282,7 +283,7 @@ All of these checks and the memory check (§4.5) run in milliseconds, before the
 All files are UTF-8 JSONL or raw little-endian binary with a JSON index. Each output directory has a `manifest.json`, and readers refuse to read a schema or provenance mismatch (ADR-0005).
 
 ### 6.1 Manifest
-`manifest.json`, schema version 1. `edgeexit/manifest.py` reads every kind and writes those the Python tier makes; the engine writes its traces manifests itself (below).
+`manifest.json`, schema version 1. `edgeexit/manifest.py` reads every kind and writes those the Python tier makes; the C++ tier writes those of traces (below) and decisions (§6.5) itself.
 
 Every manifest carries:
 - `schema_version` (1)
@@ -305,6 +306,8 @@ Fields that each kind adds:
 The writer refuses unknown fields and missing required fields. It also refuses to overwrite an existing manifest unless told to replace it.
 
 Schema v1 extensions (#15, approved by the author on 2026-12-20): the `quantized_model` kind; FP32 parameter files in golden sets; and the golden index fields `precision`, `manifest_sha256`, and `quantization`, with `input_quantization` in case attrs. Every earlier v1 file stays valid, so the version stays 1.
+
+Schema v1 extensions (#23, approved by the author on 2026-12-30): `trace_index.jsonl` and the optional `exit_positions` in signals (§6.4), and `configs.jsonl` beside the decisions (§6.5). No signals or decisions existed before them, so the version stays 1.
 
 The engine writes its traces manifests itself (`nanoinfer/io/manifest.h`, #14), with exactly the fields of the kind, so it needs no field check of its own. `nanoinfer_commit` is the commit the binary was built from, recorded at every build by `cmake/nanoinfer_commit.cmake`, with `-dirty` if the tree had changes then. As in Python's manifests, two builds with different uncommitted changes record the same value, so traces meant for results must come from a clean tree. `created_at` is when the manifest was written, at the end of the run. `checkpoint_sha256` maps each `.safetensors` file of the model to its SHA-256. `seeds` is `[seed]`, or `[null]` without one. `sampling` is what decoding used: the run spec's values, or temperature 0, top-p 1, and top-k 0 when greedy. `device.driver` comes from NVML, and `device.cuda` is the CUDA runtime version. `inputs` has the run spec's directory and, for a quantized model, the model's directory (kind `quantized_model`). The committed `nanoinfer/tests/data/traces/` is the contract: the C++ writer must produce its manifest byte for byte, and `edgeexit.manifest.read_manifest` must read it. Its values are made up.
 
@@ -347,10 +350,60 @@ Built by `python -m edgeexit.runspec build` into `data/runspecs/<model>/<benchma
 `sampled_logprobs[i]` is the natural log of the probability of `output_ids[i]` under the model's own distribution: softmax of the raw logits, at temperature 1, with no top-k or top-p. It does not depend on the sampling settings, so traces sampled with different settings can be compared; the probability under the truncated distribution follows from the logits if a method needs it. It is computed as z[token] − logsumexp(z), with the log-sum-exp from `softmax_entropy`.
 
 ### 6.4 Signals
-One file per extractor version. Each record covers one (query, seed): `checkpoint_kind`, `positions[]`, `values[]` (scalar or small vector per position), and the extractor's probe cost counters (`probe_tokens`, `probe_forwards`). Per-token extractors (ROM) store one value per generated token. Hidden states for the dev/train split are stored at `hidden/<layer>.bf16.bin` plus `hidden/index.jsonl`.
+A signals directory holds `manifest.json` (kind `signals`), `trace_index.jsonl`, and one file per extractor version, `signals/<name>@<version>.jsonl`. `nanoinfer/replay/signal_dir.h` reads it (#23); `nanoinfer signals` will write it (#24). The committed `nanoinfer/tests/data/signals/` is an example with made-up values.
+
+**Positions** count output tokens: position p stands after the first p output tokens. A checkpoint before output token i is at position i, and one after it is at i + 1.
+
+**`trace_index.jsonl`**, one record per trace: `query_id`, `seed`, `last_exit_pos`. `last_exit_pos` is the last position at which a method can still exit: `</think>` is not complete within the first p tokens, and the trace has a token after them. For a one-token `</think>` it is `think_end_pos`, or the output length minus 1 if the trace has none. Rules that read no signal need this file, since they have no signal file to say where a trace ends.
+
+**`signals/<name>@<version>.jsonl`**, one record per trace, in the order of the trace index:
+- `query_id`, `seed`, `checkpoint_kind`.
+- `positions[]`: the checkpoints, increasing, none after `last_exit_pos`.
+- `values[]`, one per checkpoint: a float score, or a trial answer as a list of token IDs. A file holds only one of the two. An empty list is a probe that gave no usable answer.
+- `exit_positions[]`, optional: where an exit at each checkpoint would cut the trace, at or before the checkpoint. It is absent if that is the checkpoint itself. ROM triggers at a token and exits at the previous newline or sentence boundary; LYNX scores a cue token once it is emitted, and exits before it.
+- `probe_tokens`, `probe_forwards`: the extractor's probe cost counters. Replay does not read them.
+
+Other small vectors, such as the entropy bounds of EAT + BEP, are not supported yet; they come with BEP (#39).
+
+A score is written as the shortest text that reads back to the same float. Replay turns it back into that float, so that it compares the number an online run has.
+
+Per-token extractors (ROM) store one value per generated token up to `last_exit_pos`. Hidden states for the dev/train split are stored at `hidden/<layer>.bf16.bin` plus `hidden/index.jsonl`.
 
 ### 6.5 Exit decisions
-One record per (query, seed, rule, config): `exit_pos` (or `null` for no exit), `exit_suffix_id`, `checkpoints_evaluated`.
+`edgeexit-replay` (#23) applies stopping rules to a signals directory (§6.4). The rules are those of `exitrules` (`exitrules/rules.h`), which online runs link too (ADR-0004).
+
+**Rules file.** JSON, so that reading it needs no new dependency. `rules` is a list of entries. An entry gives a rule, the extractor it reads as `name@version`, the exit suffix as its variant in the run spec (§6.2), and every parameter of the rule. No parameter has a default. A parameter given as a list takes each of its values, and an entry stands for every combination, the last parameter changing fastest:
+
+```json
+{"rules": [
+  {"rule": "never"},
+  {"rule": "budget", "exit_suffix_id": 0, "tokens": [1024, 2048, 4096]},
+  {"rule": "ema_variance", "extractor": "eat@1", "exit_suffix_id": 0, "alpha": 0.2,
+   "delta": [0.5, 0.25, 0.125], "from_first": false, "debias": true, "warmup": 0}
+]}
+```
+
+| Rule | Parameters | Exits | Used by |
+|---|---|---|---|
+| `never` | — (and no `exit_suffix_id`) | never | full CoT |
+| `budget` | `tokens` | after that many output tokens; reads no signal | budget forcing |
+| `k_identical` | `k` | the last k trial answers are equal as token IDs and not empty | answer stability, Dynasor-CoT |
+| `threshold` | `threshold` | score > threshold | DEER, linear probe, ROM |
+| `ema_variance` | `alpha`, `delta`, `from_first`, `debias`, `warmup` | the exponential moving variance of the score is below `delta`, but not at the first `warmup` checkpoints | EAT |
+| `conformal` | `max_nonconformity` | 1 − score ≤ `max_nonconformity`, the conformal quantile found in calibration | LYNX |
+
+EAT's paper and code differ (`research/core-papers.md`). The paper's rule is `from_first` false, `debias` true, `warmup` 0. The code's is `from_first` true, `debias` false, `warmup` 26: its `min_distance` of 25 does not count the first checkpoint. One deviation remains: the code reports the checkpoint before the one whose variance met the bound, and ours exits at the one that met it. The fidelity check (#26) must allow for that.
+
+**Output.** A directory with a `manifest.json` of kind `decisions`, whose `extractors` are those the rules read. The committed `nanoinfer/tests/data/decisions/` is the contract: the C++ writer must produce it byte for byte, and `edgeexit.manifest.read_manifest` must read it. Its decisions were worked out by hand.
+- `configs.jsonl`: one record per config: `config` (its index), `rule`, `extractor`, `exit_suffix_id`, `params`.
+- `decisions.jsonl`: one record per config and trace: `query_id`, `seed`, `rule`, `config`, `exit_pos` (the output tokens kept, or null for no exit), `exit_suffix_id` (null for no exit), `checkpoints_evaluated`. The last counts the checkpoints whose signal the rule read, up to and including the one where it exits; it is 0 for a rule that reads none.
+
+**What an online run must do to decide the same** (T5, #31):
+- show the rule only checkpoints up to `last_exit_pos`: none once `</think>` is complete, and none after the last token the limit allows. A `</think>` of several tokens is complete at its last one, while `think_end_pos` is its first;
+- for a rule that reads no signal, show it every position from 1;
+- call `reset()` before each query, and exit at `exit_position`.
+
+**Refusals.** Replay refuses, before it writes anything: an output directory that has a manifest; another schema version or kind; a manifest without a field of its kind; an extractor version the signals do not have; a file it reads whose SHA-256 changed; an upstream directory whose manifest changed; a record that does not fit its trace; and a rule that cannot read its extractor's kind of value. The upstream path is taken as the manifest records it, so run replay from the repository root; if no manifest is there, it cannot be checked, and replay says so. Files that no rule reads are not hashed.
 
 ### 6.6 Correctness labels
 These are used for calibration analysis (AUROC, ECE) and for exit regret. An exit answer is generated and graded at every `step` checkpoint of the eval traces, possibly with a stride. The stride is fixed after the pilot measures the cost (§11).
@@ -506,7 +559,7 @@ Every method is a signal extractor (in NanoInfer) plus a stopping rule (in `exit
 | NoThinking [20] | prompt variant (empty think) | — | — | — | — | — |
 | Answer stability (simple) | probe answer IDs | every N | P1 | k identical in a row | — | — |
 | DEER [2] | confidence of a greedy trial answer (≤ 20 tokens): mean of max-token probabilities (geometric in the paper; the code defaults to arithmetic for R1-Distill and geometric for Qwen3) | cue: before an emitted "Wait" | P1 | C > λ, λ = 0.95 | yes, MIT | 2-level |
-| Dynasor-CoT [9][10] | probe answer IDs (sampled probe, ≤ 20 tokens) | every N tokens, N = 64 | P1 | last k answers equal, non-empty, no hesitation word; k ∈ {2, 3, 5, 8} | yes, MIT | 2-level |
+| Dynasor-CoT [9][10] | probe answer IDs (sampled probe, ≤ 20 tokens) | every N tokens, N = 64 | P1 | last k answers equal, non-empty, no hesitation word (the extractor stores an empty answer for a probe with one, which breaks the run); k ∈ {2, 3, 5, 8} | yes, MIT | 2-level |
 | EAT [11] | entropy of the next token after `</think>` + answer prefix, over the full vocabulary | step ("\n\n" line end) | P2 | de-biased EMA variance < δ, α ≈ 0.2, δ swept | yes, no license file | 2-level |
 | EAT + BEP | entropy bounds | step | P2 (bounded) | same rule; decide from bounds, fall back if inconclusive | — | agreement with EAT |
 | Linear probe [12] | 2-layer MLP (or linear) on the last-layer hidden state | step: end of a reasoning chunk (paper: keyword split + offline LLM answer extraction; online we need a token rule, a deviation) | P3 | p > Thr, Thr = 0.85–0.9 | yes, no license file | 2-level |
@@ -608,7 +661,6 @@ The full protocol is in `RESEARCH_PLAN.md` §6.5. The facts below were verified 
 
 - Label stride for §6.6, set from the pilot's measured cost.
 - The exact checkpoint definitions and default thresholds for each method, fixed when its fidelity check passes. Paper/code disagreements to settle there are listed in `docs/research/core-papers.md` (for example DEER's confidence mean, EAT's prefix string and de-biasing).
-- `exitrules` must allow an exit position that differs from the trigger position: ROM triggers at a token and exits at the previous newline or sentence boundary.
 - The linear probe [12] needs an online chunk rule (paragraph boundary followed by a keyword) and an exit answer in place of the paper's LLM-extracted intermediate answer. Both are deviations to record.
 - Hidden states for LYNX are needed at several layers per cue, so `hidden/<layer>` must cover each probed layer (§6.4).
 - Which reasoning-mode prompt and sampling settings to use for each model (taken from each model card and recorded in `configs/`).

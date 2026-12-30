@@ -1,0 +1,2 @@
+{"query_id":0,"seed":7,"checkpoint_kind":"step","positions":[10,20,30],"values":[4.0,4.0,4.0],"probe_tokens":12,"probe_forwards":3}
+{"query_id":4,"seed":7,"checkpoint_kind":"step","positions":[],"values":[],"probe_tokens":0,"probe_forwards":0}

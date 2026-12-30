@@ -15,7 +15,7 @@ Read these before non-trivial work:
 | [`CONTEXT.md`](CONTEXT.md) | Glossary. Use these terms exactly in code, docs, and commits. |
 | [`docs/RESEARCH_PLAN.md`](docs/RESEARCH_PLAN.md) | Research questions, hypotheses, related work, paper outline |
 
-Status: design accepted on 2026-12-10; build scaffold in place (#2). The current milestone is **N1** (see `docs/SPEC.md` §10).
+Status: design accepted on 2026-12-10; build scaffold in place (#2). Milestones N1–N3 are done (#22). The current work is **B3–B6** (see `docs/SPEC.md` §10).
 
 ## Architecture in one screen
 
