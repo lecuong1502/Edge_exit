@@ -27,7 +27,7 @@ struct AnswersOptions {
 
 // Generates the exit answers that `options.out_dir` does not have yet, with the run spec's
 // exit_answer settings, and writes answers.jsonl and its manifest (docs/SPEC.md §6.6). A run that
-// stops is resumed by running again. Throws, before the weights are hashed or loaded, if the
+// stops is resumed by running again. Throws, before the weights are uploaded, if the
 // options, the requests, the traces, or the model do not fit each other or the device.
 void answers(const AnswersOptions& options, std::ostream& log);
 

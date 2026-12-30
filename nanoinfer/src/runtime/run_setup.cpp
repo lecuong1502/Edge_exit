@@ -141,7 +141,9 @@ StoredTraces open_traces(const fs::path& traces_dir, const fs::path& model_dir,
     throw std::runtime_error("the query limit must be at least 1");
   }
   if (const auto reason = unsupported_reason(query_device(0))) throw std::runtime_error(*reason);
-  StoredTraces out{.dir = traces_dir, .set = io::read_traces(traces_dir)};
+  // However the path is spelled, the manifest records one spelling: "a/./b/" is "a/b".
+  StoredTraces out{.dir = (traces_dir / "").lexically_normal().parent_path(),
+                   .set = io::read_traces(traces_dir)};
   const io::TracesManifest& m = out.set.manifest;
   const io::ManifestInput* spec = nullptr;
   for (const io::ManifestInput& in : m.inputs) {

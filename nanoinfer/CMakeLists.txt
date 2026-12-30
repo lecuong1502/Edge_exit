@@ -258,7 +258,7 @@ if(BUILD_TESTING)
     PASS_REGULAR_EXPRESSION "unknown option '--extractor'")
   add_test(NAME nanoinfer_cli.answers_needs_requests COMMAND nanoinfer_cli answers --traces z --model y --out x)
   set_tests_properties(nanoinfer_cli.answers_needs_requests PROPERTIES
-    PASS_REGULAR_EXPRESSION "answers needs one of --requests and --steps")
+    PASS_REGULAR_EXPRESSION "answers needs one of --requests and --step-stride")
   add_test(NAME nanoinfer_cli.answers_bad_batch COMMAND nanoinfer_cli answers --batch 0)
   set_tests_properties(nanoinfer_cli.answers_bad_batch PROPERTIES
     PASS_REGULAR_EXPRESSION "--batch needs 1 to 16, not 0")

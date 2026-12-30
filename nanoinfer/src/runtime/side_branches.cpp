@@ -54,15 +54,20 @@ std::int64_t branch_tokens(const io::RunSpec& spec, io::BranchKind kind, std::ui
          spec.side_branches.at(kind).sampling.max_new_tokens;
 }
 
+void require_branch_seed(const io::RunSpec& spec, io::BranchKind kind,
+                         std::optional<std::uint64_t> seed) {
+  if (spec.side_branches.at(kind).sampling.temperature != 0.0 && !seed) {
+    throw std::runtime_error("side branches of this kind are sampled, but the traces have no seed");
+  }
+}
+
 std::vector<Generation> decode_side_branches(model::CausalLm& model, KvCache& cache,
                                              const MainSequence& main, const io::RunSpec& spec,
                                              io::BranchKind kind, std::span<const Fork> forks,
                                              int batch) {
   if (batch < 1) throw std::invalid_argument("a batch has at least one side branch");
   const io::SideBranch& settings = spec.side_branches.at(kind);
-  if (settings.sampling.temperature != 0.0 && !main.seed) {
-    throw std::runtime_error("side branches of this kind are sampled, but the traces have no seed");
-  }
+  require_branch_seed(spec, kind, main.seed);
   std::vector<Generation> out;
   for (std::size_t first = 0; first < forks.size(); first += static_cast<std::size_t>(batch)) {
     const auto count = std::min(static_cast<std::size_t>(batch), forks.size() - first);

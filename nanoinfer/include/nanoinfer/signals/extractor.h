@@ -62,13 +62,20 @@ class TraceProbe {
   ProbeCost cost_;
 };
 
+// The side branches an extractor decodes: their kind, and the variant of the inserted string.
+struct BranchUse {
+  io::BranchKind kind = io::BranchKind::kProbe;
+  std::uint32_t variant = 0;
+};
+
 class SignalExtractor {
  public:
   virtual ~SignalExtractor() = default;
   virtual CheckpointRule checkpoints() const = 0;
   virtual bool reads_next_token_entropy() const { return false; }
-  // The most tokens one of its side branches holds (runtime::branch_tokens()); 0 if it has none.
-  virtual std::int64_t branch_tokens() const { return 0; }
+  // Every kind of side branch it may decode, so that the pass can size the KV cache and check the
+  // traces before it runs.
+  virtual std::vector<BranchUse> side_branches() const { return {}; }
   // One value per checkpoint, in order, all scores or all trial answers.
   virtual std::vector<SignalValue> extract(TraceProbe& probe,
                                            std::span<const Checkpoint> checkpoints) = 0;

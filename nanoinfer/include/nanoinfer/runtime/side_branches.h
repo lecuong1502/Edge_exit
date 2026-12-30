@@ -25,6 +25,10 @@ const std::vector<std::vector<std::int32_t>>& inserted_strings(const io::RunSpec
 // std::invalid_argument if there is no such variant.
 std::int64_t branch_tokens(const io::RunSpec& spec, io::BranchKind kind, std::uint32_t variant);
 
+// Throws std::runtime_error if branches of this kind are sampled and the trace has no seed.
+void require_branch_seed(const io::RunSpec& spec, io::BranchKind kind,
+                         std::optional<std::uint64_t> seed);
+
 // The main sequence that branches fork from, as KvCache holds it: the prompt, then output tokens.
 struct MainSequence {
   KvCache::Sequence sequence;
@@ -40,8 +44,8 @@ struct Fork {
 
 // Decodes one side branch per fork, `batch` at a time, and returns their tokens in order. The
 // batch changes no bit (T3). The cache needs `batch` free branches of branch_tokens(). Throws
-// std::invalid_argument if a fork or the batch does not fit the cache or the model, and
-// std::runtime_error if this kind is sampled but the trace has no seed.
+// std::invalid_argument if a fork or the batch does not fit the cache or the model, and as
+// require_branch_seed().
 std::vector<Generation> decode_side_branches(model::CausalLm& model, KvCache& cache,
                                              const MainSequence& main, const io::RunSpec& spec,
                                              io::BranchKind kind, std::span<const Fork> forks,

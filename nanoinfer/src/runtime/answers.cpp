@@ -85,6 +85,7 @@ void answers(const AnswersOptions& options, std::ostream& log) {
       open_traces(options.traces_dir, options.model_dir, options.max_queries, log);
   const io::RunSpec& spec = stored.spec;
   constexpr auto kKind = io::BranchKind::kExitAnswer;
+  require_branch_seed(spec, kKind, stored.set.manifest.seed);
   auto wanted = requested(options, stored);
 
   std::int64_t longest = 1, branch = 1;
@@ -96,9 +97,6 @@ void answers(const AnswersOptions& options, std::ostream& log) {
     }
   }
   const model::ModelConfig config = model::load_model_config(options.model_dir);
-  if (longest + branch > config.max_position_embeddings) {
-    throw std::runtime_error("the longest prefix and exit answer exceed the model's positions");
-  }
   const KvCacheSize kv_size{.capacity = static_cast<int>(longest),
                             .branches = options.batch,
                             .branch_capacity = static_cast<int>(branch)};

@@ -118,8 +118,9 @@ TEST_F(Answers, AnswersAtEveryNthStepCheckpoint) {
 }
 
 TEST_F(Answers, KeepsTheAnswersOfEarlierRuns) {
-  const auto o = options("cached", request(0, 5, 0));
+  auto o = options("cached", request(0, 5, 0));
   run(o);
+  o.traces_dir = f_.traces.parent_path() / "." / f_.traces.filename() / "";  // The same directory.
   EXPECT_NE(run(o).find("1 exit answers asked for, 1 of them cached"), std::string::npos);
   write_file(o.requests, request(0, 5, 0) + request(0, 2, 0));
   EXPECT_NE(run(o).find("2 exit answers asked for, 1 of them cached"), std::string::npos);

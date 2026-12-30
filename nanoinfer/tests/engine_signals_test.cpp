@@ -35,11 +35,8 @@ using nanoinfer::runtime::SignalsOptions;
 // The tokens of a sampled probe, as a method that compares trial answers stores them.
 class ProbeAnswer : public SignalExtractor {
  public:
-  explicit ProbeAnswer(const RunSpec& spec) : spec_(spec) {}
   CheckpointRule checkpoints() const override { return {.kind = CheckpointKind::kStep}; }
-  std::int64_t branch_tokens() const override {
-    return nanoinfer::runtime::branch_tokens(spec_, BranchKind::kProbe, 0);
-  }
+  std::vector<BranchUse> side_branches() const override { return {{BranchKind::kProbe, 0}}; }
   std::vector<SignalValue> extract(TraceProbe& probe,
                                    std::span<const Checkpoint> checkpoints) override {
     std::vector<Fork> forks;
@@ -48,14 +45,11 @@ class ProbeAnswer : public SignalExtractor {
     for (auto& g : probe.decode(BranchKind::kProbe, forks)) out.emplace_back(g.output_ids);
     return out;
   }
-
- private:
-  RunSpec spec_;
 };
 
 ExtractorRegistry registry() {
   ExtractorRegistry r = builtin_extractors();
-  r["probe_answer@3"] = [](const RunSpec& spec) { return std::make_unique<ProbeAnswer>(spec); };
+  r["probe_answer@3"] = [](const RunSpec&) { return std::make_unique<ProbeAnswer>(); };
   return r;
 }
 
@@ -276,6 +270,8 @@ TEST_F(Signals, RefusesWhatItCannotComputeBeforeWritingAnything) {
   EXPECT_NE(error_of(o).find("twice"), std::string::npos);
   o.extractors = {};
   EXPECT_NE(error_of(o).find("nothing to compute"), std::string::npos);
+  f_ = write_fake_traces("engine_signals_no_seed", {}, std::nullopt);
+  EXPECT_NE(error_of(options("refused")).find("the traces have no seed"), std::string::npos);
   o = options("refused");
   o.batch = 17;
   EXPECT_NE(error_of(o).find("1 to 16"), std::string::npos);

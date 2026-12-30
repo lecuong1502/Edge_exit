@@ -69,6 +69,7 @@ def summarize(labels: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
     return {
         "queries": len({x["query_id"] for x in labels}),
         "labels": len(labels),
+        "exit_suffix_ids": sorted({x["exit_suffix_id"] for x in labels}),
         "correct": sum(x["correct"] for x in labels),
         "no_answer": sum(x["answer"] is None for x in labels),
         "grading_errors": sum(x["grading_error"] is not None for x in labels),

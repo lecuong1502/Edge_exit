@@ -66,14 +66,15 @@ constexpr std::string_view kUsage =
     "                          output\n"
     "  --no-cuda-graphs        as for generate\n"
     "\n"
-    "answers --traces <dir> --model <dir> --out <dir> (--requests <file> | --steps <n>) [options]\n"
+    "answers --traces <dir> --model <dir> --out <dir> (--requests <file> | --step-stride <n>)\n"
+    "        [options]\n"
     "  --out <dir>             where to write answers.jsonl; answers that are there already are\n"
     "                          kept, and not generated again\n"
     "  --requests <file>       JSON lines of query_id, position, and exit_suffix_id\n"
-    "  --steps <n>             instead: at the first step checkpoint of each trace and every n-th\n"
+    "  --step-stride <n>       instead: at the first step checkpoint of each trace and every n-th\n"
     "                          after it, for correctness labels\n"
-    "  --exit-suffix <n>       with --steps: the exit suffix's variant (default 0)\n"
-    "  --max-queries <n>       with --steps: only the first n traces\n"
+    "  --exit-suffix <n>       with --step-stride: the exit suffix's variant (default 0)\n"
+    "  --max-queries <n>       with --step-stride: only the first n traces\n"
     "  --batch, --no-cuda-graphs, --traces, --model    as for signals\n";
 
 class UsageError : public std::runtime_error {
@@ -194,7 +195,7 @@ int cmd_answers(std::span<char*> args) {
     if (take_stored_traces_option(o, option, value)) return true;
     if (option == "--requests") {
       o.requests = value();
-    } else if (option == "--steps") {
+    } else if (option == "--step-stride") {
       o.step_stride = parse_int(option, value());
     } else if (option == "--exit-suffix") {
       const std::int64_t n = parse_int(option, value());
@@ -207,9 +208,9 @@ int cmd_answers(std::span<char*> args) {
   });
   require_directories(o, "answers");
   if (o.requests.empty() == !o.step_stride) {
-    throw UsageError("answers needs one of --requests and --steps");
+    throw UsageError("answers needs one of --requests and --step-stride");
   }
-  if (suffix && !o.step_stride) throw UsageError("--exit-suffix goes with --steps");
+  if (suffix && !o.step_stride) throw UsageError("--exit-suffix goes with --step-stride");
   o.exit_suffix_id = suffix.value_or(0);
   nanoinfer::runtime::answers(o, std::cerr);
   return 0;

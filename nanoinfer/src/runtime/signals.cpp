@@ -208,10 +208,10 @@ void signals(const SignalsOptions& options, std::ostream& log,
 
   std::int64_t branch = 0;
   for (const NamedExtractor& e : extractors) {
-    branch = std::max(branch, e.extractor->branch_tokens());
-  }
-  if (longest + branch > config.max_position_embeddings) {
-    throw std::runtime_error("the longest trace and side branch exceed the model's positions");
+    for (const signals::BranchUse& use : e.extractor->side_branches()) {
+      require_branch_seed(spec, use.kind, stored.set.manifest.seed);
+      branch = std::max(branch, branch_tokens(spec, use.kind, use.variant));
+    }
   }
   const KvCacheSize kv_size{.capacity = static_cast<int>(longest),
                             .branches = branch > 0 ? options.batch : 0,
@@ -228,7 +228,9 @@ void signals(const SignalsOptions& options, std::ostream& log,
   for (const int layer : layers) binaries.push_back(hidden_file(layer));
   const bool may_resume = layers.empty();
   // The output directory's own checks, before the half minute of hashing the weights below.
-  io::OutputDir::check(options.out_dir, files, may_resume);
+  std::vector<std::string> all_files = files;
+  all_files.insert(all_files.end(), binaries.begin(), binaries.end());
+  io::OutputDir::check(options.out_dir, all_files, may_resume);
   const io::TracesManifest manifest = derived_manifest(stored, options.model_dir, log);
   std::vector<std::uint32_t> query_ids;
   for (const io::TraceRecord& t : stored.set.traces) query_ids.push_back(t.query_id);

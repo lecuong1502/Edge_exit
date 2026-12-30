@@ -108,6 +108,7 @@ def test_labels_each_exit_answer_with_its_suffix_in_front(tok, make):
     assert [x["answer"] for x in labels] == ["4", "4", "5", None, "B"]
     assert labels[0]["seed"] == 7
     s = summarize(labels)
+    assert s["exit_suffix_ids"] == [0, 1]
     assert (s["labels"], s["correct"], s["no_answer"], s["max_tokens"]) == (5, 3, 1, 1)
 
 

@@ -34,7 +34,7 @@ struct SignalsOptions {
 // gives the same bytes. An interrupted run resumes as `nanoinfer generate` does, unless it stores
 // hidden states.
 //
-// Throws, before the weights are hashed or loaded, if the options, the traces, or the model do not
+// Throws, before the weights are uploaded, if the options, the traces, or the model do not
 // fit each other or the device.
 void signals(const SignalsOptions& options, std::ostream& log,
              const signals::ExtractorRegistry& registry = signals::builtin_extractors());

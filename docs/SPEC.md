@@ -129,7 +129,7 @@ The LM head stays BF16, as the builder's example recipes leave it (below). Its d
   - A graph holds device pointers: the weights, the buffers, and the KV cache. Token IDs, positions, and where each row's sequence is are copied to the device before each launch, so one graph serves any tokens. A forward pass on another `KvCache` drops the graphs and captures new ones.
   - Attention's grid covers the bucket, and blocks past a row's position do nothing (§4.7), so a graph gives the bits of launching each kernel directly. `CausalLm::Launch::kDirect` and `nanoinfer generate --no-cuda-graphs` launch each kernel; tests compare the two bit for bit.
   - Outside the graphs, launched directly at every step: the LM head, `softmax_entropy`, `sample`, and `logit_hash`, and the copies of inputs and results. The probes of the signal pass (#24) use only these. The kernels of hidden-state probes (#29), which do not exist yet, must also run outside the forward graphs, so that phase timing (§6.7) can give their time to the probe and answer phases.
-- Static batch (`nanoinfer/runtime/decode.h`, #11): a fixed set of up to 16 main sequences, each with its own prompt, sampling settings, and sampler key, runs until its last sequence finishes.
+- Static batch (`nanoinfer/runtime/decode.h`, #11): a fixed set of up to 16 sequences, main sequences or side branches, each with its own prompt, sampling settings, and sampler key, runs until its last sequence finishes.
   - Each prompt is prefilled on its own, in calls of up to 16 positions.
   - Each decode step then runs one token of every sequence still going, each at its own position, as the rows of one forward pass. A sequence that finishes leaves the rows, and the batch does not refill its slot (no continuous batching).
   - Batch 1 is the same code with one slot, so a sequence gets the same logits, tokens, and logprobs whatever its batch (T3).
@@ -235,8 +235,8 @@ All CLIs take a config file plus overrides, and write outputs together with a ma
 | Command | Input | Output |
 |---|---|---|
 | `nanoinfer generate --spec <runspec> --precision <code> --batch <B> --out <dir>` | run spec, checkpoint | `traces.jsonl` + manifest (#14; details below) |
-| `nanoinfer signals --traces <dir> --model <dir> --extractors <list> --out <dir>` | traces, checkpoint | signals directory (§6.4) + manifest (#24; details below) |
-| `nanoinfer answers --traces <dir> --model <dir> (--requests <file> \| --steps <n>) --out <dir>` | traces, checkpoint, (query, position, suffix) requests | `answers.jsonl` (cached by key) + manifest (§6.6, #24; details below) |
+| `nanoinfer signals --traces <dir> --model <dir> --extractors <list> --out <dir>` | traces, model | signals directory (§6.4) + manifest (#24; details below) |
+| `nanoinfer answers --traces <dir> --model <dir> (--requests <file> \| --step-stride <n>) --out <dir>` | traces, model, (query, position, suffix) requests | `answers.jsonl` (cached by key) + manifest (§6.6, #24; details below) |
 | `nanoinfer run --spec <runspec> --method <name> --config <cfg> --out <dir>` | run spec, method config | per-query outputs + `measurements.jsonl` |
 | `edgeexit-replay --signals <dir> --rules <sweep.json> --out <dir>` | signals, rules file (§6.5) | `decisions.jsonl`, `configs.jsonl` + manifest (§6.5) |
 | `python -m edgeexit.runspec build --model <name> --benchmark <name> \| --all [--replace]`; `python -m edgeexit.runspec check <dir>...` | `configs/` (named model and benchmark, not a single file) | `data/runspecs/<model>/<benchmark>/` + manifest; T6 result |
@@ -286,7 +286,7 @@ All of these checks and the memory check (§4.5) run in milliseconds, before the
 - `signals --extractors <name@version>,...` runs each trace through the model again and computes the extractors' signals. `--max-queries <n>` takes the first n traces. An interrupted pass resumes as `generate` does.
 - `signals --hidden-layers <k>,... --hidden-at <rule>`, with or without extractors, also stores hidden states (§6.4). The rule is `step`, `every_token`, `every_n:<n>`, `cue:<cue set>` (before the cue), or `after_cue:<cue set>`. It refuses traces whose split is not `dev` or `train` (ADR-0005). Such a pass cannot be resumed.
 - `answers --requests <file>` generates the exit answer of each distinct key in a JSONL file of `query_id`, `position`, and `exit_suffix_id`. It refuses a query without a trace and a position after `last_exit_pos` (§6.4).
-- `answers --steps <n> [--exit-suffix <variant>] [--max-queries <n>]` asks instead for the first `step` checkpoint of each trace and every n-th after it, for correctness labels (§6.6).
+- `answers --step-stride <n> [--exit-suffix <variant>] [--max-queries <n>]` asks instead for the first `step` checkpoint of each trace and every n-th after it, for correctness labels (§6.6).
 - The output directory of `answers` is its cache. A run generates only the keys that the directory lacks, and adds them. It refuses a directory made with other traces, settings, engine commit, or device. An interrupted run keeps the batches it finished.
 
 ---
@@ -433,9 +433,11 @@ EAT's paper and code differ (`research/core-papers.md`). The paper's rule is `fr
 ### 6.6 Exit answers and correctness labels
 **Exit answers.** `nanoinfer answers` (§5, #24) writes `answers.jsonl` and a manifest of kind `answers`. One record per answer, in increasing order of its key: `query_id`, `seed`, `position` (the output tokens kept, §6.4), `exit_suffix_id` (the variant in `exit_suffixes`), `output_ids` (what follows the exit suffix, ending with the EOS token if there was one), and `finish_reason` (eos | max_tokens). The key is (`query_id`, `position`, `exit_suffix_id`): one directory holds the answers for one traces directory, so one seed. The bytes depend only on the keys, not on the runs that added them. Answers use the run spec's `exit_answer` settings. Adding answers changes the manifest, so what was graded from the smaller directory no longer matches it.
 
-**Correctness labels** are used for calibration analysis (AUROC, ECE) and for exit regret. An exit answer is generated and graded at every `step` checkpoint of the eval traces, possibly with a stride (`nanoinfer answers --steps`). The stride is fixed after the pilot measures the cost (§11, §12).
+**Correctness labels** are used for calibration analysis (AUROC, ECE) and for exit regret. An exit answer is generated and graded at every `step` checkpoint of the eval traces, possibly with a stride (`nanoinfer answers --step-stride`). The stride is fixed after the pilot measures the cost (§11, §12).
 
-`python -m edgeexit.eval.labels` grades an answers directory into a new run directory `data/labels/<run-id>/`, without a `manifest.json` (as for grades, §6.10):
+Keep the answers for labels in a directory of their own, one per stride and exit suffix. An answers directory does not record why each answer was asked for, and answers at the exits of replay, which are not all `step` checkpoints, would bias the labels.
+
+`python -m edgeexit.eval.labels` grades every answer of an answers directory into a new run directory `data/labels/<run-id>/`, without a `manifest.json` (as for grades, §6.10):
 - `labels.jsonl`: one record per exit answer: its key and `seed`, `answer`, `answer_method`, `correct`, `grading_error`, `answer_tokens`, `finish_reason`.
 - `results.json`: the inputs with their manifests' SHA-256, the SHA-256 of `labels.jsonl`, the commit, the library versions, and the summary.
 
@@ -651,7 +653,7 @@ Methods without reference code are marked "reimplemented from paper", with every
   - `ModelGolden.SampledSideBranchesGetTheSameTokensAtBatchOneAndFour`: on the real weights of every main-matrix model at every precision, the sampled tokens and logprobs of four side branches decoded together are those of each decoded alone.
   - `SideBranches.GetTheTokensOfAnOrdinarySequenceAtEveryBatchSize`: on a tiny random model, greedy and sampled branches at batch 1, 4, 7, and 16 give the tokens and logprobs of the same tokens in a main sequence.
   - `Signals.ASecondPassGivesTheSameBytesAtEveryBatchWithOrWithoutCudaGraphs`, and the same for `Answers`: the files are the same bytes.
-- On the real model, run `nanoinfer answers --steps <n>` over the same traces at two values of `--batch`, and compare the two `answers.jsonl` files with `cmp`; likewise two passes of `nanoinfer signals`.
+- On the real model, run `nanoinfer answers --step-stride <n>` over the same traces at two values of `--batch`, and compare the two `answers.jsonl` files with `cmp`; likewise two passes of `nanoinfer signals`.
 
 **T9 in practice** (#13).
 - Unit tests:

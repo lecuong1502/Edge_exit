@@ -55,8 +55,7 @@ void check_same_manifest(const fs::path& path, const ManifestText& want,
   if (const std::string text = want(created_at, files); left != text) {
     throw std::runtime_error(path.parent_path().string() + " " + what + " with another " +
                              first_difference(left, text) +
-                             ": resume it with the settings it was started with, or use another "
-                             "directory");
+                             ": use the settings it was started with, or another directory");
   }
 }
 
