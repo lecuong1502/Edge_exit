@@ -66,6 +66,27 @@ def tokens_containing(table: TokenTable, text: str) -> list[int]:
     return [i for i, t in enumerate(table.texts) if t is not None and text in t]
 
 
+def brace_tokens(table: TokenTable) -> list[list[int | bool]]:
+    """How each ordinary token that holds a brace changes the brace depth: ``[id, low, net, keep]``.
+
+    ``low`` is the lowest depth within the token, relative to the depth before it, and ``net`` the
+    depth after it. So the token that closes a box is the first one with depth + low < 0, counting
+    from inside the box. ``keep`` says that such a token holds text of the answer before its last
+    closing brace, such as ``)}``. Every brace counts, escaped or not, as in the Dynasor code.
+    """
+    rows: list[list[int | bool]] = []
+    for i, text in enumerate(table.texts):
+        if text is None or not ("{" in text or "}" in text):
+            continue
+        depth = low = 0
+        for c in text:
+            depth += (c == "{") - (c == "}")
+            low = min(low, depth)
+        before, close, _ = text.rpartition("}")
+        rows.append([i, low, depth, bool(close and before.strip("{} \t\r\n"))])
+    return rows
+
+
 def _normalize_word(token_text: str) -> str:
     return token_text.strip().rstrip(_TRAILING_PUNCTUATION)
 

@@ -36,6 +36,13 @@ exit_suffixes:
     text: "\n</think>\n\n---\n\n### Final Answer\n\n$$\n\\boxed{"
     source: ROM paper appendix and configs/eval.yaml
 
+# What a run spec built with --prompt-variant ends every prompt with. If the chat template already
+# opens the think block, the text's own "<think>\n" is left out.
+prompt_variants:
+  - name: nothinking
+    text: "<think>\nOkay, I think I have finished thinking.\n</think>\n\n"
+    source: "NoThinking, arXiv:2504.09858, section 3.1; the blank line after </think> is ours"
+
 answer_delimiters:
   - name: boxed_open
     text: "\\boxed{"

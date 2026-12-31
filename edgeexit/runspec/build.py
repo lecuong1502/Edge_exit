@@ -26,6 +26,7 @@ from edgeexit.runspec.benchmarks import Query
 from edgeexit.runspec.config import BenchmarkConfig, InsertedString, ModelConfig, RunSpecConfig
 from edgeexit.runspec.patterns import (
     TokenTable,
+    brace_tokens,
     cue_patterns,
     encode,
     string_alternatives,
@@ -37,6 +38,7 @@ if TYPE_CHECKING:
 
 HEADER_FILE = "runspec.json"
 QUERIES_FILE = "queries.jsonl"
+THINK_OPEN = "<think>\n"
 MAX_QUERY_ID = 2**32 - 1  # query_id is the u32 counter word of the Philox key (SPEC §4.3)
 
 
@@ -50,6 +52,7 @@ class RunSpecInputs:
     cfg: RunSpecConfig
     queries: Sequence[Query]
     eos_ids: Sequence[int]
+    variant: InsertedString | None = None  # Text that ends every prompt (config prompt_variants).
 
     def sources(self) -> list[dict[str, Any]]:
         """The pinned Hub sources, for the manifest."""
@@ -64,15 +67,24 @@ class RunSpecInputs:
         ]
 
     def rendered_prompt(self, query: Query) -> str:
-        return self.tok.apply_chat_template(
+        prompt = self.tok.apply_chat_template(
             self.model.messages(query.prompt),
             tokenize=False,
             add_generation_prompt=True,
             **self.model.template_kwargs,
         )
+        if self.variant is None:
+            return prompt
+        # The template may have opened the think block already.
+        return prompt.removesuffix(THINK_OPEN) + self.variant.text
 
     def prompt_ids(self, query: Query) -> list[int]:
-        """HF's own path: render the chat template and tokenize it in one call."""
+        """HF's own path: render the chat template and tokenize it in one call.
+
+        A prompt variant is no part of the template, so its prompt is tokenized after rendering.
+        """
+        if self.variant is not None:
+            return encode(self.tok, self.rendered_prompt(query))
         return list(
             self.tok.apply_chat_template(
                 self.model.messages(query.prompt),
@@ -142,6 +154,7 @@ def build_runspec(inputs: RunSpecInputs) -> RunSpec:
         "eos_ids": list(inputs.eos_ids),
         "think_end_ids": string_alternatives(tok, cfg.think_end),
         "step_boundary_ids": tokens_containing(table, cfg.step_boundary),
+        "brace_tokens": brace_tokens(table),
         "cue_ids": {c.name: cue_patterns(tok, table, c) for c in cfg.cues},
         "cue_sets": cfg.cue_sets,
         "probe_prompts": _tokenized(tok, cfg.probe_prompts),
@@ -154,6 +167,9 @@ def build_runspec(inputs: RunSpecInputs) -> RunSpec:
         | {name: kind.sampling.as_dict() for name, kind in cfg.branch_kinds.items()},
         "branch_kind_codes": {name: kind.code for name, kind in cfg.branch_kinds.items()},
     }
+    if inputs.variant is not None:
+        v = inputs.variant
+        header["prompt_variant"] = {"name": v.name, "text": v.text, "source": v.source}
     records = [
         {
             "query_id": i,

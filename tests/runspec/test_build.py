@@ -1,6 +1,7 @@
 """Run-spec builder, reader, and the T6 check, on a tokenizer trained in-process."""
 
 import json
+from dataclasses import replace
 
 import pytest
 
@@ -186,3 +187,35 @@ def test_t6_reports_any_changed_global_id_field(spec, inputs, field):
         value.append([9, 9] if field == "think_end_ids" else 9)
     problems = check_runspec(edited, inputs)
     assert any(field in p for p in problems), problems
+
+
+def test_brace_tokens_find_the_end_of_a_boxed_answer(spec, tok):
+    braces = {i: (low, net) for i, low, net, _ in spec.header["brace_tokens"]}
+    ids = tok("\\frac{1}{2}} is it", add_special_tokens=False)["input_ids"]
+    depth, end = 0, None
+    for n, i in enumerate(ids):
+        low, net = braces.get(i, (0, 0))
+        if depth + low < 0:
+            end = n
+            break
+        depth += net
+    assert tok.decode(ids[: end + 1]).startswith("\\frac{1}{2}}")
+    assert not tok.decode(ids[:end]).startswith("\\frac{1}{2}}")
+
+
+@pytest.mark.parametrize("opened", [True, False], ids=["template opens <think>", "model opens it"])
+def test_nothinking_closes_an_empty_think_block_in_the_prompt(inputs, spec, opened):
+    variant = load_runspec_config().prompt_variants["nothinking"]
+    model = replace(MODEL, template_kwargs={"think": opened})
+    changed = replace(inputs, model=model, variant=variant)
+    nothinking = build_runspec(changed)
+    text = inputs.tok.decode(nothinking.queries[0]["prompt_ids"])
+    assert text.endswith(
+        "<|assistant|><think>\nOkay, I think I have finished thinking.\n</think>\n\n"
+    )
+    assert text.count("<think>") == 1
+    assert nothinking.header["prompt_variant"]["name"] == "nothinking"
+    assert check_runspec(nothinking, changed) == []
+    # An ordinary run spec does not name a variant, and is not taken for one.
+    assert "prompt_variant" not in spec.header
+    assert any("prompt_variant" in p for p in check_runspec(nothinking, inputs))

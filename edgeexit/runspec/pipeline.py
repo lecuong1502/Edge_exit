@@ -21,8 +21,8 @@ if TYPE_CHECKING:
 RUNSPEC_ROOT = DATA_DIR / "runspecs"
 
 
-def default_output_dir(model_name: str, benchmark: str) -> Path:
-    return RUNSPEC_ROOT / model_name / benchmark
+def default_output_dir(model_name: str, benchmark: str, variant: str | None = None) -> Path:
+    return RUNSPEC_ROOT / model_name / (f"{benchmark}-{variant}" if variant else benchmark)
 
 
 def load_tokenizer(model: ModelConfig) -> PreTrainedTokenizerBase:
@@ -39,21 +39,24 @@ def eos_ids(model: ModelConfig) -> list[int]:
     return [eos] if isinstance(eos, int) else list(eos)
 
 
-def load_inputs(model_name: str, benchmark: str) -> RunSpecInputs:
+def load_inputs(model_name: str, benchmark: str, variant: str | None = None) -> RunSpecInputs:
     """Fetch the tokenizer, EOS IDs, and benchmark queries at their pinned revisions."""
     model = load_model(model_name)
     bench = load_benchmarks()[benchmark]
+    cfg = load_runspec_config()
     return RunSpecInputs(
         tok=load_tokenizer(model),
         model=model,
         bench=bench,
-        cfg=load_runspec_config(),
+        cfg=cfg,
         queries=read_queries(bench, fetch(bench)),
         eos_ids=eos_ids(model),
+        variant=cfg.prompt_variants[variant] if variant else None,
     )
 
 
 def check(directory: str | Path) -> list[str]:
     """T6 on a written run spec: fetch its inputs again and compare."""
     spec = read_runspec(directory)
-    return check_runspec(spec, load_inputs(spec.model["name"], spec.benchmark["name"]))
+    variant = spec.header.get("prompt_variant", {}).get("name")
+    return check_runspec(spec, load_inputs(spec.model["name"], spec.benchmark["name"], variant))
