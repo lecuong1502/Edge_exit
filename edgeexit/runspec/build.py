@@ -39,6 +39,7 @@ if TYPE_CHECKING:
 HEADER_FILE = "runspec.json"
 QUERIES_FILE = "queries.jsonl"
 THINK_OPEN = "<think>\n"
+ADDED_FIELDS = ("brace_tokens",)  # Absent in run specs from before issue #25.
 MAX_QUERY_ID = 2**32 - 1  # query_id is the u32 counter word of the Philox key (SPEC §4.3)
 
 
@@ -249,12 +250,15 @@ def check_runspec(spec: RunSpec, inputs: RunSpecInputs) -> list[str]:
     - Each record's ``prompt_ids`` decode back to exactly the rendered chat-template text, so
       tokenization lost or added nothing (for example a doubled BOS).
 
+    A field that the run spec is too old to have (``ADDED_FIELDS``) is no problem.
     Both use HF's own tokenizer and template, so T6 cannot catch a bug inside HF itself.
     Returns one line per problem; an empty list means T6 passes.
     """
     problems = []
     fresh = build_runspec(inputs)
     for key in sorted(set(spec.header) | set(fresh.header)):
+        if key in ADDED_FIELDS and key not in spec.header:
+            continue
         if _as_json(spec.header.get(key)) != _as_json(fresh.header.get(key)):
             problems.append(f"runspec.json {key} differs from a fresh build")
     if len(spec.queries) != len(fresh.queries):

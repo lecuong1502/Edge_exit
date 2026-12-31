@@ -44,7 +44,9 @@ struct Query {
 struct BraceToken {
   std::int64_t low = 0;  // The lowest depth within the token, relative to the depth before it.
   std::int64_t net = 0;  // The depth after it, relative to the same.
-  bool keep = false;     // If it closes a box, it also holds text of the answer, such as ")}".
+  // Set if it may hold text of the answer that it closes, as ")}" does: the token that stands for
+  // it and every other with the same text, such as ")}.".
+  std::optional<std::int32_t> keep = std::nullopt;
 };
 using BraceTokens = std::map<std::int32_t, BraceToken>;
 
@@ -67,6 +69,7 @@ struct RunSpec {
   std::optional<BraceTokens> brace_tokens;
   // The strings a side branch starts with. The index is the string's variant.
   std::vector<std::vector<std::int32_t>> probe_prompts;
+  std::vector<std::string> probe_prompt_names;  // By variant.
   std::vector<std::vector<std::int32_t>> exit_suffixes;
   std::map<BranchKind, SideBranch> side_branches;  // Every kind.
   std::vector<Query> queries;                      // In file order.

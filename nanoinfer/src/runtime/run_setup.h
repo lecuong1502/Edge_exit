@@ -46,7 +46,8 @@ std::map<std::string, std::string> checkpoint_sha256(const std::filesystem::path
 // The device the run uses (docs/SPEC.md §6.1): CUDA device 0.
 io::DeviceRecord device_record();
 
-// Stored traces, with the run spec they were made from.
+// Stored traces, and the run spec to use with them: their own, or the one given in its place. The
+// inputs of `set.manifest` name the one used.
 struct StoredTraces {
   std::filesystem::path dir;
   io::TraceSet set;

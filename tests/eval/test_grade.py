@@ -10,7 +10,7 @@ from tiny_tokenizer import tiny_tokenizer  # noqa: E402
 
 from edgeexit.eval.__main__ import main  # noqa: E402
 from edgeexit.eval.grade import detokenize, grade_traces, split_text, summarize  # noqa: E402
-from edgeexit.manifest import ManifestError, new_manifest, write_manifest  # noqa: E402
+from edgeexit.manifest import ManifestError, new_manifest, read_manifest, write_manifest  # noqa: E402
 
 QUERIES = [
     {"query_id": 0, "source_id": "a", "prompt_ids": [1], "gold_answer": "4", "meta": {}},
@@ -133,6 +133,18 @@ def test_a_correct_answer_that_is_never_committed_to_is_overthinking(tok, make):
     first = grade_traces(spec, [d], tok)[0]
     assert first["answer"] is None and not first["correct"]
     assert first["overthinking_stated"]
+
+
+def test_a_run_of_closed_think_blocks_writes_only_final_text(tok, make):
+    spec, traces = make
+    header = json.loads((spec / "runspec.json").read_text())
+    header["prompt_variant"] = {"name": "nothinking"}
+    (spec / "runspec.json").write_text(json.dumps(header))
+    manifest = read_manifest(spec, verify_files=False)
+    write_manifest(spec, manifest, files=["runspec.json", "queries.jsonl"], replace=True)
+    d = traces("nt", 7, [CUT_OFF, CUT_OFF], finish="max_tokens")
+    first = grade_traces(spec, [d], tok)[0]
+    assert (first["answer"], first["correct"]) == ("4", True)
 
 
 def test_refuses_traces_that_do_not_belong_together(tok, make):

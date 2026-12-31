@@ -73,6 +73,7 @@ TEST(RunSpec, ReadsTheCheckpointTokensAndTheSideBranches) {
   EXPECT_EQ(s.cue_sets.at("deer"), (Spellings{{30}, {31}}));
   EXPECT_EQ(s.cue_sets.at("lynx"), (Spellings{{32}, {33, 34}, {30}, {31}}));
   EXPECT_EQ(s.probe_prompts, (Spellings{{40, 41}, {42}, {43, 44}}));
+  EXPECT_EQ(s.probe_prompt_names, (std::vector<std::string>{"a", "b", "dynasor.probe"}));
   EXPECT_EQ(s.exit_suffixes, (Spellings{{5, 50}, {5, 51, 52}}));
   EXPECT_EQ(s.side_branches.at(BranchKind::kTrialAnswer).code, 1u);
   EXPECT_EQ(s.side_branches.at(BranchKind::kProbe).code, 2u);
@@ -100,7 +101,8 @@ TEST(RunSpec, ReadsTheBraceTokensIfThereAreAny) {
   EXPECT_EQ(s.brace_tokens->size(), 3u);
   EXPECT_EQ(s.brace_tokens->at(46).net, 1);
   EXPECT_EQ(s.brace_tokens->at(47).low, -1);
-  EXPECT_TRUE(s.brace_tokens->at(47).keep);
+  EXPECT_EQ(s.brace_tokens->at(47).keep, 47);
+  EXPECT_EQ(s.brace_tokens->at(45).keep, std::nullopt);
   FakeRunSpec f;
   const std::string name = "\"brace_tokens\"";
   f.branches.replace(f.branches.find(name), name.size(), "\"unknown\"");

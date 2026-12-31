@@ -106,15 +106,19 @@ void read_branches(const JsonValue& spec, RunSpec& out) {
     out.brace_tokens.emplace();
     for (const JsonValue& row : braces->elements()) {
       const auto id = row[0].as_int64();
-      const BraceToken t{
-          .low = row[1].as_int64(), .net = row[2].as_int64(), .keep = row[3].as_bool()};
-      if (id < 0 || id >= out.vocab_size || t.low > 0 || t.low > t.net) {
+      BraceToken t{.low = row[1].as_int64(), .net = row[2].as_int64()};
+      const std::int64_t keep = row[3].is_null() ? -1 : row[3].as_int64();
+      if (keep >= 0) t.keep = static_cast<std::int32_t>(keep);
+      if (id < 0 || keep >= out.vocab_size || id >= out.vocab_size || t.low > 0 || t.low > t.net) {
         throw std::runtime_error(row.path() + ": not a brace token");
       }
       out.brace_tokens->emplace(static_cast<std::int32_t>(id), t);
     }
   }
   out.probe_prompts = inserted(spec.at("probe_prompts"), out.vocab_size);
+  for (const JsonValue& v : spec.at("probe_prompts").elements()) {
+    out.probe_prompt_names.emplace_back(v.at("name").as_string());
+  }
   out.exit_suffixes = inserted(spec.at("exit_suffixes"), out.vocab_size);
   for (const auto& [kind, name] :
        {std::pair{BranchKind::kTrialAnswer, "trial_answer"}, std::pair{BranchKind::kProbe, "probe"},

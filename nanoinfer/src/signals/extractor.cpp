@@ -1,5 +1,6 @@
 #include "nanoinfer/signals/extractor.h"
 
+#include <algorithm>
 #include <cmath>
 #include <stdexcept>
 #include <utility>
@@ -23,22 +24,19 @@ class NextTokenEntropy : public SignalExtractor {
   }
 };
 
-// The variant of "dynasor.probe" in probe_prompts, whose entries are never reordered
-// (configs/runspec.yaml). It ends in "\\boxed{".
-constexpr std::uint32_t kDynasorProbe = 2;
-
 class AnswerStability : public SignalExtractor {
  public:
-  AnswerStability(io::BraceTokens braces, std::int64_t n) : braces_(std::move(braces)), n_(n) {}
+  AnswerStability(io::BraceTokens braces, std::uint32_t prompt, std::int64_t n)
+      : braces_(std::move(braces)), prompt_(prompt), n_(n) {}
   CheckpointRule checkpoints() const override { return {.kind = CheckpointKind::kEveryN, .n = n_}; }
   std::vector<BranchUse> side_branches() const override {
-    return {{io::BranchKind::kTrialAnswer, kDynasorProbe}};
+    return {{io::BranchKind::kTrialAnswer, prompt_}};
   }
   std::vector<SignalValue> extract(TraceProbe& probe,
                                    std::span<const Checkpoint> checkpoints) override {
     std::vector<runtime::Fork> forks;
     for (const Checkpoint& c : checkpoints) {
-      forks.push_back({.position = c.position, .variant = kDynasorProbe});
+      forks.push_back({.position = c.position, .variant = prompt_});
     }
     const auto closed = [this](std::span<const std::int32_t> ids) {
       return box_end(braces_, ids).has_value();
@@ -52,6 +50,7 @@ class AnswerStability : public SignalExtractor {
 
  private:
   io::BraceTokens braces_;
+  std::uint32_t prompt_;  // Its variant.
   std::int64_t n_;
 };
 
@@ -87,10 +86,13 @@ std::unique_ptr<SignalExtractor> answer_stability(const io::RunSpec& spec, std::
         "the run spec has no brace_tokens, which tell where an answer ends; build a new one with "
         "`python -m edgeexit.runspec build --out <dir>` and pass it with --spec");
   }
-  if (spec.probe_prompts.size() <= kDynasorProbe) {
-    throw std::invalid_argument("the run spec has no Dynasor probe prompt");
+  const auto& names = spec.probe_prompt_names;
+  const auto prompt = std::ranges::find(names, "dynasor.probe");  // It ends in "\\boxed{".
+  if (prompt == names.end()) {
+    throw std::invalid_argument("the run spec has no probe prompt 'dynasor.probe'");
   }
-  return std::make_unique<AnswerStability>(*spec.brace_tokens, n);
+  return std::make_unique<AnswerStability>(*spec.brace_tokens,
+                                           static_cast<std::uint32_t>(prompt - names.begin()), n);
 }
 
 const ExtractorRegistry& builtin_extractors() {

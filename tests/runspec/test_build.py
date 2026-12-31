@@ -219,3 +219,10 @@ def test_nothinking_closes_an_empty_think_block_in_the_prompt(inputs, spec, open
     # An ordinary run spec does not name a variant, and is not taken for one.
     assert "prompt_variant" not in spec.header
     assert any("prompt_variant" in p for p in check_runspec(nothinking, inputs))
+
+
+def test_t6_passes_on_a_run_spec_from_before_a_field_was_added(spec, inputs):
+    old = replace(spec, header={k: v for k, v in spec.header.items() if k != "brace_tokens"})
+    assert check_runspec(old, inputs) == []
+    wrong = replace(spec, header={**spec.header, "brace_tokens": []})
+    assert any("brace_tokens" in p for p in check_runspec(wrong, inputs))

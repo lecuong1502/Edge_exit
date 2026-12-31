@@ -163,7 +163,7 @@ TEST_F(Signals, AnswerStabilityStoresTheBoxedAnswerOfAGreedyProbe) {
   FakeRunSpec spec;
   std::string braces = "\"brace_tokens\": [";
   for (int id = 50; id < 100; ++id) {
-    braces += (id == 50 ? "[" : ", [") + std::to_string(id) + ", -1, -1, false]";
+    braces += (id == 50 ? "[" : ", [") + std::to_string(id) + ", -1, -1, null]";
   }
   const auto from = spec.branches.find("\"brace_tokens\"");
   spec.branches.replace(from, spec.branches.find("]]", from) + 2 - from, braces + "]");

@@ -66,15 +66,18 @@ def tokens_containing(table: TokenTable, text: str) -> list[int]:
     return [i for i, t in enumerate(table.texts) if t is not None and text in t]
 
 
-def brace_tokens(table: TokenTable) -> list[list[int | bool]]:
+def brace_tokens(table: TokenTable) -> list[list[int | None]]:
     """How each ordinary token that holds a brace changes the brace depth: ``[id, low, net, keep]``.
 
     ``low`` is the lowest depth within the token, relative to the depth before it, and ``net`` the
     depth after it. So the token that closes a box is the first one with depth + low < 0, counting
-    from inside the box. ``keep`` says that such a token holds text of the answer before its last
-    closing brace, such as ``)}``. Every brace counts, escaped or not, as in the Dynasor code.
+    from inside the box. ``keep`` is null unless the token holds other text before its last
+    closing brace, as ``)}`` does, so that the answer could lose text with it. Then it is the first
+    token with the same text up to that brace, so that ``)}`` and ``)}.`` give the same answer.
+    Every brace counts, escaped or not, as in the Dynasor code.
     """
-    rows: list[list[int | bool]] = []
+    rows: list[list[int | None]] = []
+    first: dict[str, int] = {}  # By the text up to the last closing brace.
     for i, text in enumerate(table.texts):
         if text is None or not ("{" in text or "}" in text):
             continue
@@ -83,7 +86,8 @@ def brace_tokens(table: TokenTable) -> list[list[int | bool]]:
             depth += (c == "{") - (c == "}")
             low = min(low, depth)
         before, close, _ = text.rpartition("}")
-        rows.append([i, low, depth, bool(close and before.strip("{} \t\r\n"))])
+        keep = first.setdefault(before, i) if close and before.strip("{} \t\r\n") else None
+        rows.append([i, low, depth, keep])
     return rows
 
 

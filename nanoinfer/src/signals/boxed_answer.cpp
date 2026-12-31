@@ -18,8 +18,11 @@ std::vector<std::int32_t> boxed_answer(const io::BraceTokens& braces,
                                        std::span<const std::int32_t> ids) {
   const std::optional<std::size_t> end = box_end(braces, ids);
   if (!end) return {};
-  const bool keep = braces.at(ids[*end - 1]).keep;
-  return {ids.begin(), ids.begin() + static_cast<std::ptrdiff_t>(*end - (keep ? 0 : 1))};
+  std::vector<std::int32_t> answer(ids.begin(), ids.begin() + static_cast<std::ptrdiff_t>(*end));
+  const std::optional<std::int32_t> keep = braces.at(answer.back()).keep;
+  answer.pop_back();
+  if (keep) answer.push_back(*keep);
+  return answer;
 }
 
 }  // namespace nanoinfer::signals

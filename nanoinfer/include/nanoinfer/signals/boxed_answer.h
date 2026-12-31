@@ -20,7 +20,8 @@ std::optional<std::size_t> box_end(const io::BraceTokens& braces,
                                    std::span<const std::int32_t> ids);
 
 // The tokens in the box; empty if it is empty or never closes. The closing token is left out, so
-// that "}" and "}." end the same answer, unless it holds text of the answer, such as ")}".
+// that "}" and "}." end the same answer, unless it holds text of the answer, such as
+// ")}"; then io::BraceToken::keep takes its place.
 //
 // Two answers with the same text can still differ, since tokens can split it in other places:
 // "}}" that ends \frac{1}{2} and its box leaves out both braces, and "}", "}" only the second.

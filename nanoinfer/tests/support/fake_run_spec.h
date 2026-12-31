@@ -31,9 +31,10 @@ struct FakeRunSpec {
       R"("step_boundary_ids": [20, 21],
       "cue_ids": {"Wait": [[30], [31]], "hmm": [[32], [33, 34]]},
       "cue_sets": {"deer": ["Wait"], "lynx": ["hmm", "Wait"]},
-      "probe_prompts": [{"variant": 0, "ids": [40, 41]}, {"variant": 1, "ids": [42]},
-                        {"variant": 2, "ids": [43, 44]}],
-      "brace_tokens": [[45, -1, -1, false], [46, 0, 1, false], [47, -1, -1, true]],
+      "probe_prompts": [{"variant": 0, "name": "a", "ids": [40, 41]},
+                        {"variant": 1, "name": "b", "ids": [42]},
+                        {"variant": 2, "name": "dynasor.probe", "ids": [43, 44]}],
+      "brace_tokens": [[45, -1, -1, null], [46, 0, 1, null], [47, -1, -1, 47]],
       "exit_suffixes": [{"variant": 0, "ids": [5, 50]}, {"variant": 1, "ids": [5, 51, 52]}],
       "branch_kind_codes": {"trial_answer": 1, "probe": 2, "exit_answer": 3, "label_answer": 4})";
   std::string queries =
