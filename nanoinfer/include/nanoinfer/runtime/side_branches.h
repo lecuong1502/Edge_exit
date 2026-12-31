@@ -42,13 +42,13 @@ struct Fork {
   std::uint32_t variant = 0;  // Of the inserted string.
 };
 
-// Decodes one side branch per fork, `batch` at a time, and returns their tokens in order. The
-// batch changes no bit (T3). The cache needs `batch` free branches of branch_tokens(). Throws
-// std::invalid_argument if a fork or the batch does not fit the cache or the model, and as
-// require_branch_seed().
+// Decodes one side branch per fork, `batch` at a time, each until EOS, `stop`, or the token limit
+// of its kind, and returns their tokens in order. The batch changes no bit (T3). The cache needs
+// `batch` free branches of branch_tokens(). Throws std::invalid_argument if a fork or the batch
+// does not fit the cache or the model, and as require_branch_seed().
 std::vector<Generation> decode_side_branches(model::CausalLm& model, KvCache& cache,
                                              const MainSequence& main, const io::RunSpec& spec,
                                              io::BranchKind kind, std::span<const Fork> forks,
-                                             int batch);
+                                             int batch, const StopCondition& stop = {});
 
 }  // namespace nanoinfer::runtime

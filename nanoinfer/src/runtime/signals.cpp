@@ -165,8 +165,8 @@ std::string hidden_file(int layer) { return "hidden/" + std::to_string(layer) + 
 void signals(const SignalsOptions& options, std::ostream& log,
              const signals::ExtractorRegistry& registry) {
   check_options(options);
-  const StoredTraces stored =
-      open_traces(options.traces_dir, options.model_dir, options.max_queries, log);
+  const StoredTraces stored = open_traces(options.traces_dir, options.spec_dir, options.model_dir,
+                                          options.max_queries, log);
   const io::RunSpec& spec = stored.spec;
   const std::vector<NamedExtractor> extractors =
       make_extractors(options.extractors, registry, spec);

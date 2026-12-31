@@ -4,6 +4,7 @@
 #include <iomanip>
 #include <sstream>
 #include <stdexcept>
+#include <utility>
 
 #include "nanoinfer/commit.h"
 #include "nanoinfer/device.h"
@@ -44,6 +45,9 @@ model::WeightFormat weight_format(const std::string& precision) {
   throw std::runtime_error("precision '" + precision +
                            "' is not supported: only bf16, fp8, w4-awq, w4-gptq, and w3");
 }
+
+// However a directory is spelled, a manifest records one spelling: "a/./b/" is "a/b".
+fs::path spelled_once(const fs::path& dir) { return (dir / "").lexically_normal().parent_path(); }
 
 }  // namespace
 
@@ -135,18 +139,17 @@ void require_memory(const fs::path& model_dir, const model::ModelConfig& config,
   log << "device memory: " << memory << "\n";
 }
 
-StoredTraces open_traces(const fs::path& traces_dir, const fs::path& model_dir,
-                         std::optional<std::int64_t> max_queries, std::ostream& log) {
+StoredTraces open_traces(const fs::path& traces_dir, const fs::path& spec_dir,
+                         const fs::path& model_dir, std::optional<std::int64_t> max_queries,
+                         std::ostream& log) {
   if (max_queries && *max_queries < 1) {
     throw std::runtime_error("the query limit must be at least 1");
   }
   if (const auto reason = unsupported_reason(query_device(0))) throw std::runtime_error(*reason);
-  // However the path is spelled, the manifest records one spelling: "a/./b/" is "a/b".
-  StoredTraces out{.dir = (traces_dir / "").lexically_normal().parent_path(),
-                   .set = io::read_traces(traces_dir)};
-  const io::TracesManifest& m = out.set.manifest;
-  const io::ManifestInput* spec = nullptr;
-  for (const io::ManifestInput& in : m.inputs) {
+  StoredTraces out{.dir = spelled_once(traces_dir), .set = io::read_traces(traces_dir)};
+  io::TracesManifest& m = out.set.manifest;
+  io::ManifestInput* spec = nullptr;
+  for (io::ManifestInput& in : m.inputs) {
     if (in.kind == "runspec") spec = &in;
   }
   const std::string manifest = (traces_dir / "manifest.json").string();
@@ -159,6 +162,13 @@ StoredTraces open_traces(const fs::path& traces_dir, const fs::path& model_dir,
   if (out.spec.manifest_sha256 != spec->manifest_sha256) {
     throw std::runtime_error(manifest + ": its run spec " + spec->path +
                              " changed since the traces were made");
+  }
+  if (!spec_dir.empty()) {
+    io::RunSpec other = io::read_run_spec(spec_dir);
+    io::require_same_traces(out.spec, other);
+    out.spec = std::move(other);
+    spec->path = spelled_once(spec_dir).string();
+    spec->manifest_sha256 = out.spec.manifest_sha256;
   }
   out.quantized = check_precision(m.precision, model_dir);
   check_model(out.spec, model_dir, out.quantized, log);

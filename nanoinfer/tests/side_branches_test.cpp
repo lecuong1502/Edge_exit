@@ -3,6 +3,7 @@
 
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <stdexcept>
 #include <vector>
 
@@ -32,7 +33,8 @@ class SideBranches : public ::testing::Test {
 
   // One branch per fork off a main sequence of 60 tokens, `batch` at a time.
   std::vector<Generation> branches(BranchKind kind, const std::vector<Fork>& forks, int batch,
-                                   std::optional<std::uint64_t> seed = 11) {
+                                   std::optional<std::uint64_t> seed = 11,
+                                   const StopCondition& stop = {}) {
     KvCache cache(model_.config(),
                   {.capacity = 60, .branches = batch, .branch_capacity = kBranchTokens});
     const MainSequence main{
@@ -40,7 +42,7 @@ class SideBranches : public ::testing::Test {
     for (int i = 0; i < 60; i += 10) {
       model_.forward(cache, main.sequence, std::span(ids_).subspan(i, 10), i);
     }
-    return decode_side_branches(model_, cache, main, spec_, kind, forks, batch);
+    return decode_side_branches(model_, cache, main, spec_, kind, forks, batch, stop);
   }
 
   // The same tokens as a main sequence of its own: no fork, one slot.
@@ -100,16 +102,33 @@ TEST_F(SideBranches, DrawFromTheirOwnStreams) {
   EXPECT_NE(branches(BranchKind::kProbe, fork, 1)[0].output_ids, got);
 }
 
+TEST_F(SideBranches, StopAtTheirStopConditionWithoutChangingTheOthers) {
+  const std::vector<Fork> forks = {{1, 0}, {20, 1}, {52, 0}};
+  const auto whole = branches(BranchKind::kTrialAnswer, forks, 3);
+  const std::int32_t last = whole[1].output_ids[4];
+  const auto got = branches(BranchKind::kTrialAnswer, forks, 3, 11,
+                            [&](std::span<const std::int32_t> ids) { return ids.back() == last; });
+  for (std::size_t i = 0; i < forks.size(); ++i) {
+    auto want = whole[i].output_ids;
+    const auto at = std::ranges::find(want, last);
+    const bool stopped = at != want.end();
+    if (stopped) want.erase(at + 1, want.end());
+    EXPECT_EQ(got[i].output_ids, want) << i;
+    EXPECT_EQ(finish_reason_name(got[i].finish_reason), stopped ? "stopped" : "max_tokens") << i;
+  }
+  EXPECT_LE(got[1].output_ids.size(), 5u);
+}
+
 TEST_F(SideBranches, SizeTheCacheByTheInsertedStringAndTheTokenLimit) {
   EXPECT_EQ(branch_tokens(spec_, BranchKind::kExitAnswer, 1), 3 + 12);  // [5, 51, 52]
   EXPECT_EQ(branch_tokens(spec_, BranchKind::kLabelAnswer, 0), 2 + 12);
   EXPECT_EQ(branch_tokens(spec_, BranchKind::kTrialAnswer, 1), 1 + 12);  // [42]
-  EXPECT_THROW(branch_tokens(spec_, BranchKind::kProbe, 2), std::invalid_argument);
+  EXPECT_THROW(branch_tokens(spec_, BranchKind::kProbe, 3), std::invalid_argument);
 }
 
 TEST_F(SideBranches, RefusesForksItCannotRun) {
   EXPECT_THROW(branches(BranchKind::kProbe, {{54, 0}}, 1), std::invalid_argument);
-  EXPECT_THROW(branches(BranchKind::kProbe, {{3, 2}}, 1), std::invalid_argument);
+  EXPECT_THROW(branches(BranchKind::kProbe, {{3, 3}}, 1), std::invalid_argument);
   EXPECT_THROW(branches(BranchKind::kProbe, {{3, 0}}, 1, std::nullopt), std::runtime_error);
   EXPECT_NO_THROW(branches(BranchKind::kExitAnswer, {{3, 0}}, 1, std::nullopt));  // Greedy.
 }

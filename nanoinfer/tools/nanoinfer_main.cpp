@@ -55,8 +55,11 @@ constexpr std::string_view kUsage =
     "signals --traces <dir> --model <dir> --out <dir> [--extractors <list>] [options]\n"
     "  --traces <dir>          from `nanoinfer generate`; run from the directory it ran in\n"
     "  --model <dir>           the model the traces were made with\n"
+    "  --spec <dir>            use this run spec in place of the traces' own; it must have the "
+    "same\n"
+    "                          queries and main settings, and may differ in what probes use\n"
     "  --out <dir>             where to write the signals; an interrupted run resumes\n"
-    "  --extractors <list>     such as next_token_entropy@1; separated by commas\n"
+    "  --extractors <list>     such as answer_stability@1; separated by commas\n"
     "  --hidden-layers <list>  also store the hidden states of these layers, such as 14,28: 0 is\n"
     "                          the embeddings; only for traces of a dev or train split\n"
     "  --hidden-at <rule>      where: step, every_token, every_n:<n>, cue:<set>, or\n"
@@ -75,7 +78,7 @@ constexpr std::string_view kUsage =
     "                          after it, for correctness labels\n"
     "  --exit-suffix <n>       with --step-stride: the exit suffix's variant (default 0)\n"
     "  --max-queries <n>       with --step-stride: only the first n traces\n"
-    "  --batch, --no-cuda-graphs, --traces, --model    as for signals\n";
+    "  --batch, --no-cuda-graphs, --traces, --spec, --model    as for signals\n";
 
 class UsageError : public std::runtime_error {
  public:
@@ -138,6 +141,8 @@ template <class Options, class Value>
 bool take_stored_traces_option(Options& o, std::string_view option, Value value) {
   if (option == "--traces") {
     o.traces_dir = value();
+  } else if (option == "--spec") {
+    o.spec_dir = value();
   } else if (option == "--model") {
     o.model_dir = value();
   } else if (option == "--out") {

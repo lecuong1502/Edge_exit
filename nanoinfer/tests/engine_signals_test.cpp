@@ -49,6 +49,7 @@ class ProbeAnswer : public SignalExtractor {
 
 ExtractorRegistry registry() {
   ExtractorRegistry r = builtin_extractors();
+  r["stability@8"] = [](const RunSpec& spec) { return answer_stability(spec, 8); };
   r["probe_answer@3"] = [](const RunSpec&) { return std::make_unique<ProbeAnswer>(); };
   return r;
 }
@@ -155,6 +156,69 @@ TEST_F(Signals, CountsWhatEachProbeCosts) {
   EXPECT_EQ(doc.root().at("probe_forwards").as_int64(), 4 * 1 + decoded);
   EXPECT_EQ(records[1], R"({"query_id":4,"seed":7,"checkpoint_kind":"step","positions":[],)"
                         R"("values":[],"probe_tokens":0,"probe_forwards":0})");
+}
+
+// Half of the vocabulary closes a box here, so that the random model's answers end at all lengths.
+TEST_F(Signals, AnswerStabilityStoresTheBoxedAnswerOfAGreedyProbe) {
+  FakeRunSpec spec;
+  std::string braces = "\"brace_tokens\": [";
+  for (int id = 50; id < 100; ++id) {
+    braces += (id == 50 ? "[" : ", [") + std::to_string(id) + ", -1, -1, false]";
+  }
+  const auto from = spec.branches.find("\"brace_tokens\"");
+  spec.branches.replace(from, spec.branches.find("]]", from) + 2 - from, braces + "]");
+  f_ = write_fake_traces("engine_signals_stability", spec);
+  auto o = options("stability");
+  o.extractors = {"stability@8"};
+  run(o);
+  const JsonDocument doc = JsonDocument::parse(lines(o.out_dir / "signals/stability@8.jsonl")[0]);
+  EXPECT_EQ(doc.root().at("checkpoint_kind").as_string(), "every_n");
+
+  CausalLm model(nanoinfer::model::load_model(f_.model), 64);
+  std::int64_t tokens = 0;
+  for (std::size_t i = 0; i < 4; ++i) {
+    const int position = 8 * (static_cast<int>(i) + 1);
+    ASSERT_EQ(doc.root().at("positions")[i].as_int64(), position);
+    std::vector<std::int32_t> ids = f_.prompts[0];
+    ids.insert(ids.end(), f_.outputs[0].begin(), f_.outputs[0].begin() + position);
+    ids.insert(ids.end(), {43, 44});  // The third probe prompt.
+    KvCache cache(model.config(), {.capacity = 64});
+    const auto all =
+        nanoinfer::runtime::decode(model, cache, cache.main(0), ids, std::vector{7, 9}, 5);
+    const auto close = std::ranges::find_if(all.output_ids, [](int id) { return id >= 50; });
+    std::vector<std::int32_t> want;
+    if (close != all.output_ids.end()) want.assign(all.output_ids.begin(), close);
+    std::vector<std::int32_t> got;
+    for (const auto& id : doc.root().at("values")[i].elements()) {
+      got.push_back(static_cast<std::int32_t>(id.as_int64()));
+    }
+    EXPECT_EQ(got, want) << position;
+    // Two inserted tokens, and every decoded one before the last.
+    const auto last = close == all.output_ids.end() ? close - 1 : close;
+    tokens += 2 + (last - all.output_ids.begin());
+  }
+  EXPECT_EQ(doc.root().at("probe_tokens").as_int64(), tokens);
+}
+
+TEST_F(Signals, ANewerRunSpecCanTakeThePlaceOfTheTracesOwn) {
+  FakeRunSpec old;
+  const std::string name = "\"brace_tokens\"";
+  old.branches.replace(old.branches.find(name), name.size(), "\"unknown\"");
+  f_ = write_fake_traces("engine_signals_old_spec", old);
+  auto o = options("new_spec");
+  o.extractors = {"stability@8"};
+  EXPECT_NE(error_of(o).find("--spec"), std::string::npos);
+  FakeRunSpec other;
+  other.top_k = 3;
+  o.spec_dir = write_run_spec("engine_signals_other_spec", other);
+  EXPECT_NE(error_of(o).find("other main sampling settings"), std::string::npos);
+  EXPECT_FALSE(fs::exists(o.out_dir));
+  o.spec_dir = write_run_spec("engine_signals_new_spec");
+  run(o);
+  const JsonDocument doc = JsonDocument::read_file(o.out_dir / "manifest.json");
+  EXPECT_EQ(doc.root().at("inputs")[1].at("path").as_string(), o.spec_dir.string());
+  EXPECT_EQ(doc.root().at("inputs")[1].at("manifest_sha256").as_string(),
+            nanoinfer::io::sha256_file_hex(o.spec_dir / "manifest.json"));
 }
 
 // The acceptance test of issue #24.

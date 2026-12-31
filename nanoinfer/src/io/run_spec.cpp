@@ -102,6 +102,18 @@ void read_branches(const JsonValue& spec, RunSpec& out) {
       }
     }
   }
+  if (const auto braces = spec.find("brace_tokens")) {
+    out.brace_tokens.emplace();
+    for (const JsonValue& row : braces->elements()) {
+      const auto id = row[0].as_int64();
+      const BraceToken t{
+          .low = row[1].as_int64(), .net = row[2].as_int64(), .keep = row[3].as_bool()};
+      if (id < 0 || id >= out.vocab_size || t.low > 0 || t.low > t.net) {
+        throw std::runtime_error(row.path() + ": not a brace token");
+      }
+      out.brace_tokens->emplace(static_cast<std::int32_t>(id), t);
+    }
+  }
   out.probe_prompts = inserted(spec.at("probe_prompts"), out.vocab_size);
   out.exit_suffixes = inserted(spec.at("exit_suffixes"), out.vocab_size);
   for (const auto& [kind, name] :
@@ -181,6 +193,23 @@ RunSpec read_run_spec(const fs::path& dir) {
   } catch (const std::runtime_error& e) {
     fail(reading, e.what());
   }
+}
+
+void require_same_traces(const RunSpec& made, const RunSpec& other) {
+  const auto require = [](bool same, const std::string& what) {
+    if (!same) {
+      throw RunSpecError("the run spec has " + what + " than the one the traces were made from");
+    }
+  };
+  require(made.model_id == other.model_id && made.model_revision == other.model_revision,
+          "another model");
+  require(made.benchmark == other.benchmark && made.split == other.split,
+          "another benchmark or split");
+  require(made.vocab_size == other.vocab_size && made.eos_ids == other.eos_ids &&
+              made.think_end_ids == other.think_end_ids,
+          "another vocabulary, or other EOS or </think> tokens,");
+  require(made.main_sampling == other.main_sampling, "other main sampling settings");
+  require(made.queries == other.queries, "other queries or prompts");
 }
 
 }  // namespace nanoinfer::io

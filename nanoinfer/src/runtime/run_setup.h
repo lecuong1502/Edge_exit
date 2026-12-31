@@ -56,15 +56,17 @@ struct StoredTraces {
 };
 
 // Reads the traces, the first `max_queries` of them if given, and the run spec that their manifest
-// names, and checks that `model_dir` holds their model at their precision. Does not hash the
-// weights: derived_manifest() does.
+// names, or `spec_dir` in its place if that is not empty and fits the traces, and checks that
+// `model_dir` holds their model at their precision. Does not hash the weights: derived_manifest()
+// does.
 StoredTraces open_traces(const std::filesystem::path& traces_dir,
+                         const std::filesystem::path& spec_dir,
                          const std::filesystem::path& model_dir,
                          std::optional<std::int64_t> max_queries, std::ostream& log);
 
 // The manifest fields of what this run computes over `traces`: theirs, but for this engine's commit
-// and device, and with the traces as the first input. Hashes the weights, and checks that they are
-// the ones the traces were made with.
+// and device, and the run spec it used, and with the traces as the first input. Hashes the weights,
+// and checks that they are the ones the traces were made with.
 io::TracesManifest derived_manifest(const StoredTraces& traces,
                                     const std::filesystem::path& model_dir, std::ostream& log);
 
