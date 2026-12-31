@@ -42,14 +42,17 @@ def wilson(correct: float, total: int) -> tuple[float, float]:
     return center - half, center + half
 
 
-def read_run(directory: Path) -> dict[str, Any]:
-    """The results and records of one grading run; refuses records that do not match."""
+def read_run(directory: Path, kind: str = "grades") -> dict[str, Any]:
+    """The results and records of one grading run (``grades``, or ``labels`` of exit answers).
+
+    Refuses records that do not match the results.
+    """
     results = json.loads((directory / "results.json").read_text())
-    path = directory / "grades.jsonl"
-    if file_sha256(path) != results["grades_sha256"]:
+    path = directory / f"{kind}.jsonl"
+    if file_sha256(path) != results[f"{kind}_sha256"]:
         raise ValueError(f"{path} is not the file its results.json describes")
     with open(path, encoding="utf-8") as f:
-        results["grades"] = [json.loads(line) for line in f]
+        results[kind] = [json.loads(line) for line in f]
     return results
 
 

@@ -1,0 +1,6 @@
+{"rules": [
+  {"rule": "never"},
+  {"rule": "budget", "exit_suffix_id": 0, "tokens": [256, 512, 1024, 2048, 4096, 8192, 16384]},
+  {"rule": "k_identical", "extractor": "answer_stability@1", "exit_suffix_id": 0,
+   "k": [2, 3, 5, 8, 16, 32]}
+]}
