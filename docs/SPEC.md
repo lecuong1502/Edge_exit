@@ -74,7 +74,7 @@ This document specifies what we build to answer the research questions in [`RESE
 ├── edgeexit/                       # Tier 2: Python package
 │   ├── runspec/  quant/  oracle/  probes/  fidelity/  eval/  analysis/
 ├── tests/                          # pytest for the Python tier
-├── configs/                        # YAML: models/ (one per model), benchmarks.yaml, runspec.yaml, quant.yaml, baselines.yaml
+├── configs/                        # YAML: models/ (one per model), benchmarks.yaml, runspec.yaml, quant.yaml, baselines.yaml; sweeps/ (JSON rules files, §6.5)
 ├── third_party/                    # third-party inventory (README.md) and licenses; pinned versions
 ├── data/                           # git-ignored: checkpoints, traces, signals, results
 └── docs/  SPEC.md  RESEARCH_PLAN.md  adr/  gates/  research/   # research/: paper notes, citation audit
@@ -239,7 +239,7 @@ All CLIs take a config file plus overrides, and write outputs together with a ma
 | `nanoinfer answers --traces <dir> --model <dir> (--requests <file> \| --step-stride <n>) --out <dir>` | traces, model, (query, position, suffix) requests | `answers.jsonl` (cached by key) + manifest (§6.6, #24; details below) |
 | `nanoinfer run --spec <runspec> --method <name> --config <cfg> --out <dir>` | run spec, method config | per-query outputs + `measurements.jsonl` |
 | `edgeexit-replay --signals <dir> --rules <sweep.json> --out <dir>` | signals, rules file (§6.5) | `decisions.jsonl`, `configs.jsonl` + manifest (§6.5) |
-| `python -m edgeexit.runspec build --model <name> --benchmark <name> \| --all [--replace]`; `python -m edgeexit.runspec check <dir>...` | `configs/` (named model and benchmark, not a single file) | `data/runspecs/<model>/<benchmark>/` + manifest; T6 result |
+| `python -m edgeexit.runspec build --model <name> --benchmark <name> \| --all [--prompt-variant <name>] [--out <dir>] [--replace]`; `python -m edgeexit.runspec check <dir>...` | `configs/` (named model and benchmark, not a single file) | `data/runspecs/<model>/<benchmark>/` + manifest, or `<benchmark>-<variant>/` for a prompt variant (§6.2); T6 result |
 | `python -m edgeexit.oracle [--model <id>] [--revision <rev>] [--out <dir>] [--replace]` | HF checkpoint | `data/golden/<org>--<name>/` (§6.8) |
 | `python -m edgeexit.oracle --quantized <dir> [--out <dir>] [--replace]` | quantized model | `data/golden/<org>--<name>--<precision>/` (§6.8) |
 | `python -m edgeexit.quant build [--model <name>]... [--precision <code>]... [--root <dir>]` | `configs/quant.yaml`, BF16 snapshot | `data/quantized/<model>/<precision>/` + manifest (§4.2) |
@@ -250,6 +250,8 @@ All CLIs take a config file plus overrides, and write outputs together with a ma
 | `python -m edgeexit.eval.reference --model <name> --sample <benchmark>=<n>... --out <dir> [--skip-thinking] [--seed <n>] [--batch <n>] [--max-new-tokens <n>]` | run specs, HF checkpoint | `config.json`, `reference.jsonl`: HF answers with our grades, for the check by hand (§6.10) |
 | `python -m edgeexit.analysis.generate --model <name> --benchmark <name> --seed <n> --run <precision>:<batch>[:direct]... [--minutes <n>] [--max-queries <n>] [--engine <binary>]` | run spec, models | `data/traces/<model>/<benchmark>/<precision>/seed<n>/`, and its timed log `seed<n>.log`; `seed<n>-first<k>` with `--max-queries <k>`; resumes in time slots (#21) |
 | `python -m edgeexit.analysis.accuracy <grading run>... [--out <dir>]` | grading runs, `configs/baselines.yaml` | `data/accuracy/<run-id>/`: `results.json`, `table.md`, against published numbers (#21) |
+| `python -m edgeexit.analysis.curves requests <decisions>... --out <file>` | decisions | the requests file of `nanoinfer answers`: every distinct exit (#25) |
+| `python -m edgeexit.analysis.curves build --grades <run> --decisions <dir>... --labels <run>... [--point <name>=<grading run>]... [--out <dir>]` | grading run of the traces, decisions, graded exit answers | `data/curves/<run-id>/`: `results.json`, `table.md` (§6.12, #25) |
 | `python -m edgeexit.probes`, `.fidelity`, `.analysis` | — | offline-tier entry points |
 
 **`nanoinfer generate` in detail** (#8, #10–#14): `nanoinfer generate --spec <dir> --model <dir> --out <dir> [--precision bf16\|fp8\|w4-awq\|w4-gptq\|w3] [--seed <n>] [--greedy] [--max-new-tokens <n>] [--max-queries <n>] [--batch <n>] [--logit-hashes] [--no-cuda-graphs] [--measure [--idle-seconds <n>]]`.
@@ -282,6 +284,7 @@ All of these checks and the memory check (§4.5) run in milliseconds, before the
 **`nanoinfer signals` and `nanoinfer answers` in detail** (#24).
 - Both take `--traces <dir>` (from `generate`), `--model <dir>`, `--out <dir>`, `--batch <n>` (side branches decoded at once, 1 to 16, default 16), and `--no-cuda-graphs`. Neither of the last two changes an output bit.
 - The run spec is the one the traces' manifest names, by the path recorded there, so run them from the directory the traces were made from (the repository root). The precision is the traces'.
+- `--spec <dir>` (#25) uses another run spec in its place, for what probes and exit answers need that the traces' own lacks: new inserted strings, token sets, or side-branch settings. It must have the same model, benchmark, split, queries, prompts, main sampling settings, EOS tokens, and `</think>`, so the traces are also its traces; anything else is refused. The manifest then names this run spec among its inputs. The traces' own run spec must still be there, unchanged, to compare with. So a run spec that has traces is never rebuilt in place: build the new one with `--out`.
 - They refuse, before the weights are uploaded: traces or a run spec whose manifest or hashes do not match; weights whose SHA-256 is not the one in the traces' manifest; and a run that does not fit the memory (§4.5).
 - `signals --extractors <name@version>,...` runs each trace through the model again and computes the extractors' signals. `--max-queries <n>` takes the first n traces. An interrupted pass resumes as `generate` does.
 - `signals --hidden-layers <k>,... --hidden-at <rule>`, with or without extractors, also stores hidden states (§6.4). The rule is `step`, `every_token`, `every_n:<n>`, `cue:<cue set>` (before the cue), or `after_cue:<cue set>`. It refuses traces whose split is not `dev` or `train` (ADR-0005). Such a pass cannot be resumed.
@@ -354,6 +357,8 @@ Built by `python -m edgeexit.runspec build` into `data/runspecs/<model>/<benchma
 - `think_end_ids` and each entry of `answer_delimiters`: every tokenization of the string found between a fixed set of neighbouring characters. Each tokenization is listed as an alternative ID sequence, and may include characters that BPE merged in from its neighbours. When `</think>` is a special token there is one alternative; when it is plain text, as for the Nemotron models, there are many.
 - `step_boundary_ids`: every ordinary token whose text contains `"\n\n"`. Two consecutive tokens that together spell `"\n\n"`, such as two `"\n"` tokens, are not listed, and the engine does not find them (§6.4, §12).
 - `cue_ids`: for each cue, the matching single tokens plus its multi-token spellings. A `word` cue matches a token whose text, without surrounding spaces and trailing punctuation, equals the word; a `substring` cue matches a token whose text contains it.
+- `brace_tokens` (#25): every ordinary token whose text has a brace, as `[id, low, net, keep]`. They tell the engine where a `\boxed{` closes. `low` is the lowest brace depth within the token and `net` the depth after it, both relative to the depth before it; `keep` is true if there is text other than braces and spaces before the token's last `}`. Every brace counts, escaped or not. Run specs from before #25 lack this field.
+- `prompt_variant` (#25): only in a run spec built with `--prompt-variant`: the `name`, `text`, and `source` of the entry of `prompt_variants` in `configs/runspec.yaml` that ends every prompt. The text opens the think block itself, and that part is left out if the chat template has opened it. Its traces have no `</think>` of their own, so `think_end_pos` is null and the whole output is graded (§6.10).
 - `cue_sets`: which cues each method watches.
 - `probe_prompts` and `exit_suffixes`: inserted strings with their source, each tokenized once on its own (ADR-0006). At most 256 entries each. Each entry's `variant` is its index in its list, which goes into the side-branch ID (§4.3); entries are only ever appended.
 - `sampling`: settings for `main` and for each side-branch kind (`trial_answer`, `probe`, `exit_answer`, `label_answer`; ADR-0009).
@@ -369,7 +374,9 @@ Built by `python -m edgeexit.runspec build` into `data/runspecs/<model>/<benchma
 ### 6.4 Signals
 A signals directory holds `manifest.json` (kind `signals`), `trace_index.jsonl`, and one file per extractor version, `signals/<name>@<version>.jsonl`. `nanoinfer signals` (#24) writes it, and `nanoinfer/replay/signal_dir.h` (#23) reads it. The committed `nanoinfer/tests/data/signals/` is an example with made-up values. The data files are a function of the traces, the model, and the extractors: a second pass writes the same bytes, and the manifests differ only in `created_at`.
 
-**Extractors** are named in a registry (`nanoinfer/signals/extractor.h`) as `name@version`. A change that changes a value needs a new version. An extractor says where its checkpoints go, and gets everything it asks of the model through a probe object that counts the cost. The methods' extractors come with their own issues (#25–#29). The one built in with the framework, `next_token_entropy@1`, is the entropy of the model's next token at every token. It is for analysis and is no method's signal.
+**Extractors** are named in a registry (`nanoinfer/signals/extractor.h`) as `name@version`. A change that changes a value needs a new version. An extractor says where its checkpoints go, and gets everything it asks of the model through a probe object that counts the cost. The methods' extractors come with their own issues (#26–#29). There are:
+- `next_token_entropy@1`: the entropy of the model's next token at every token. It is for analysis and is no method's signal.
+- `answer_stability@1` (#25): after every 64 tokens, a greedy trial answer after Dynasor's probe prompt, which ends in `\boxed{`. The value is the tokens in the box (`nanoinfer/signals/boxed_answer.h`): up to the first `}` without a `{` of its own, as in the Dynasor code. The closing token is left out, so that `}` and `}.` end the same answer, unless `keep` says that it holds text of the answer. The probe stops where the box closes, and pays for no token after it. A box that is empty, or still open after the 20 tokens of a `trial_answer`, gives an empty value. It needs `brace_tokens`.
 
 **Checkpoints** (`nanoinfer/signals/checkpoints.h`):
 - `step`: after each token of the run spec's `step_boundary_ids`. A `"\n\n"` that two tokens spell together is **not** found, since the run spec does not say which tokens end or start with a newline (§6.2, §12);
@@ -583,6 +590,18 @@ The command fails if any mismatch is unexplained. The report lists every mismatc
 - overthinking errors (§6.10);
 - tokens per second over finished batches, and GPU hours including setup and lost batches, from the logs of `python -m edgeexit.analysis.generate`. These are wall-clock times for planning, such as the rental gate (ADR-0008), not measurements (§6.7).
 
+### 6.12 Accuracy-vs-token curves
+
+`python -m edgeexit.analysis.curves` (#25) turns replayed decisions into curves, in this order:
+1. `nanoinfer signals`, then `edgeexit-replay` with a rules file;
+2. `curves requests`: the distinct exits of all configs;
+3. `nanoinfer answers --requests`, then `python -m edgeexit.eval.labels`: a graded answer for each exit;
+4. `curves build`: one row per config.
+
+A trace that a config stops counts with its exit answer: its correctness, and `exit_pos` plus the answer's tokens. A trace that it does not stop counts as graded in full. Probe tokens are not in these numbers, and neither are the inserted tokens of the exit suffix, which are prefilled and not decoded. `--point <name>=<run>` adds a grading run of other prompts over the same queries and seeds, such as NoThinking.
+
+It writes a new run directory `data/curves/<run-id>/`, with no `manifest.json` (as for perplexity, §4.2): `table.md`, and `results.json`, which pins its inputs by SHA-256. Each row has the config; `accuracy` with its 95% Wilson interval over queries; `tokens_mean`; `exits` of `traces`; `checkpoints_mean`, the checkpoints read per trace; and, against full CoT, `lost` (right answers that became wrong: false early exits) and `gained` (the reverse). It refuses decisions, exit answers, or grades of different traces, a config that does not cover them all, and an exit without a graded answer.
+
 ---
 
 ## 7. Methods
@@ -592,9 +611,9 @@ Every method is a signal extractor (in NanoInfer) plus a stopping rule (in `exit
 | Method | Signal extractor | Checkpoint kind | Probe type | Stopping rule (paper default) | Reference code | Fidelity |
 |---|---|---|---|---|---|---|
 | Full CoT | none | — | — | never exit | — | — |
-| Budget forcing [19] | none | every token | — | exit at budget B | — | — |
-| NoThinking [20] | prompt variant (empty think) | — | — | — | — | — |
-| Answer stability (simple) | probe answer IDs | every N | P1 | k identical in a row | — | — |
+| Budget forcing [19] | none | every token | — | exit at budget B | not used: from the paper | — |
+| NoThinking [20] | prompt variant `nothinking` (§6.2) | — | — | — | not used: from the paper | — |
+| Answer stability (simple) | `answer_stability@1`: IDs of a greedy boxed answer (§6.4) | every N tokens, N = 64 | P1 | k identical in a row | ours | — |
 | DEER [2] | confidence of a greedy trial answer (≤ 20 tokens): mean of max-token probabilities (geometric in the paper; the code defaults to arithmetic for R1-Distill and geometric for Qwen3) | cue: before an emitted "Wait" | P1 | C > λ, λ = 0.95 | yes, MIT | 2-level |
 | Dynasor-CoT [9][10] | probe answer IDs (sampled probe, ≤ 20 tokens) | every N tokens, N = 64 | P1 | last k answers equal, non-empty, no hesitation word (the extractor stores an empty answer for a probe with one, which breaks the run); k ∈ {2, 3, 5, 8} | yes, MIT | 2-level |
 | EAT [11] | entropy of the next token after `</think>` + answer prefix, over the full vocabulary | step ("\n\n" line end) | P2 | de-biased EMA variance < δ, α ≈ 0.2, δ swept | yes, no license file | 2-level |
@@ -605,6 +624,11 @@ Every method is a signal extractor (in NanoInfer) plus a stopping rule (in `exit
 | TERMINATOR [16], BLADE [15], DTSR [17] | per paper | per paper | per paper | per paper | none found | optional; only if time |
 | NoWait [18] | — (steering) | every token | — | — | none found | outcome only |
 | Logit penalty [4] | — (steering): subtract λ from the logits of 50 overthinking-marker tokens | every token | — | — | none found (token list in paper) | outcome only |
+
+**The simple baselines** (#25) sweep `configs/sweeps/baselines.json`. All of them exit with suffix 0, which only ends the think block, so that they differ in where they stop and not in how they answer. Deviations from the papers:
+- Budget forcing: only the upper limit of [19]. We do not suppress `</think>` to force longer reasoning, which would change the main sequence, and our models are not fine-tuned for budgets.
+- NoThinking: the think block of [20], closed at once, with one sample per query and seed. The paper also limits its tokens by budget forcing and samples many answers in parallel; we give it one point, not a curve.
+- Answer stability is no published method. It is Dynasor-CoT made simpler: greedy probes, and no check for hesitation words. Its answers are compared as token IDs, so two spellings of one value (`14/3` and `\frac{14}{3}`), or the same one with a space in front, count as different.
 
 "No license file" means the authors granted no license. Copying or vendoring such code needs the author's decision (AGENTS.md, "Ask the author first"). Running it from its own checkout in `edgeexit/fidelity/` copies nothing into this repository.
 
