@@ -90,7 +90,9 @@ TEST(RunSpec, RefusesBranchFieldsThatDisagree) {
     return write_run_spec("rs_bad_branches", f);
   };
   EXPECT_ERROR(with(R"("deer": ["Wait"])", R"("deer": ["Hold"])"), "Hold");
-  EXPECT_ERROR(with(R"({"variant": 1, "ids": [42]})", R"({"variant": 2, "ids": [42]})"), "variant");
+  EXPECT_ERROR(
+      with(R"({"variant": 1, "name": "b", "ids": [42]})", R"({"variant": 2, "ids": [42]})"),
+      "variant");
   EXPECT_ERROR(with("[5, 50]", "[5, 100]"), "exit_suffixes");
   EXPECT_ERROR(with(R"("probe": 2)", R"("probe": 128)"), "branch_kind_codes");
 }
