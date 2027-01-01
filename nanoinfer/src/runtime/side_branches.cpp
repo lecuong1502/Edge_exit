@@ -64,7 +64,7 @@ void require_branch_seed(const io::RunSpec& spec, io::BranchKind kind,
 std::vector<Generation> decode_side_branches(model::CausalLm& model, KvCache& cache,
                                              const MainSequence& main, const io::RunSpec& spec,
                                              io::BranchKind kind, std::span<const Fork> forks,
-                                             int batch) {
+                                             int batch, const StopCondition& stop) {
   if (batch < 1) throw std::invalid_argument("a batch has at least one side branch");
   const io::SideBranch& settings = spec.side_branches.at(kind);
   require_branch_seed(spec, kind, main.seed);
@@ -83,7 +83,8 @@ std::vector<Generation> decode_side_branches(model::CausalLm& model, KvCache& ca
                        .query_id = main.query_id,
                        .branch_id = kernels::side_branch_id(settings.code, f.variant, /*replica=*/0,
                                                             static_cast<std::uint32_t>(last))},
-           .first_position = last + 1});
+           .first_position = last + 1,
+           .stop = stop});
     }
     for (Generation& g :
          decode_batch(model, cache, slots, spec.eos_ids, settings.sampling.max_new_tokens)) {

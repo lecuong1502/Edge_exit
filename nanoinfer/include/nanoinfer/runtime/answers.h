@@ -12,7 +12,10 @@ namespace nanoinfer::runtime {
 struct AnswersOptions {
   std::filesystem::path traces_dir;  // Of `nanoinfer generate`.
   std::filesystem::path model_dir;   // The model the traces were made with.
-  std::filesystem::path out_dir;     // Created if missing; keeps the answers of earlier runs.
+  // A run spec to use in place of the traces' own, for what signals and side branches read, such as
+  // new inserted strings (docs/SPEC.md §5). It must fit the traces (io::require_same_traces()).
+  std::filesystem::path spec_dir = {};
+  std::filesystem::path out_dir;  // Created if missing; keeps the answers of earlier runs.
   // What to answer, one of the two. A requests file (io::read_answer_requests()):
   std::filesystem::path requests;
   // Or, for correctness labels, the first step checkpoint of each trace and every `step_stride`-th

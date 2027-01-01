@@ -9,6 +9,7 @@ from tiny_tokenizer import tiny_tokenizer  # noqa: E402
 from edgeexit.runspec.config import Cue  # noqa: E402
 from edgeexit.runspec.patterns import (  # noqa: E402
     TokenTable,
+    brace_tokens,
     cue_patterns,
     string_alternatives,
     tokens_containing,
@@ -73,3 +74,27 @@ def test_multi_token_cues_are_listed_as_sequences(plain):
     seqs = cue_patterns(plain, table, Cue("make sure", "make sure", "word", case_sensitive=False))
     assert any(len(s) > 1 for s in seqs)
     assert all("make sure" in t.lower() for t in decode_all(plain, seqs))
+
+
+@pytest.mark.parametrize(
+    ("text", "row"),
+    [
+        ("x", None),
+        ("{", (0, 1, None)),
+        ("}", (-1, -1, None)),
+        ("}}\n", (-2, -2, None)),
+        ("}{", (-1, 0, None)),
+        (")}", (-1, -1, 1)),  # The answer's own ")" must not be lost with the brace.
+        ("{}", (0, 0, None)),
+        ("}$.", (-1, -1, None)),
+        ("}$}", (-2, -2, 1)),
+    ],
+)
+def test_brace_tokens_tell_where_a_box_closes(text, row):
+    want = [] if row is None else [[1, *row]]
+    assert brace_tokens(TokenTable([None, text])) == want
+
+
+def test_closing_tokens_that_hold_the_same_text_are_kept_as_one():
+    rows = brace_tokens(TokenTable([")}.", "]}", ")}", ")}\n", "}."]))
+    assert [r[3] for r in rows] == [0, 1, 0, 0, None]

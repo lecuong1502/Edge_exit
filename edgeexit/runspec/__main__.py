@@ -5,6 +5,10 @@
     uv run --group ml python -m edgeexit.runspec check data/runspecs/r1-distill-qwen-1.5b/math500
 
 Inputs are the configs under ``configs/``; run specs go to ``data/runspecs/<model>/<benchmark>/``.
+``--prompt-variant nothinking`` builds the prompts of NoThinking [20] into
+``data/runspecs/<model>/<benchmark>-nothinking/``: W. Ma, J. He, C. Snell, T. Griggs, S. Min,
+M. Zaharia, "Reasoning Models Can Be Effective Without Thinking" (arXiv:2504.09858), reimplemented
+from the paper.
 """
 
 from __future__ import annotations
@@ -22,13 +26,23 @@ def _report(label: str, problems: list[str]) -> bool:
 
 
 def main(argv: list[str] | None = None) -> int:
-    from edgeexit.runspec.config import load_benchmarks, model_names, run_matrix
+    from edgeexit.runspec.config import (
+        load_benchmarks,
+        load_runspec_config,
+        model_names,
+        run_matrix,
+    )
 
     parser = argparse.ArgumentParser(prog="python -m edgeexit.runspec", description=__doc__)
     sub = parser.add_subparsers(dest="command", required=True)
     build_cmd = sub.add_parser("build", help="build run specs, then run T6 on them")
     build_cmd.add_argument("--model", choices=model_names())
     build_cmd.add_argument("--benchmark", choices=list(load_benchmarks()))
+    build_cmd.add_argument(
+        "--prompt-variant",
+        choices=list(load_runspec_config().prompt_variants),
+        help="end every prompt with this text of configs/runspec.yaml",
+    )
     build_cmd.add_argument("--all", action="store_true", help="every pair in the model matrix")
     build_cmd.add_argument("--out", type=Path, help="output directory (one pair only)")
     build_cmd.add_argument("--replace", action="store_true", help="overwrite an existing run spec")
@@ -62,8 +76,8 @@ def main(argv: list[str] | None = None) -> int:
         return int(failed)
 
     for model_name, bench_name in pairs:
-        inputs = pipeline.load_inputs(model_name, bench_name)
-        out = args.out or pipeline.default_output_dir(model_name, bench_name)
+        inputs = pipeline.load_inputs(model_name, bench_name, args.prompt_variant)
+        out = args.out or pipeline.default_output_dir(model_name, bench_name, args.prompt_variant)
         write_runspec(out, build_runspec(inputs), sources=inputs.sources(), replace=args.replace)
         label = f"{model_name}/{bench_name} ({len(inputs.queries)} queries) -> {out}"
         failed |= _report(label, pipeline.check(out))

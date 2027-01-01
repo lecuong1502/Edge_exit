@@ -7,6 +7,7 @@
 // T3).
 
 #include <cstdint>
+#include <functional>
 #include <span>
 #include <string_view>
 #include <vector>
@@ -19,9 +20,10 @@
 
 namespace nanoinfer::runtime {
 
-enum class FinishReason { kEos, kMaxTokens };
+// kStopped: a side branch's own stop condition (Slot::stop), which no main sequence has.
+enum class FinishReason { kEos, kMaxTokens, kStopped };
 
-// "eos" or "max_tokens", as traces spell it (docs/SPEC.md §6.3).
+// "eos" or "max_tokens", as traces spell it (docs/SPEC.md §6.3), or "stopped".
 std::string_view finish_reason_name(FinishReason reason);
 
 // How to choose each token, and the sampler key of the sequence. The key's position is the
@@ -46,6 +48,9 @@ struct Generation {
 // The run spec's settings, as the sampler takes them.
 kernels::SamplingParams sampling_params(const io::Sampling& s);
 
+// Whether to stop after the tokens decoded so far.
+using StopCondition = std::function<bool(std::span<const std::int32_t> output_ids)>;
+
 // One sequence of a static batch.
 struct Slot {
   // A main sequence or a side branch. What it holds from first_position on is replaced.
@@ -54,18 +59,19 @@ struct Slot {
   DecodeOptions options;
   // Where prompt_ids go: 0 for a new main sequence, the fork position + 1 for a side branch.
   int first_position = 0;
+  StopCondition stop = {};  // Asked after each token; empty for none.
 };
 
 // Runs each slot's prompt on its sequence from its first_position, then decodes all of them
-// together, one token per slot per step, each slot until one of `eos_ids` or `max_new_tokens`
-// tokens. Returns one Generation per slot, in order. Throws std::invalid_argument if there are no
-// slots or more than kMaxRows, two slots share a sequence, a slot's sequence cannot be written from
-// there (into the prefix a side branch shares, or into that of a live branch), a prompt is empty,
-// max_new_tokens < 1, or a prompt and max_new_tokens together exceed its sequence's capacity or the
-// model's length; all before running any slot; and std::runtime_error if logits contain a NaN or
-// +inf, or no finite value. With a `timer`, starts it before the first prefill, after allocating
-// its buffers; ends its prefill phase once every slot has its first token, and its decode phase
-// when the last slot is done.
+// together, one token per slot per step, each slot until one of `eos_ids`, its stop
+// condition, or `max_new_tokens` tokens. Returns one Generation per slot, in order. Throws
+// std::invalid_argument if there are no slots or more than kMaxRows, two slots share a sequence, a
+// slot's sequence cannot be written from there (into the prefix a side branch shares, or into that
+// of a live branch), a prompt is empty, max_new_tokens < 1, or a prompt and max_new_tokens together
+// exceed its sequence's capacity or the model's length; all before running any slot; and
+// std::runtime_error if logits contain a NaN or +inf, or no finite value. With a `timer`, starts it
+// before the first prefill, after allocating its buffers; ends its prefill phase once every slot
+// has its first token, and its decode phase when the last slot is done.
 std::vector<Generation> decode_batch(model::CausalLm& model, KvCache& cache,
                                      std::span<const Slot> slots,
                                      std::span<const std::int32_t> eos_ids,

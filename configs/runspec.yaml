@@ -36,6 +36,13 @@ exit_suffixes:
     text: "\n</think>\n\n---\n\n### Final Answer\n\n$$\n\\boxed{"
     source: ROM paper appendix and configs/eval.yaml
 
+# What a run spec built with --prompt-variant ends every prompt with. If the chat template already
+# opens the think block, the text's own "<think>\n" is left out.
+prompt_variants:
+  - name: nothinking
+    text: "<think>\nOkay, I think I have finished thinking.\n</think>\n\n"
+    source: "NoThinking, arXiv:2504.09858, section 3.1; the blank line after </think> is ours"
+
 answer_delimiters:
   - name: boxed_open
     text: "\\boxed{"
@@ -76,9 +83,10 @@ branch_kinds:
   probe:          # Dynasor-CoT: sampled probe, temperature 0.6, top-p 0.95, at most 20 tokens
     code: 2
     sampling: {temperature: 0.6, top_p: 0.95, top_k: 0, max_new_tokens: 20}
-  exit_answer:    # PROVISIONAL length; fixed by the fidelity checks
+  exit_answer:    # PROVISIONAL length; fixed by the fidelity checks. It was 512 until issue #25, which
+                  # cut off many answers that are right once they are finished.
     code: 3
-    sampling: {temperature: 0.0, top_p: 1.0, top_k: 0, max_new_tokens: 512}
+    sampling: {temperature: 0.0, top_p: 1.0, top_k: 0, max_new_tokens: 2048}
   label_answer:   # LYNX forced-exit labels: greedy, 64 tokens (code)
     code: 4
     sampling: {temperature: 0.0, top_p: 1.0, top_k: 0, max_new_tokens: 64}

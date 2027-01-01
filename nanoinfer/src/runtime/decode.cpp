@@ -12,7 +12,15 @@
 namespace nanoinfer::runtime {
 
 std::string_view finish_reason_name(FinishReason reason) {
-  return reason == FinishReason::kEos ? "eos" : "max_tokens";
+  switch (reason) {
+    case FinishReason::kEos:
+      return "eos";
+    case FinishReason::kMaxTokens:
+      return "max_tokens";
+    case FinishReason::kStopped:
+      return "stopped";
+  }
+  throw std::logic_error("unknown finish reason");
 }
 
 kernels::SamplingParams sampling_params(const io::Sampling& s) {
@@ -165,6 +173,9 @@ std::vector<Generation> decode_batch(model::CausalLm& model, KvCache& cache,
       if (logit_hashes) g.logit_hashes.push_back(choices[r].hash);
       if (std::ranges::find(eos_ids, choices[r].id) != eos_ids.end()) {
         g.finish_reason = FinishReason::kEos;
+        done[rows[r]] = true;
+      } else if (slots[rows[r]].stop && slots[rows[r]].stop(g.output_ids)) {
+        g.finish_reason = FinishReason::kStopped;
         done[rows[r]] = true;
       } else if (static_cast<std::int64_t>(g.output_ids.size()) == max_new_tokens) {
         done[rows[r]] = true;

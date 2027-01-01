@@ -6,6 +6,7 @@
 #include <cstdint>
 #include <filesystem>
 #include <map>
+#include <optional>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -22,6 +23,7 @@ struct Sampling {
   double top_p = 1.0;        // 1 means off.
   std::int64_t top_k = 0;    // 0 means off.
   std::int64_t max_new_tokens = 0;
+  bool operator==(const Sampling&) const = default;
 };
 
 // The kinds of side branch (docs/SPEC.md §6.2, ADR-0009).
@@ -35,7 +37,18 @@ struct SideBranch {
 struct Query {
   std::uint32_t query_id = 0;
   std::vector<std::int32_t> prompt_ids;
+  bool operator==(const Query&) const = default;
 };
+
+// How a token that holds a brace changes the brace depth (docs/SPEC.md §6.2).
+struct BraceToken {
+  std::int64_t low = 0;  // The lowest depth within the token, relative to the depth before it.
+  std::int64_t net = 0;  // The depth after it, relative to the same.
+  // Set if it may hold text of the answer that it closes, as ")}" does: the token that stands for
+  // it and every other with the same text, such as ")}.".
+  std::optional<std::int32_t> keep = std::nullopt;
+};
+using BraceTokens = std::map<std::int32_t, BraceToken>;
 
 struct RunSpec {
   std::string model_id;
@@ -52,8 +65,11 @@ struct RunSpec {
   std::vector<std::int32_t> step_boundary_ids;
   // For each cue set, every spelling of every cue in it, each a non-empty ID sequence.
   std::map<std::string, std::vector<std::vector<std::int32_t>>> cue_sets;
+  // Every token with a brace; nullopt in a run spec from before issue #25.
+  std::optional<BraceTokens> brace_tokens;
   // The strings a side branch starts with. The index is the string's variant.
   std::vector<std::vector<std::int32_t>> probe_prompts;
+  std::vector<std::string> probe_prompt_names;  // By variant.
   std::vector<std::vector<std::int32_t>> exit_suffixes;
   std::map<BranchKind, SideBranch> side_branches;  // Every kind.
   std::vector<Query> queries;                      // In file order.
@@ -64,5 +80,10 @@ struct RunSpec {
 // if the files or fields disagree with each other; or if a prompt is empty or has an ID outside the
 // vocabulary.
 RunSpec read_run_spec(const std::filesystem::path& dir);
+
+// Checks that a trace made from `made` is also one of `other`: the same model, benchmark, split,
+// queries, main sampling settings, EOS tokens, and `</think>`. What signals and side branches read
+// may differ. Throws RunSpecError naming the first difference.
+void require_same_traces(const RunSpec& made, const RunSpec& other);
 
 }  // namespace nanoinfer::io

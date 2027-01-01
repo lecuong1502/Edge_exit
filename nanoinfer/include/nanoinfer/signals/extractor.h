@@ -47,8 +47,8 @@ class TraceProbe {
   float next_token_entropy(std::int64_t position) const;
 
   // One side branch per fork (runtime/side_branches.h), added to the cost.
-  std::vector<runtime::Generation> decode(io::BranchKind kind,
-                                          std::span<const runtime::Fork> forks);
+  std::vector<runtime::Generation> decode(io::BranchKind kind, std::span<const runtime::Fork> forks,
+                                          const runtime::StopCondition& stop = {});
 
   const ProbeCost& cost() const { return cost_; }
 
@@ -85,7 +85,20 @@ class SignalExtractor {
 using ExtractorRegistry =
     std::map<std::string, std::function<std::unique_ptr<SignalExtractor>(const io::RunSpec&)>>;
 
+// Answer stability, the simple baseline of docs/SPEC.md §7 (issue #25), after every `n` output
+// tokens: a greedy trial answer after Dynasor's probe prompt, as the tokens in the box
+// (signals/boxed_answer.h). A probe stops where the box closes; one that does not close it within
+// the kind's token limit gives no usable answer. Throws std::invalid_argument if the run spec has
+// no brace tokens or no such prompt.
+//
+// The prompt and the idea of comparing successive answers are from Dynasor-CoT: Y. Fu et al.,
+// Efficiently Scaling LLM Reasoning Programs with Certaindex, arXiv:2412.20993. What makes this
+// baseline simpler: its probes are greedy, and it does not look for hesitation words. Dynasor-CoT
+// itself is issue #28.
+std::unique_ptr<SignalExtractor> answer_stability(const io::RunSpec& spec, std::int64_t n);
+
 // The extractors of the engine:
+// - answer_stability@1: answer_stability() after every 64 tokens, Dynasor's interval;
 // - next_token_entropy@1: the entropy of the model's next token at every token, for analysis. It is
 //   no method's signal.
 const ExtractorRegistry& builtin_extractors();

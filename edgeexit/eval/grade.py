@@ -106,6 +106,8 @@ def grade_traces(
     spec = read_runspec(spec_dir)
     spec_sha = file_sha256(spec_dir / MANIFEST_NAME)
     queries = {q["query_id"]: q for q in spec.queries}
+    # The prompt has closed the think block, so the output is an answer from its first token.
+    answers_at_once = "prompt_variant" in spec.header
     expect = {
         "model_id": spec.model["model_id"],
         "model_revision": spec.model["revision"],
@@ -128,6 +130,8 @@ def grade_traces(
                 query = queries[trace["query_id"]]
                 finished = trace["finish_reason"] == "eos"
                 reasoning, final = split_text(text, finished=finished)
+                if answers_at_once and THINK_END not in text:
+                    reasoning, final = "", text
                 grades[key] = {
                     "query_id": trace["query_id"],
                     "seed": trace["seed"],

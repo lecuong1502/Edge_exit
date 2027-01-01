@@ -206,6 +206,7 @@ class RunSpecConfig:
     cues: list[Cue]
     cue_sets: dict[str, list[str]]
     branch_kinds: dict[str, BranchKind] = field(default_factory=dict)
+    prompt_variants: dict[str, InsertedString] = field(default_factory=dict)
 
 
 MAX_VARIANTS = 256  # the 8-bit variant field of a side-branch ID (SPEC §4.3)
@@ -252,4 +253,5 @@ def load_runspec_config(path: Path = CONFIG_DIR / "runspec.yaml") -> RunSpecConf
         cues=cues,
         cue_sets=cue_sets,
         branch_kinds=kinds,
+        prompt_variants={s.name: s for s in _strings(path, raw, "prompt_variants")},
     )

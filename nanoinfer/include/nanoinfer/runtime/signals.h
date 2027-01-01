@@ -16,7 +16,10 @@ namespace nanoinfer::runtime {
 struct SignalsOptions {
   std::filesystem::path traces_dir;  // Of `nanoinfer generate`.
   std::filesystem::path model_dir;   // The model the traces were made with.
-  std::filesystem::path out_dir;     // Created if missing.
+  // A run spec to use in place of the traces' own, for what signals and side branches read, such as
+  // new inserted strings (docs/SPEC.md §5). It must fit the traces (io::require_same_traces()).
+  std::filesystem::path spec_dir = {};
+  std::filesystem::path out_dir;  // Created if missing.
   std::vector<std::string> extractors;
   // The hidden states to store, for probe training: these layers (CausalLm::keep_hidden()) of the
   // last token before each checkpoint of `hidden_at` (signals::parse_checkpoint_rule()). Only for

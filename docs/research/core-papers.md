@@ -27,6 +27,14 @@ No official code was found for TERMINATOR [16], BLADE [15], DTSR [17], or NoWait
 
 ---
 
+## Simple baselines: budget forcing [19] and NoThinking [20]
+
+Read on 2026-12-31 for issue #25.
+
+**Budget forcing** (s1, arXiv:2501.19393, §3). An upper limit on thinking tokens is enforced by appending the end-of-thinking delimiter, optionally followed by "Final Answer:", so that the model answers at once. A lower limit is enforced by suppressing the delimiter and optionally appending "Wait". We use the upper limit only, without "Final Answer:".
+
+**NoThinking** (arXiv:2504.09858, §3.1; W. Ma, J. He, C. Snell, T. Griggs, S. Min, M. Zaharia). The think block is prefilled with one sentence, "Okay, I think I have finished thinking.", and closed, and the model writes its solution after it. The examples in the paper's appendix show slightly different sentences ("Okay, I have finished thinking."); we use the one of §3.1. Tokens are limited by budget forcing with "Final Answer:". The main model is R1-Distill-Qwen-32B, far larger than ours.
+
 ## DEER: Dynamic Early Exit in Reasoning Models [2]
 
 arXiv:2504.15895v3 (2025-09-28). ICLR 2026 poster (OpenReview). Code: iie-ycx/DEER (MIT).

@@ -72,7 +72,8 @@ TEST(RunSpec, ReadsTheCheckpointTokensAndTheSideBranches) {
   EXPECT_EQ(s.step_boundary_ids, (std::vector<std::int32_t>{20, 21}));
   EXPECT_EQ(s.cue_sets.at("deer"), (Spellings{{30}, {31}}));
   EXPECT_EQ(s.cue_sets.at("lynx"), (Spellings{{32}, {33, 34}, {30}, {31}}));
-  EXPECT_EQ(s.probe_prompts, (Spellings{{40, 41}, {42}}));
+  EXPECT_EQ(s.probe_prompts, (Spellings{{40, 41}, {42}, {43, 44}}));
+  EXPECT_EQ(s.probe_prompt_names, (std::vector<std::string>{"a", "b", "dynasor.probe"}));
   EXPECT_EQ(s.exit_suffixes, (Spellings{{5, 50}, {5, 51, 52}}));
   EXPECT_EQ(s.side_branches.at(BranchKind::kTrialAnswer).code, 1u);
   EXPECT_EQ(s.side_branches.at(BranchKind::kProbe).code, 2u);
@@ -89,9 +90,55 @@ TEST(RunSpec, RefusesBranchFieldsThatDisagree) {
     return write_run_spec("rs_bad_branches", f);
   };
   EXPECT_ERROR(with(R"("deer": ["Wait"])", R"("deer": ["Hold"])"), "Hold");
-  EXPECT_ERROR(with(R"({"variant": 1, "ids": [42]})", R"({"variant": 2, "ids": [42]})"), "variant");
+  EXPECT_ERROR(
+      with(R"({"variant": 1, "name": "b", "ids": [42]})", R"({"variant": 2, "ids": [42]})"),
+      "variant");
   EXPECT_ERROR(with("[5, 50]", "[5, 100]"), "exit_suffixes");
   EXPECT_ERROR(with(R"("probe": 2)", R"("probe": 128)"), "branch_kind_codes");
+}
+
+TEST(RunSpec, ReadsTheBraceTokensIfThereAreAny) {
+  const RunSpec s = read_run_spec(write_run_spec("rs_braces"));
+  ASSERT_TRUE(s.brace_tokens);
+  EXPECT_EQ(s.brace_tokens->size(), 3u);
+  EXPECT_EQ(s.brace_tokens->at(46).net, 1);
+  EXPECT_EQ(s.brace_tokens->at(47).low, -1);
+  EXPECT_EQ(s.brace_tokens->at(47).keep, 47);
+  EXPECT_EQ(s.brace_tokens->at(45).keep, std::nullopt);
+  FakeRunSpec f;
+  const std::string name = "\"brace_tokens\"";
+  f.branches.replace(f.branches.find(name), name.size(), "\"unknown\"");
+  EXPECT_FALSE(read_run_spec(write_run_spec("rs_no_braces", f)).brace_tokens);
+  f = {};
+  f.branches.replace(f.branches.find("[45, -1"), 7, "[45, 1");
+  EXPECT_ERROR(write_run_spec("rs_bad_brace", f), "brace_tokens");
+}
+
+TEST(RunSpec, ATraceFitsAnotherRunSpecWithTheSameMainRun) {
+  const RunSpec made = read_run_spec(write_run_spec("rs_made"));
+  RunSpec other = made;
+  other.manifest_sha256 = "another";
+  other.brace_tokens.reset();
+  other.exit_suffixes.push_back({1});
+  EXPECT_NO_THROW(require_same_traces(made, other));
+  const auto refused = [&](auto change) {
+    RunSpec changed = made;
+    change(changed);
+    try {
+      require_same_traces(made, changed);
+    } catch (const RunSpecError& e) {
+      return std::string(e.what());
+    }
+    return std::string();
+  };
+  const auto has = [](const std::string& s, const char* part) {
+    return s.find(part) != std::string::npos;
+  };
+  EXPECT_TRUE(has(refused([](RunSpec& s) { s.model_revision = "x"; }), "another model"));
+  EXPECT_TRUE(has(refused([](RunSpec& s) { s.split = "dev"; }), "split"));
+  EXPECT_TRUE(has(refused([](RunSpec& s) { s.think_end_ids.pop_back(); }), "</think>"));
+  EXPECT_TRUE(has(refused([](RunSpec& s) { s.main_sampling.top_k = 1; }), "sampling"));
+  EXPECT_TRUE(has(refused([](RunSpec& s) { s.queries[1].prompt_ids[0] = 1; }), "prompts"));
 }
 
 TEST(RunSpec, RefusesAManifestOfAnotherKindOrVersion) {
