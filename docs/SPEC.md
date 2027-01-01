@@ -378,6 +378,7 @@ A signals directory holds `manifest.json` (kind `signals`), `trace_index.jsonl`,
 
 **Extractors** are named in a registry (`nanoinfer/signals/extractor.h`) as `name@version`. A change that changes a value needs a new version. An extractor says where its checkpoints go, and gets everything it asks of the model through a probe object that counts the cost. The methods' extractors come with their own issues (#26–#29). There are:
 - `next_token_entropy@1`: the entropy of the model's next token at every token. It is for analysis and is no method's signal.
+- `eat@1` (#26): at every step boundary, the entropy in bits of the next token after the probe prompt `eat.prefix`, at temperature 0.6 and over the full vocabulary. Its side branch runs the prompt and decodes nothing. It is the signal of EAT (§7).
 - `answer_stability@1` (#25): after every 64 tokens, a greedy trial answer after Dynasor's probe prompt, which ends in `\boxed{`. The value is the tokens in the box (`nanoinfer/signals/boxed_answer.h`): up to the first `}` without a `{` of its own, as in the Dynasor code. The closing token is left out, so that `}` and `}.` end the same answer, unless `keep` says that it may hold text of the answer; then the token that `keep` names takes its place, so that `)}` and `)}.` also give one answer. The probe stops where the box closes, and pays for no token after it. A box that is empty, or still open after the 20 tokens of a `trial_answer`, gives an empty value. It needs `brace_tokens`.
 
 **Checkpoints** (`nanoinfer/signals/checkpoints.h`):
@@ -428,7 +429,7 @@ Per-token extractors (ROM) store one value per generated token up to `last_exit_
 | `ema_variance` | `alpha`, `delta`, `from_first`, `debias`, `warmup` | the exponential moving variance of the score is below `delta`, but not at the first `warmup` checkpoints | EAT |
 | `conformal` | `max_nonconformity` | 1 − score ≤ `max_nonconformity`, the conformal quantile found in calibration | LYNX |
 
-EAT's paper and code differ (`research/core-papers.md`). The paper's rule is `from_first` false, `debias` true, `warmup` 0. The code's is `from_first` true, `debias` false, `warmup` 26: its `min_distance` of 25 does not count the first checkpoint. One deviation remains: the code reports the checkpoint before the one whose variance met the bound, and ours exits at the one that met it. The fidelity check (#26) must allow for that.
+EAT's paper and code differ (`research/core-papers.md`). The paper's rule is `from_first` false, `debias` true, `warmup` 0. The code's is `from_first` true, `debias` false, `warmup` 26: its `min_distance` of 25 does not count the first checkpoint. One deviation remains: the code reports the checkpoint before the one whose variance met the bound, and ours exits at the one that met it, since an online run cannot go back. The fidelity check (§8) measures what that changes.
 
 **Output.** A directory with a `manifest.json` of kind `decisions`, whose `extractors` are those the rules read. The committed `nanoinfer/tests/data/decisions/` is the contract: the C++ writer must produce it byte for byte, and `edgeexit.manifest.read_manifest` must read it. Its decisions were worked out by hand.
 - `configs.jsonl`: one record per config: `config` (its index), `rule`, `extractor`, `exit_suffix_id`, `params`.
@@ -632,6 +633,13 @@ Every method is a signal extractor (in NanoInfer) plus a stopping rule (in `exit
 - NoThinking: the think block of [20], closed at once, with one sample per query and seed. The paper also limits its tokens by budget forcing and samples many answers in parallel; we give it one point, not a curve. Its answers are sampled with the main settings and limit, as in the paper, while exit answers are greedy and have the `exit_answer` limit.
 - Answer stability is no published method. It is Dynasor-CoT made simpler: greedy probes, and no check for hesitation words. Its answers are compared as token IDs, so two spellings of one value (`14/3` and `\frac{14}{3}`), or the same one with a space in front, count as different.
 
+**EAT** (#26) is reimplemented from the paper and the reference code, none of it copied. Where the paper is silent or the two differ:
+- Temperature and unit: the paper gives neither. The entropy is that of the distribution at temperature 0.6, in bits, as in the code, which reads the scores that sampling at 0.6 has already divided. Both set the scale of δ.
+- Inserted string: `"\n</think>\nFinal answer: "`, the code's. The code puts it after the line without the `"\n\n"` that ends it, and the paper's equations put `</think>` right after that `"\n\n"`. The engine cannot take back half a token, so ours follows the `"\n\n"`: the model sees two newlines more than in the code, and one more than in the paper. This is a deviation.
+- Checkpoints: none after the last line, which no `"\n\n"` ends; an exit there would save nothing.
+- Rule: both the paper's and the code's are settings of `ema_variance` (§6.5). Which one the matrix uses, and δ, are chosen on the dev split.
+- Token limit: the paper stops every trace at 10,000 tokens. We do not, in either side of the fidelity check.
+
 "No license file" means the authors granted no license. Copying or vendoring such code needs the author's decision (AGENTS.md, "Ask the author first"). Running it from its own checkout in `edgeexit/fidelity/` copies nothing into this repository.
 
 Thresholds are tuned on a held-out dev split, never on the test set (`RESEARCH_PLAN.md` §8.5). Each method's module docstring cites the paper (title, authors, arXiv ID) and states whether it was reimplemented from code or from the paper.
@@ -644,6 +652,10 @@ Every method with public reference code passes both levels on R1-Distill-Qwen-1.
 
 1. **Signal level.** The reference code and NanoInfer receive identical prefixes (identical token IDs, at least 30 prefixes from MATH-500), and the signal values must agree within a BF16 tolerance stated per signal.
 2. **Outcome level.** On 100 MATH-500 queries, token reduction must agree within 5 percentage points, and accuracy must fall within the bootstrap 95% CI of the reference.
+
+**EAT** (`python -m edgeexit.fidelity.eat`, #26; not run yet). `--code` names a checkout of xidulu/EAT at 93a46f7, which the tool verifies. Its entropy and exit functions are called as they are; the module's docstring lists what differs around them.
+- Signal level: 60 prefixes, two from each of the first 30 MATH-500 traces, of at most 4,096 tokens. NanoInfer's value is compared with the reference's in FP32. The tolerance follows §6.8: the largest and the mean error are each at most 4 times those of the reference in BF16.
+- Outcome level: both sides decide on the same 100 stored traces with the code's rule, α = 0.2, and the seven δ of `configs/sweeps/eat_fidelity.json`. The reference decides from its own signal, with its own strings and tokenization, so this level includes every deviation of §7. Reduction counts reasoning tokens. NanoInfer generates the exit answers of both sides, with exit suffix 0, so that only the exits differ; the paper samples 128 answers per exit instead. Every δ must pass.
 
 Methods without reference code are marked "reimplemented from paper", with every interpretation listed in the appendix. The reference code runs only in the Python tier (`edgeexit/fidelity/`). For Dynasor-CoT, the check also reports how often token-ID answer comparison and string comparison disagree (ADR-0006).
 

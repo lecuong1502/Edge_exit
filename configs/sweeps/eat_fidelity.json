@@ -1,0 +1,5 @@
+{"rules": [
+  {"rule": "ema_variance", "extractor": "eat@1", "exit_suffix_id": 0, "alpha": 0.2,
+   "delta": [1, 0.25, 0.0625, 0.015625, 0.00390625, 0.0009765625, 0.000244140625],
+   "from_first": true, "debias": false, "warmup": 26}
+]}

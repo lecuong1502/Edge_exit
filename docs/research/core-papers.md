@@ -90,7 +90,9 @@ arXiv:2509.26522v3 (2026-04-08). No venue stated. Code: xidulu/EAT (no license f
 **Signal.** EAT_n = entropy of the next-token distribution after appending the end-of-thinking token, and for older models a short prefix, to the current prefix. One forward pass, no decoding. The paper states that entropy is always computed over the full-vocabulary logits.
 - Main text (Eq. 12): the suffix is `</think>` plus a newline. This is enough for DeepSeek-R1-0528-Qwen3-8B.
 - For R1-Distill-Qwen-1.5B and R1-Distill-Llama-8B, the appendix says a prefix is needed. Eq. 13 gives `</think>\n The final answer: ` (with a trailing space). §5.2 instead says "\nFinal answer:" was used for all models.
-- Code (`compute_entropy_ngram.py`): `"\n</think>\nFinal answer: "` appended after the line's "\n\n".
+- Code (`compute_entropy_ngram.py`): `"\n</think>\nFinal answer: "` appended to the line **without** its "\n\n" (corrected in #26; an earlier version of this note said after it). In the paper's equations r_n ends with "\n\n", and `</think>` follows at once.
+- Code: the entropy is that of the distribution at **temperature 0.6**. It is computed from the `scores` of `generate(temperature=0.6)`, which Transformers has already divided by the temperature. The paper does not mention one.
+- Code: of the four values it stores per line after the plain next-token entropy, the notebooks use the first, which depends on no sampled token.
 - Code: entropy in **bits** (log base 2). The paper does not state the base. The base rescales δ, so record it.
 
 **Rule (Alg. 1).** EMA mean M_n = (1 − α)M_{n−1} + α·EAT_n and EMA variance V_n = (1 − α)V_{n−1} + α(EAT_n − M_n)², starting from M_0 = V_0 = 0. De-biased V'_n = V_n / (1 − (1 − α)^n). Exit when V'_n < δ or when `</think>` is generated.
