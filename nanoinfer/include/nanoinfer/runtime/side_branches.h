@@ -51,4 +51,14 @@ std::vector<Generation> decode_side_branches(model::CausalLm& model, KvCache& ca
                                              io::BranchKind kind, std::span<const Fork> forks,
                                              int batch, const StopCondition& stop = {});
 
+// Inserts one string of `strings` per fork, its variant, and decodes nothing: the entropy, in nats,
+// of the model's distribution at `temperature` for the token after it, in order. The forks run one
+// after another, so the cache needs one free branch. Throws std::invalid_argument if a fork does
+// not fit the cache or the model, or there is no such variant, and std::runtime_error if logits
+// contain a NaN or +inf, or no finite value.
+std::vector<float> side_branch_entropies(model::CausalLm& model, KvCache& cache,
+                                         const MainSequence& main,
+                                         std::span<const std::vector<std::int32_t>> strings,
+                                         std::span<const Fork> forks, float temperature);
+
 }  // namespace nanoinfer::runtime

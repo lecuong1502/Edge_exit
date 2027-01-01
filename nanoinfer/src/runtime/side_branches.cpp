@@ -1,11 +1,14 @@
 #include "nanoinfer/runtime/side_branches.h"
 
 #include <algorithm>
+#include <cmath>
 #include <stdexcept>
 #include <string>
 #include <utility>
 
+#include "nanoinfer/device_array.h"
 #include "nanoinfer/kernels/philox.h"
+#include "nanoinfer/kernels/softmax_entropy.h"
 
 namespace nanoinfer::runtime {
 
@@ -89,6 +92,44 @@ std::vector<Generation> decode_side_branches(model::CausalLm& model, KvCache& ca
     for (Generation& g :
          decode_batch(model, cache, slots, spec.eos_ids, settings.sampling.max_new_tokens)) {
       out.push_back(std::move(g));
+    }
+  }
+  return out;
+}
+
+std::vector<float> side_branch_entropies(model::CausalLm& model, KvCache& cache,
+                                         const MainSequence& main,
+                                         std::span<const std::vector<std::int32_t>> strings,
+                                         std::span<const Fork> forks, float temperature) {
+  const int vocab = static_cast<int>(model.config().vocab_size);
+  DeviceArray<double> scratch(kernels::softmax_entropy_scratch_size(vocab, 1));
+  DeviceArray<float> logsumexp(1), entropy(1);
+  std::vector<float> out;
+  for (const Fork& f : forks) {
+    if (f.variant >= strings.size() || strings[f.variant].empty()) {
+      throw std::invalid_argument("there is no string " + std::to_string(f.variant) +
+                                  " to insert on a side branch");
+    }
+    const std::span<const std::int32_t> ids = strings[f.variant];
+    const auto last = static_cast<int>(main.prompt_tokens + f.position - 1);  // Of the prefix.
+    LiveBranches live(cache);
+    const KvCache::Sequence branch = live.fork(main.sequence, last);
+    int rows = 0;
+    for (std::size_t first = 0; first < ids.size(); first += kernels::kMaxRows) {
+      const auto part =
+          ids.subspan(first, std::min<std::size_t>(kernels::kMaxRows, ids.size() - first));
+      model.forward(cache, branch, part, last + 1 + static_cast<int>(first));
+      rows = static_cast<int>(part.size());
+    }
+    kernels::softmax_entropy(model.logits(rows - 1, 1), vocab, 1, scratch.get(), logsumexp.get(),
+                             entropy.get(), nullptr, temperature);
+    float& value = out.emplace_back();
+    check_cuda(cudaMemcpy(&value, entropy.get(), sizeof(float), cudaMemcpyDeviceToHost),
+               "reading the entropy of a side branch");
+    if (!std::isfinite(value)) {
+      throw std::runtime_error("the logits of query " + std::to_string(main.query_id) +
+                               " after a probe at position " + std::to_string(f.position) +
+                               " contain a NaN or +inf, or no finite value");
     }
   }
   return out;

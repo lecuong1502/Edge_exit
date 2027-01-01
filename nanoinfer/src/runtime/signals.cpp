@@ -207,14 +207,20 @@ void signals(const SignalsOptions& options, std::ostream& log,
   }
 
   std::int64_t branch = 0;
+  bool decodes = false;
   for (const NamedExtractor& e : extractors) {
     for (const signals::BranchUse& use : e.extractor->side_branches()) {
-      require_branch_seed(spec, use.kind, stored.set.manifest.seed);
-      branch = std::max(branch, branch_tokens(spec, use.kind, use.variant));
+      if (!use.kind) {  // Only runs a probe prompt.
+        branch = std::max(branch, std::ssize(spec.probe_prompts.at(use.variant)));
+        continue;
+      }
+      decodes = true;
+      require_branch_seed(spec, *use.kind, stored.set.manifest.seed);
+      branch = std::max(branch, branch_tokens(spec, *use.kind, use.variant));
     }
   }
   const KvCacheSize kv_size{.capacity = static_cast<int>(longest),
-                            .branches = branch > 0 ? options.batch : 0,
+                            .branches = decodes ? options.batch : (branch > 0 ? 1 : 0),
                             .branch_capacity = static_cast<int>(branch)};
   const int max_length = static_cast<int>(longest + branch);
   require_memory(options.model_dir, config, kv_size, max_length, log);
@@ -252,7 +258,7 @@ void signals(const SignalsOptions& options, std::ostream& log,
   model.keep_hidden(layers);
   KvCache cache(model.config(), kv_size);
   // Only side branches decode; the main sequence runs as prefill, which uses no graph.
-  if (options.cuda_graphs && branch > 0) capture_graphs(model, cache, options.batch, log);
+  if (options.cuda_graphs && decodes) capture_graphs(model, cache, options.batch, log);
   MainPass main_pass(model, cache);
 
   const auto start = std::chrono::steady_clock::now();

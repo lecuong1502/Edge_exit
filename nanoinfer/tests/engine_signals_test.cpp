@@ -200,6 +200,57 @@ TEST_F(Signals, AnswerStabilityStoresTheBoxedAnswerOfAGreedyProbe) {
   EXPECT_EQ(doc.root().at("probe_tokens").as_int64(), tokens);
 }
 
+// The entropy from its definition, in bits at temperature 0.6, on a sequence with no fork.
+TEST_F(Signals, EatIsTheEntropyAfterTheInsertedEndOfThinking) {
+  auto o = options("eat");
+  o.extractors = {"eat@1"};
+  run(o);
+  const auto records = lines(o.out_dir / "signals/eat@1.jsonl");
+  const JsonDocument doc = JsonDocument::parse(records[0]);
+  EXPECT_EQ(doc.root().at("checkpoint_kind").as_string(), "step");
+  const std::vector<int> positions = {2, 5, 20, 30};
+  ASSERT_EQ(doc.root().at("positions").elements().size(), positions.size());
+  CausalLm model(nanoinfer::model::load_model(f_.model), 64);
+  for (std::size_t i = 0; i < positions.size(); ++i) {
+    EXPECT_EQ(doc.root().at("positions")[i].as_int64(), positions[i]);
+    std::vector<std::int32_t> ids = f_.prompts[0];
+    ids.insert(ids.end(), f_.outputs[0].begin(), f_.outputs[0].begin() + positions[i]);
+    ids.insert(ids.end(), {48, 5, 49});
+    KvCache cache(model.config(), {.capacity = 64});
+    for (std::size_t t = 0; t < ids.size(); ++t) {
+      model.forward(cache, cache.main(0), std::span(ids).subspan(t, 1), static_cast<int>(t));
+    }
+    std::vector<float> z(100);
+    ASSERT_EQ(cudaMemcpy(z.data(), model.logits(0, 1), 400, cudaMemcpyDeviceToHost), cudaSuccess);
+    double sum = 0.0, entropy = 0.0;
+    for (const float x : z) sum += std::exp(x / 0.6);
+    for (const float x : z) entropy -= std::exp(x / 0.6) / sum * std::log2(std::exp(x / 0.6) / sum);
+    EXPECT_NEAR(doc.root().at("values")[i].as_double(), entropy, 1e-5) << positions[i];
+  }
+  // Three inserted tokens in one pass at each checkpoint, and nothing is decoded.
+  EXPECT_EQ(doc.root().at("probe_tokens").as_int64(), 4 * 3);
+  EXPECT_EQ(doc.root().at("probe_forwards").as_int64(), 4);
+  EXPECT_EQ(records[1], R"({"query_id":4,"seed":7,"checkpoint_kind":"step","positions":[],)"
+                        R"("values":[],"probe_tokens":0,"probe_forwards":0})");
+}
+
+// It draws no token, so it needs no seed.
+TEST_F(Signals, EatReadsTracesWithoutASeedAndGivesTheSameBytesBesideOtherExtractors) {
+  auto alone = options("eat_alone");
+  alone.extractors = {"eat@1"};
+  run(alone);
+  auto beside = options("eat_beside");
+  beside.extractors = {"probe_answer@3", "eat@1"};
+  beside.batch = 3;
+  run(beside);
+  EXPECT_EQ(read(alone.out_dir / "signals/eat@1.jsonl"),
+            read(beside.out_dir / "signals/eat@1.jsonl"));
+  f_ = write_fake_traces("engine_signals_eat_no_seed", {}, std::nullopt);
+  auto greedy = options("eat_no_seed");
+  greedy.extractors = {"eat@1"};
+  EXPECT_EQ(error_of(greedy), "");
+}
+
 TEST_F(Signals, ANewerRunSpecCanTakeThePlaceOfTheTracesOwn) {
   FakeRunSpec old;
   const std::string name = "\"brace_tokens\"";
@@ -328,8 +379,8 @@ TEST_F(StoredHiddenStates, AreRefusedOnATestSplitAndForLayersTheModelLacks) {
 
 TEST_F(Signals, RefusesWhatItCannotComputeBeforeWritingAnything) {
   auto o = options("refused");
-  o.extractors = {"eat@1"};
-  EXPECT_NE(error_of(o).find("no extractor 'eat@1'"), std::string::npos);
+  o.extractors = {"eat@0"};
+  EXPECT_NE(error_of(o).find("no extractor 'eat@0'"), std::string::npos);
   o.extractors = {"probe_answer@3", "probe_answer@3"};
   EXPECT_NE(error_of(o).find("twice"), std::string::npos);
   o.extractors = {};

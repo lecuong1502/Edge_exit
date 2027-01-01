@@ -15,6 +15,7 @@
 #include <functional>
 #include <map>
 #include <memory>
+#include <optional>
 #include <span>
 #include <string>
 #include <vector>
@@ -50,9 +51,16 @@ class TraceProbe {
   std::vector<runtime::Generation> decode(io::BranchKind kind, std::span<const runtime::Fork> forks,
                                           const runtime::StopCondition& stop = {});
 
+  // One side branch per fork that runs a probe prompt of the run spec and decodes nothing: the
+  // entropy, in nats, of the next token at `temperature` (runtime::side_branch_entropies()), added
+  // to the cost.
+  std::vector<float> entropy_after(std::span<const runtime::Fork> forks, float temperature);
+
   const ProbeCost& cost() const { return cost_; }
 
  private:
+  void pay(std::int64_t inserted, std::int64_t decoded);
+
   model::CausalLm& model_;
   runtime::KvCache& cache_;
   const io::RunSpec& spec_;
@@ -62,9 +70,10 @@ class TraceProbe {
   ProbeCost cost_;
 };
 
-// The side branches an extractor decodes: their kind, and the variant of the inserted string.
+// The side branches an extractor runs: the kind they decode as, or none if they only run a probe
+// prompt (TraceProbe::entropy_after()), and the variant of the inserted string.
 struct BranchUse {
-  io::BranchKind kind = io::BranchKind::kProbe;
+  std::optional<io::BranchKind> kind;
   std::uint32_t variant = 0;
 };
 
@@ -73,7 +82,7 @@ class SignalExtractor {
   virtual ~SignalExtractor() = default;
   virtual CheckpointRule checkpoints() const = 0;
   virtual bool reads_next_token_entropy() const { return false; }
-  // Every kind of side branch it may decode, so that the pass can size the KV cache and check the
+  // Every kind of side branch it may run, so that the pass can size the KV cache and check the
   // traces before it runs.
   virtual std::vector<BranchUse> side_branches() const { return {}; }
   // One value per checkpoint, in order, all scores or all trial answers.
@@ -97,7 +106,20 @@ using ExtractorRegistry =
 // itself is issue #28.
 std::unique_ptr<SignalExtractor> answer_stability(const io::RunSpec& spec, std::int64_t n);
 
+// EAT, entropy after </think>: X. Wang, J. McInerney, L. Wang, N. Kallus, Entropy After </Think>
+// for Reasoning Model Early Exiting, arXiv:2509.26522. At each step boundary, a side branch runs
+// the probe prompt "eat.prefix" (</think> and an answer prefix), and the value is the entropy of
+// the next token over the full vocabulary. The rule is exitrules::EmaVariance.
+//
+// Reimplemented from the paper and its reference code (xidulu/EAT at 93a46f7), none of it copied.
+// The paper gives neither a temperature nor a unit. Both are the code's, so that its thresholds
+// keep their scale: temperature 0.6, since it reads the scores that sampling at 0.6 has already
+// divided, and bits. docs/SPEC.md §7 lists the deviations. Throws std::invalid_argument if the run
+// spec has no such prompt.
+std::unique_ptr<SignalExtractor> entropy_after_think(const io::RunSpec& spec);
+
 // The extractors of the engine:
+// - eat@1: entropy_after_think();
 // - answer_stability@1: answer_stability() after every 64 tokens, Dynasor's interval;
 // - next_token_entropy@1: the entropy of the model's next token at every token, for analysis. It is
 //   no method's signal.
