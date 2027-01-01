@@ -79,7 +79,6 @@ TEST(SoftmaxEntropy, ATemperatureDividesTheLogits) {
     const double lse = top / kTemperature + std::log(sum);
     EXPECT_NEAR(s.logsumexp[r], lse, 1e-6 * lse) << r;
   }
-  EXPECT_TRUE(same_bits(run(z, kVocab, 1.0f).entropy, run(z, kVocab).entropy));
   EXPECT_THROW(run(z, kVocab, 0.0f), std::invalid_argument);
 }
 

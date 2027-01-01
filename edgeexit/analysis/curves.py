@@ -42,7 +42,7 @@ class Outcome(NamedTuple):
     tokens: int  # Output tokens: up to the exit, and the exit answer.
 
 
-def _read_lines(path: Path) -> list[dict[str, Any]]:
+def read_lines(path: Path) -> list[dict[str, Any]]:
     with open(path, encoding="utf-8") as f:
         return [json.loads(line) for line in f]
 
@@ -52,17 +52,17 @@ def requests(decisions: Sequence[Path]) -> list[dict[str, int]]:
     exits, traces = set(), set()
     for directory in decisions:
         manifest = read_manifest(directory, kind="decisions")
-        traces.add(_traces_pin(_upstream(manifest["inputs"][0], "signals")))
+        traces.add(traces_pin(upstream(manifest["inputs"][0], "signals")))
         if len(traces) > 1:
             raise ValueError("the decisions are on several sets of traces; ask for each on its own")
-        for d in _read_lines(directory / "decisions.jsonl"):
+        for d in read_lines(directory / "decisions.jsonl"):
             if d["exit_pos"] is not None:
                 exits.add((d["query_id"], d["exit_pos"], d["exit_suffix_id"]))
     fields = ("query_id", "position", "exit_suffix_id")
     return [dict(zip(fields, e, strict=True)) for e in sorted(exits)]
 
 
-def _upstream(pin: Mapping[str, str], kind: str) -> dict[str, Any]:
+def upstream(pin: Mapping[str, str], kind: str) -> dict[str, Any]:
     """The manifest of an upstream directory, which must be the one that was pinned."""
     path = Path(pin["path"]) / MANIFEST_NAME
     if not path.exists() or file_sha256(path) != pin["manifest_sha256"]:
@@ -70,7 +70,7 @@ def _upstream(pin: Mapping[str, str], kind: str) -> dict[str, Any]:
     return read_manifest(path.parent, kind=kind, verify_files=False)
 
 
-def _traces_pin(manifest: Mapping[str, Any]) -> str:
+def traces_pin(manifest: Mapping[str, Any]) -> str:
     return next(i["manifest_sha256"] for i in manifest["inputs"] if i["kind"] == "traces")
 
 
@@ -84,7 +84,7 @@ def _exit_outcomes(labels: Sequence[Path], traces: set[str]) -> dict[Exit, Outco
     out = {}
     for directory in labels:
         run = read_run(directory, "labels")
-        if _traces_pin(_upstream(run["answers"], "answers")) not in traces:
+        if traces_pin(upstream(run["answers"], "answers")) not in traces:
             raise ManifestError(f"{directory} grades exit answers of other traces")
         for x in run["labels"]:
             key = ((x["query_id"], x["seed"]), x["position"], x["exit_suffix_id"])
@@ -96,7 +96,7 @@ def _probe_costs(signals: Path, extractors: Sequence[str]) -> dict[str, dict[Tra
     """The mean probe tokens of a checkpoint, by extractor and trace."""
     out = {}
     for name in extractors:
-        records = _read_lines(signals / "signals" / f"{name}.jsonl")
+        records = read_lines(signals / "signals" / f"{name}.jsonl")
         out[name] = {
             (r["query_id"], r["seed"]): r["probe_tokens"] / max(len(r["positions"]), 1)
             for r in records
@@ -114,14 +114,14 @@ def _decisions(
     configs: dict[str, dict[Trace, dict[str, Any]]] = {}
     for directory in directories:
         manifest = read_manifest(directory, kind="decisions")
-        if _traces_pin(_upstream(manifest["inputs"][0], "signals")) not in traces:
+        if traces_pin(upstream(manifest["inputs"][0], "signals")) not in traces:
             raise ManifestError(f"{directory} decides on other traces")
         names = {}
-        for c in _read_lines(directory / "configs.jsonl"):
+        for c in read_lines(directory / "configs.jsonl"):
             config = {k: c[k] for k in ("rule", "extractor", "exit_suffix_id", "params")}
             names[c["config"]] = json.dumps(config)
         costs = _probe_costs(Path(manifest["inputs"][0]["path"]), manifest["extractors"])
-        for d in _read_lines(directory / "decisions.jsonl"):
+        for d in read_lines(directory / "decisions.jsonl"):
             by_trace = configs.setdefault(names[d["config"]], {})
             trace = (d["query_id"], d["seed"])
             if trace in by_trace:

@@ -20,7 +20,9 @@ them is not importable, so ``reference_lines()`` and ``reference_signal()`` do w
 the reasoning at blank lines, and run each prefix on one growing KV cache. What differs:
 - the model is in BF16, as SPEC §8 asks; the script loads FP32, which does not fit 6 GB;
 - one sample of one token instead of 20 of 4: the first token's entropy, which the early exit reads,
-  does not depend on what is sampled;
+  does not depend on what is sampled. The script also leaves out a sample that ends within 4
+  tokens, and then keeps its tokens in the cache of the next ones; we do not repeat that;
+- a trace without any line of reasoning never exits, where the script would fail;
 - we fill the cache ourselves; the script does so with a call whose result EAT does not use;
 - we add the BOS token, as the model's tokenizer_config.json asks: Transformers 5 no longer does.
 
@@ -46,8 +48,9 @@ from typing import TYPE_CHECKING, Any, NamedTuple
 import numpy as np
 
 from edgeexit.analysis.accuracy import read_run
+from edgeexit.analysis.curves import read_lines, traces_pin, upstream
 from edgeexit.manifest import MANIFEST_NAME, ManifestError, file_sha256, read_manifest, repo_commit
-from edgeexit.paths import DATA_DIR
+from edgeexit.paths import CONFIG_DIR, DATA_DIR
 from edgeexit.runspec.build import RunSpec, read_runspec
 
 if TYPE_CHECKING:
@@ -56,6 +59,14 @@ if TYPE_CHECKING:
 REFERENCE_COMMIT = "93a46f7a8b3d401511389e8a10dc117aa7f9c287"
 FIDELITY_ROOT = DATA_DIR / "fidelity" / "eat"
 EXTRACTOR = "eat@1"
+SWEEP = CONFIG_DIR / "sweeps" / "eat_fidelity.json"
+# What the check is about (SPEC §8).
+SETUP = {
+    "model_id": "deepseek-ai/DeepSeek-R1-Distill-Qwen-1.5B",
+    "precision": "bf16",
+    "benchmark": "math500",
+}
+TRACES = 100
 # What the script appends to a prefix (--include_final_answer_str).
 REFERENCE_SUFFIX = "\n</think>\nFinal answer: "
 
@@ -104,7 +115,8 @@ def reference_lines(
 ) -> list[Line]:
     """The reference's checkpoints of one trace, whose ``output_ids`` end before ``</think>``.
 
-    The reference leaves out empty lines, and computes EAT after the last line too, which no blank
+    The reference leaves out empty lines, drops single newlines from the first and the last line,
+    and computes EAT after the last line too, which no blank
     line ends. ``Line.text`` starts at the prompt, without its BOS token.
     """
     response = tok.decode([*prompt_ids, *output_ids], skip_special_tokens=True)
@@ -224,6 +236,8 @@ def reference_exits(
     """
     if not params["from_first"] or params["debias"]:
         raise ValueError("the reference code has only the rule with from_first and without debias")
+    if not trace["entropies"]:
+        return None
     index = early_stopping.choose_early_stop_point(
         np.array(trace["entropies"]),
         params["alpha"],
@@ -300,11 +314,6 @@ def outcome_level(
     }
 
 
-def _read_lines(path: Path) -> list[dict[str, Any]]:
-    with open(path, encoding="utf-8") as f:
-        return [json.loads(line) for line in f]
-
-
 def _write_lines(path: Path, records: Sequence[Mapping[str, Any]]) -> None:
     path.write_text("".join(json.dumps(r) + "\n" for r in records))
 
@@ -312,10 +321,13 @@ def _write_lines(path: Path, records: Sequence[Mapping[str, Any]]) -> None:
 def _input(manifest: Mapping[str, Any], kind: str) -> Path:
     """The upstream directory of this kind, which must be the one that was pinned."""
     pin = next(i for i in manifest["inputs"] if i["kind"] == kind)
-    path = Path(pin["path"])
-    if file_sha256(path / MANIFEST_NAME) != pin["manifest_sha256"]:
-        raise ManifestError(f"{path} changed since its results were made; make them again")
-    return path
+    upstream(pin, kind)
+    return Path(pin["path"])
+
+
+def _driver_version() -> str:
+    query = ["nvidia-smi", "--query-gpu=driver_version", "--format=csv,noheader", "--id=0"]
+    return subprocess.run(query, capture_output=True, text=True, check=True).stdout.strip()
 
 
 def run_reference(code: Path, signals: Path, queries: int, root: Path, command: str) -> Path:
@@ -324,14 +336,14 @@ def run_reference(code: Path, signals: Path, queries: int, root: Path, command: 
     from transformers import AutoModelForCausalLM, AutoTokenizer
 
     generation, _ = load_reference(code)
-    manifest = read_manifest(signals, kind="signals", expect={"precision": "bf16"})
+    manifest = read_manifest(signals, kind="signals", expect=SETUP)
     traces_dir = _input(manifest, "traces")
     spec: RunSpec = read_runspec(_input(manifest, "runspec"))
     prompts = {q["query_id"]: q["prompt_ids"] for q in spec.queries}
     inserted = next(p for p in spec.header["probe_prompts"] if p["name"] == "eat.prefix")["ids"]
-    records = _read_lines(signals / "signals" / f"{EXTRACTOR}.jsonl")[:queries]
-    index = {t["query_id"]: t for t in _read_lines(signals / "trace_index.jsonl")}
-    outputs = {t["query_id"]: t["output_ids"] for t in _read_lines(traces_dir / "traces.jsonl")}
+    records = read_lines(signals / "signals" / f"{EXTRACTOR}.jsonl")[:queries]
+    index = {t["query_id"]: t for t in read_lines(signals / "trace_index.jsonl")}
+    outputs = {t["query_id"]: t["output_ids"] for t in read_lines(traces_dir / "traces.jsonl")}
 
     source = {"revision": manifest["model_revision"]}
     tok = AutoTokenizer.from_pretrained(manifest["model_id"], **source)
@@ -385,6 +397,14 @@ def run_reference(code: Path, signals: Path, queries: int, root: Path, command: 
         "nanoinfer_commit": commit,
         "command": command,
         "reference_commit": REFERENCE_COMMIT,
+        **{f: manifest[f] for f in (*SETUP, "model_revision", "split", "seeds")},
+        "traces_manifest_sha256": traces_pin(manifest),
+        "device": {
+            "name": torch.cuda.get_device_name(0),
+            "driver": _driver_version(),
+            "cuda": torch.version.cuda,
+            "fp32": "cpu",
+        },
         "signals": {"path": str(signals), "manifest_sha256": file_sha256(signals / MANIFEST_NAME)},
         "libraries": {"torch": torch.__version__, "transformers": transformers.__version__},
         "files": {n: file_sha256(out / n) for n in ("reference.jsonl", "prefixes.jsonl")},
@@ -410,23 +430,42 @@ def read_exits(early_stopping: Any, run: Path, decisions: Path) -> list[Exits]:
     manifest = read_manifest(decisions, kind="decisions")
     if manifest["inputs"][0]["manifest_sha256"] != results["signals"]["manifest_sha256"]:
         raise ManifestError(f"{decisions} decides on other signals than {run} compares")
-    traces = {t["query_id"]: t for t in _read_lines(run / "reference.jsonl")}
-    decided = _read_lines(decisions / "decisions.jsonl")
+    traces = {t["query_id"]: t for t in read_lines(run / "reference.jsonl")}
+    decided = read_lines(decisions / "decisions.jsonl")
     out = []
-    for c in _read_lines(decisions / "configs.jsonl"):
+    for c in read_lines(decisions / "configs.jsonl"):
         ours = {d["query_id"]: d["exit_pos"] for d in decided if d["config"] == c["config"]}
         theirs = {q: reference_exits(early_stopping, t, c["params"]) for q, t in traces.items()}
         out.append(Exits(c["params"], c["exit_suffix_id"], theirs, {q: ours[q] for q in traces}))
     return out
 
 
+def _sweep_params() -> list[dict[str, Any]]:
+    (rule,) = json.loads(SWEEP.read_text())["rules"]
+    names = ("alpha", "delta", "from_first", "debias", "warmup")
+    return [{n: rule[n] for n in names} | {"delta": delta} for delta in rule["delta"]]
+
+
 def report(run: Path, exits: Sequence[Exits], grades: Path, labels: Path) -> dict[str, Any]:
-    full = {g["query_id"]: g["correct"] for g in read_run(grades)["grades"]}
+    """Both levels. Refuses anything less than SPEC §8 asks for, or results of other traces."""
+    if [e.params for e in exits] != _sweep_params():
+        raise ValueError(f"the decisions are not those of {SWEEP}")
+    if any(len(e.reference) < TRACES for e in exits):
+        raise ValueError(f"SPEC §8 asks for {TRACES} traces")
+    traces_sha = json.loads((run / "results.json").read_text())["traces_manifest_sha256"]
+    graded_run, labels_run = read_run(grades), read_run(labels, "labels")
+    if [t["manifest_sha256"] for t in graded_run["traces"]] != [traces_sha]:
+        raise ManifestError(
+            f"{grades} does not grade the traces that {run} compares, and only them"
+        )
+    if traces_pin(upstream(labels_run["answers"], "answers")) != traces_sha:
+        raise ManifestError(f"{labels} grades exit answers of other traces than {run} compares")
+    full = {g["query_id"]: g["correct"] for g in graded_run["grades"]}
     graded = {
         (x["query_id"], x["position"], x["exit_suffix_id"]): x["correct"]
-        for x in read_run(labels, "labels")["labels"]
+        for x in labels_run["labels"]
     }
-    traces = {t["query_id"]: t for t in _read_lines(run / "reference.jsonl")}
+    traces = {t["query_id"]: t for t in read_lines(run / "reference.jsonl")}
     length = {q: t["last_exit_pos"] for q, t in traces.items()}
 
     def outcomes(side: Mapping[int, int | None], suffix: int) -> list[Outcome]:
@@ -444,7 +483,7 @@ def report(run: Path, exits: Sequence[Exits], grades: Path, labels: Path) -> dic
         )
         for e in exits
     ]
-    signal = signal_level(_read_lines(run / "prefixes.jsonl"))
+    signal = signal_level(read_lines(run / "prefixes.jsonl"))
     return {
         "signal_level": signal,
         "whole_traces": trace_difference(list(traces.values())),
@@ -492,7 +531,17 @@ def main(argv: list[str] | None = None) -> int:
         _write_lines(args.out, [dict(zip(fields, w, strict=True)) for w in sorted(wanted)])
         print(f"{len(wanted)} exit answers to generate: {args.out}")
         return 0
-    result = {"command": command, "nanoinfer_commit": repo_commit()}
+    result: dict[str, Any] = {"command": command, "nanoinfer_commit": repo_commit()}
+    result["numpy"] = np.__version__
+    result["inputs"] = {
+        str(path): file_sha256(path)
+        for path in (
+            args.run / "results.json",
+            args.decisions / MANIFEST_NAME,
+            args.grades / "results.json",
+            args.labels / "results.json",
+        )
+    }
     result |= report(args.run, exits, args.grades, args.labels)
     (args.run / "report.json").write_text(json.dumps(result, indent=2) + "\n")
     print(json.dumps(result, indent=2))
