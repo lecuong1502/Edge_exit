@@ -6,7 +6,7 @@ import types
 import pytest
 from tiny_tokenizer import tiny_tokenizer
 
-from edgeexit.fidelity import eat
+from edgeexit.fidelity import common, eat
 from edgeexit.manifest import ManifestError, file_sha256, new_manifest, write_manifest
 
 
@@ -59,9 +59,9 @@ def test_the_reference_exits_one_checkpoint_early_and_does_not_count_the_first_a
 
 
 def test_prefixes_are_spread_over_the_checkpoints_that_fit():
-    assert eat.choose_prefixes([10, 20, 30, 40, 5000], 100) == [20, 40]
-    assert eat.choose_prefixes([10], 100) == [10]
-    assert eat.choose_prefixes([5000], 100) == []
+    assert common.choose_prefixes([10, 20, 30, 40, 5000], 100) == [20, 40]
+    assert common.choose_prefixes([10], 100) == [10]
+    assert common.choose_prefixes([5000], 100) == []
 
 
 def prefix(ours, bf16=1.01, fp32=1.0):
@@ -69,13 +69,13 @@ def prefix(ours, bf16=1.01, fp32=1.0):
 
 
 def test_the_signal_tolerance_is_four_times_the_references_own_bf16_gap():
-    assert eat.signal_level([prefix(1.03)] * 30)["passed"]
-    assert not eat.signal_level([prefix(1.05)] * 30)["passed"]
+    assert common.signal_level([prefix(1.03)] * 30, "bits")["passed"]
+    assert not common.signal_level([prefix(1.05)] * 30, "bits")["passed"]
     # One wide gap of the reference excuses no error everywhere.
     wide = [prefix(1.0, bf16=2.0)] + [prefix(1.5)] * 29
-    assert not eat.signal_level(wide)["passed"]
+    assert not common.signal_level(wide, "bits")["passed"]
     with pytest.raises(ValueError, match="at least 30"):
-        eat.signal_level([prefix(1.0)] * 29)
+        common.signal_level([prefix(1.0)] * 29, "bits")
 
 
 def test_whole_traces_are_compared_where_both_have_a_checkpoint():
@@ -98,17 +98,17 @@ def test_the_bos_token_is_added_once():
 
 def test_the_outcome_level_allows_five_points_of_reduction_and_the_references_interval():
     full = [100] * 100
-    reference = [eat.Outcome(50, i < 80) for i in range(100)]
-    row = eat.outcome_level(reference, [eat.Outcome(54, i < 75) for i in range(100)], full)
+    reference = [common.Outcome(50, i < 80) for i in range(100)]
+    row = common.outcome_level(reference, [common.Outcome(54, i < 75) for i in range(100)], full)
     assert row["reduction_reference"] == pytest.approx(50)
     assert row["reduction"] == pytest.approx(46)
     low, high = row["accuracy_reference_ci95"]
     assert 70 <= low <= 74 and 86 <= high <= 90  # 80 +- 1.96 * 4.
     assert row["passed"]
-    far = [eat.Outcome(56, i < 75) for i in range(100)]
-    assert not eat.outcome_level(reference, far, full)["passed"]
-    worse = [eat.Outcome(50, i < 60) for i in range(100)]
-    assert not eat.outcome_level(reference, worse, full)["passed"]
+    far = [common.Outcome(56, i < 75) for i in range(100)]
+    assert not common.outcome_level(reference, far, full)["passed"]
+    worse = [common.Outcome(50, i < 60) for i in range(100)]
+    assert not common.outcome_level(reference, worse, full)["passed"]
 
 
 def test_only_the_pinned_checkout_is_accepted(tmp_path):
@@ -171,7 +171,7 @@ def test_the_report_joins_exits_with_the_grades_of_the_same_traces(tmp_path):
     labels_run = graded(tmp_path / "labels", "labels", labels, answers=pin(answers))
     theirs = {q: 40 if q < 50 else None for q in queries}
     ours = {q: 50 if q < 50 else None for q in queries}
-    exits = [eat.Exits(params, 0, theirs, ours) for params in eat._sweep_params()]
+    exits = [common.Exits(params, 0, theirs, ours) for params in eat._sweep_params()]
 
     got = eat.report(run, exits, grades, labels_run)
     row = got["outcome_level"][0]
