@@ -682,11 +682,23 @@ Every method with public reference code passes both levels on R1-Distill-Qwen-1.
   | 2^-10 | 30.1 | 30.0 | 85 [78, 92] | 85 |
   | 2^-12 | 25.4 | 25.7 | 82 [74, 89] | 84 |
 
-**DEER** (`python -m edgeexit.fidelity.deer`, #27; not run yet). `--code` names a checkout of iie-ycx/DEER at c9dd19f, which the tool verifies. Its confidence function is called as it is; the module's docstring lists what differs around it.
+**DEER** (`python -m edgeexit.fidelity.deer`, #27; passed, see the result below). `--code` names a checkout of iie-ycx/DEER at c9dd19f, which the tool verifies. Its confidence function is called as it is; the module's docstring lists what differs around it.
 - Signal level: up to three cues from each of the first 30 MATH-500 traces, among those of `deer@1`, after at most 4,096 tokens, with identical token IDs. Both means are compared with the reference's in FP32, with the tolerance of §6.8 as for EAT. A prefix is left out if the two most likely tokens of some step of the FP32 trial answer are closer than 0.5 in log probability: there, rounding alone can change the answer. So is one where the reference's own BF16 and FP32 answers differ, whose gap would widen the tolerance. At least 30 must remain, which `reference` checks before its long pass.
 - Outcome level: both sides decide on the same 100 stored traces, with the three λ of `configs/sweeps/deer_fidelity.json` for each extractor: `deer@1` against the script's defaults, and `deer_paper@1` against its options for the geometric mean and no limit on cues. The reference decides from its own greedy trial answers, with its own text and tokenization. NanoInfer generates the exit answers of both sides, with exit suffix 0. Every config must pass.
 - `as_scripted` in the report gives the same rows against the trial answers that `vllm-deer.py` samples at temperature 1 (§7), with one seed. They are no part of what must pass.
 - Steps: those of EAT, with `deer@1,deer_paper@1`, and a run directory under `data/fidelity/deer/`.
+- Result (run `deer-20270102-110400-e4b0fff`, `report.json`; labels `labels-20270102-124128-e4b0fff`): **passed**. Signal level, in probability, on the 56 prefixes that remain of 78: for `deer@1` the largest error is 0.013 (tolerance 0.083) and the mean error 0.0013 (tolerance 0.0061); for `deer_paper@1` they are 0.014 (tolerance 0.084) and 0.0015 (tolerance 0.0064). Outcome level, in percent over the same 100 traces; the last column is the reduction of the reference as scripted, with sampled trial answers:
+
+  | extractor | λ | reduction, reference | reduction, ours | accuracy, reference [95% CI] | accuracy, ours | reduction, as scripted |
+  |---|---|---|---|---|---|---|
+  | `deer@1` | 0.9 | 46.6 | 49.7 | 80 [72, 88] | 80 | 48.3 |
+  | `deer@1` | 0.95 | 44.8 | 45.2 | 79 [71, 87] | 81 | 42.3 |
+  | `deer@1` | 0.97 | 41.6 | 41.0 | 83 [75, 90] | 83 | 40.9 |
+  | `deer_paper@1` | 0.9 | 64.5 | 66.2 | 79 [71, 87] | 80 | 62.7 |
+  | `deer_paper@1` | 0.95 | 58.7 | 59.2 | 83 [75, 90] | 83 | 53.2 |
+  | `deer_paper@1` | 0.97 | 53.2 | 53.0 | 84 [76, 91] | 83 | 52.3 |
+
+  Against the script's sampling, one config is outside the 5 points: `deer_paper@1` at λ = 0.95, by 6.0; the other five are within both limits. On the whole traces, both sides have the same 2,806 cues, and our geometric mean differs from the reference's by 0.019 on average, where the text before the inducer is tokenized together with it (§7).
 
 Methods without reference code are marked "reimplemented from paper", with every interpretation listed in the appendix. The reference code runs only in the Python tier (`edgeexit/fidelity/`). For Dynasor-CoT, the check also reports how often token-ID answer comparison and string comparison disagree (ADR-0006).
 
