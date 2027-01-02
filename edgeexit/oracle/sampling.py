@@ -129,7 +129,11 @@ def sample(
     position: int,
 ) -> Sample:
     """Draw the token at `position` from one FP32 row of logits."""
-    u = uniform(seed, query_id, branch_id, position)
+    return draw(logits, params, uniform(seed, query_id, branch_id, position))
+
+
+def draw(logits: torch.Tensor, params: SamplingParams, u: float) -> Sample:
+    """The token that `u` in [0, 1) picks from one FP32 row of logits."""
     kept = kept_tokens(logits, params)
     if params.temperature == 0.0:
         return Sample(int(kept.nonzero()[0, 0]), 1, u, 1.0)
@@ -137,7 +141,11 @@ def sample(
     p = torch.where(kept, torch.exp(scaled - scaled[kept].max()), 0.0)
     cdf = (p / p.sum()).cumsum(0)
     token = min(
-        int(torch.searchsorted(cdf, torch.tensor(u, dtype=torch.float64), right=True)),
+        int(
+            torch.searchsorted(
+                cdf, torch.tensor(u, dtype=torch.float64, device=cdf.device), right=True
+            )
+        ),
         int(kept.nonzero()[-1, 0]),
     )
     margin = float((cdf[kept] - u).abs().min())

@@ -23,11 +23,17 @@ probe_prompts:
     source: EAT code (compute_entropy_ngram.py)
 
 # Strings at whose first occurrence in its text a side branch stops. The engine finds them with a
-# table over token IDs (docs/SPEC.md §6.2).
+# table over token IDs (docs/SPEC.md §6.2). Append new entries.
 stop_strings:
   - name: deer.trial_answer
     strings: [" }", "}\n", "}\n\n", "}.", "}.\n", "}\\", "}}", ")}", ")}.", ")}\n"]
     source: DEER code (vllm-deer.py, pred_prob_stop_tokens)
+  # One of these words anywhere in a probe's text, as part of another word too ("know"), makes its
+  # answer unusable. So the probe can stop there.
+  - name: dynasor.hesitation
+    strings: [wait, hold, but, okay, "no", hmm]
+    case_sensitive: false
+    source: Dynasor code (dynasor/core/cot.py, uncertain_words)
 
 exit_suffixes:
   - name: deer
@@ -77,8 +83,8 @@ cue_sets:
   deer: [Wait]                                    # DEER: pause before an emitted "Wait"
   lynx: [hmm, wait, alternatively]                # LYNX cue tokens
   linear_probe: [wait, double-check, alternatively, make sure, another way, verify, to confirm]
-  # Dynasor code tests decoded probe text for these words as lowercase substrings; a token-ID
-  # set is a known deviation, measured in the Dynasor fidelity check (core-papers.md).
+  # Not read: dynasor@1 finds these words with the stop strings dynasor.hesitation, which also see
+  # them inside other words, as the code does. Kept so that earlier run specs still pass T6.
   dynasor_hesitation: [wait, hold, but, okay, "no", hmm]
 
 # Side-branch kinds (SPEC §4.3: the 7-bit "kind" field of a branch ID) and their sampling.

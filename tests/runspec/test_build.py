@@ -222,8 +222,9 @@ def test_nothinking_closes_an_empty_think_block_in_the_prompt(inputs, spec, open
 
 
 def test_stop_strings_hold_for_the_models_own_tokens(spec, tok):
-    (stop,) = spec.header["stop_strings"]
+    stop = spec.header["stop_strings"][0]
     assert stop["name"] == "deer.trial_answer"
+    assert "case_sensitive" not in stop
     rows = {row[0]: row[1:] for row in stop["tokens"]}
     ids = tok("{4}.\n\nWait", add_special_tokens=False)["input_ids"]
     state, n = 0, 0
@@ -234,6 +235,46 @@ def test_stop_strings_hold_for_the_models_own_tokens(spec, tok):
     # Special tokens are left out of the text that is searched, and </think> is one here.
     (think_end,) = tok("</think>", add_special_tokens=False)["input_ids"]
     assert rows[think_end] == list(range(stop["states"]))
+
+
+def test_hesitation_words_are_found_anywhere_in_the_text_and_in_any_case(spec, tok):
+    stop = spec.header["stop_strings"][1]
+    assert stop["name"] == "dynasor.hesitation"
+    assert stop["case_sensitive"] is False
+    rows = {row[0]: row[1:] for row in stop["tokens"]}
+
+    def found(ids):
+        state = 0
+        for i in ids:
+            state = rows.get(i, [0] * stop["states"])[state]
+            if state < 0:
+                return True
+        return False
+
+    def split(*parts):
+        return [i for p in parts for i in tok(p, add_special_tokens=False)["input_ids"]]
+
+    texts = [
+        "4}\n\\]\n\nWait",
+        "4} HOLD on",
+        "4}. Now",
+        "4} is known",
+        "4} Hmm",
+        "4}\n\\]",
+        "W ait",
+    ]
+    for text in texts:
+        want = any(w in text.lower() for w in ("wait", "hold", "but", "okay", "no", "hmm"))
+        assert found(split(text)) == want, text
+        assert found(split(*text)) == want, text  # One character at a time.
+
+
+def test_t6_passes_on_a_run_spec_from_before_a_stop_string_was_added(spec, inputs):
+    stops = spec.header["stop_strings"]
+    old = replace(spec, header={**spec.header, "stop_strings": stops[:1]})
+    assert check_runspec(old, inputs) == []
+    wrong = replace(spec, header={**spec.header, "stop_strings": [{**stops[0], "states": 1}]})
+    assert any("stop_strings" in p for p in check_runspec(wrong, inputs))
 
 
 @pytest.mark.parametrize("field", ["brace_tokens", "stop_strings"])

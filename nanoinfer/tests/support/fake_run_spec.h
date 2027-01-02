@@ -38,7 +38,9 @@ struct FakeRunSpec {
                         {"variant": 4, "name": "deer.inducer", "ids": [60, 61, 62]},
                         {"variant": 5, "name": "deer.inducer_gpqa", "ids": [63]}],
       "stop_strings": [{"name": "deer.trial_answer", "states": 2,
-                        "tokens": [[45, 1, 1], [46, 0, -1], [47, -1, -1]]}],
+                        "tokens": [[45, 1, 1], [46, 0, -1], [47, -1, -1]]},
+                       {"name": "dynasor.hesitation", "case_sensitive": false, "states": 1,
+                        "tokens": [[70, -1], [71, -1]]}],
       "brace_tokens": [[45, -1, -1, null], [46, 0, 1, null], [47, -1, -1, 47]],
       "exit_suffixes": [{"variant": 0, "ids": [5, 50]}, {"variant": 1, "ids": [5, 51, 52]}],
       "branch_kind_codes": {"trial_answer": 1, "probe": 2, "exit_answer": 3, "label_answer": 4})";

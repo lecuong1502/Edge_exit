@@ -62,11 +62,11 @@ from edgeexit.fidelity.common import (
     PREFIX_QUERIES,
     SETUP,
     Exits,
+    Prefixes,
     byte_ends,
     check_checkout,
     choose_prefixes,
     input_dir,
-    new_cache,
     signal_level,
     write_lines,
 )
@@ -168,33 +168,17 @@ class Trials:
     """Trial answers after growing prefixes of one trace, which share a KV cache."""
 
     def __init__(self, model: Any, tok: PreTrainedTokenizerBase):
-        self.model, self.tok = model, tok
-        self.cache, self.held = new_cache(), []  # The tokens in the cache.
-
-    def _run(self, ids: Sequence[int]) -> torch.Tensor:
-        """The log probabilities of the token after ``ids``."""
-        import torch
-
-        same = len(self.held) if list(ids[: len(self.held)]) == self.held else 0
-        same = min(same, len(ids) - 1)
-        while same < min(len(self.held), len(ids) - 1) and self.held[same] == ids[same]:
-            same += 1
-        self.cache.crop(same)
-        with torch.inference_mode():
-            for start in range(same, len(ids), 1024):
-                part = torch.tensor([ids[start : start + 1024]], device=self.model.device)
-                out = self.model(part, past_key_values=self.cache, use_cache=True, logits_to_keep=1)
-        self.held = list(ids)
-        return torch.log_softmax(out.logits[0, -1].float(), dim=-1)
+        self.prefixes, self.tok = Prefixes(model), tok
 
     def decode(self, ids: Sequence[int], generator: torch.Generator | None = None) -> Trial:
         """Greedy, or sampled at temperature 1 with a ``generator``."""
+        import torch
 
         found: list[int] = []
         logprobs: list[float] = []
         margin = math.inf
         while len(found) < TRIAL_TOKENS:
-            p = self._run([*ids, *found])
+            p = torch.log_softmax(self.prefixes.logits([*ids, *found]), dim=-1)
             first, second = p.topk(2).values.tolist()
             margin = min(margin, first - second)
             drawn = p.argmax() if generator is None else _draw(p, generator)

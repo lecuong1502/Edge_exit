@@ -331,6 +331,8 @@ Schema v1 extensions (#25, approved by the author on 2027-01-01): the run spec f
 
 Schema v1 extension (#27, approved by the author on 2027-01-02): the run spec field `stop_strings` (§6.2). Earlier run specs and their traces stay valid, as for #25, so the version stays 1.
 
+Schema v1 extension (#28, approved 2027-01-03): the optional key `case_sensitive` in an entry of `stop_strings`, and the entry `dynasor.hesitation` (§6.2). Entries without the key are as before, and a run spec with fewer entries stays valid, so the version stays 1.
+
 The engine writes its traces manifests itself (`nanoinfer/io/manifest.h`, #14), with exactly the fields of the kind, so it needs no field check of its own. `nanoinfer_commit` is the commit the binary was built from, recorded at every build by `cmake/nanoinfer_commit.cmake`, with `-dirty` if the tree had changes then. As in Python's manifests, two builds with different uncommitted changes record the same value, so traces meant for results must come from a clean tree. `created_at` is when the manifest was written, at the end of the run. `checkpoint_sha256` maps each `.safetensors` file of the model to its SHA-256. `seeds` is `[seed]`, or `[null]` without one. `sampling` is what decoding used: the run spec's values, or temperature 0, top-p 1, and top-k 0 when greedy. `device.driver` comes from NVML, and `device.cuda` is the CUDA runtime version. `inputs` has the run spec's directory and, for a quantized model, the model's directory (kind `quantized_model`). The committed `nanoinfer/tests/data/traces/` is the contract: the C++ writer must produce its manifest byte for byte, and `edgeexit.manifest.read_manifest` must read it. Its values are made up.
 
 The manifests of signals and answers (#24) are the traces' own fields, but for `nanoinfer_commit` and `device`, which are those of the pass, and `inputs`, which has the traces and then the traces' inputs, with the run spec given by `--spec` in place of theirs (§5). For signals, `sampling` is that of the traces; for answers it is that of the exit answers. The committed `nanoinfer/tests/data/signals/` and `nanoinfer/tests/data/answers/` are their contracts, as above.
@@ -363,8 +365,8 @@ Built by `python -m edgeexit.runspec build` into `data/runspecs/<model>/<benchma
 - `cue_ids`: for each cue, the matching single tokens plus its multi-token spellings. A `word` cue matches a token whose text, without surrounding spaces and trailing punctuation, equals the word; a `substring` cue matches a token whose text contains it.
 - `brace_tokens` (#25): every ordinary token whose text has a brace, as `[id, low, net, keep]`. They tell the engine where a `\boxed{` closes. `low` is the lowest brace depth within the token and `net` the depth after it, both relative to the depth before it; `keep` is null unless there is text other than braces and spaces before the token's last `}`; then it is the first token of the vocabulary with the same text up to that `}`, which stands for all of them. Every brace counts, escaped or not. Run specs from before #25 lack this field.
 - `prompt_variant` (#25): only in a run spec built with `--prompt-variant`: the `name`, `text`, and `source` of the entry of `prompt_variants` in `configs/runspec.yaml` that ends every prompt. The text opens the think block itself, and that part is left out if the chat template has opened it. Its traces have no `</think>` of their own, so `think_end_pos` is null and the whole output is graded (§6.10).
-- `cue_sets`: which cues each method watches.
-- `stop_strings` (#27): strings at whose first occurrence in its own text a side branch stops, such as `deer.trial_answer`. Each entry has its `name`, `strings`, and `source`, and a table that finds them over token IDs (ADR-0006), since a string can start in one token and end in another. `states` counts the states; the first is 0. `tokens` holds rows of a token's ID and the next state from each state, where -1 means that a string has occurred. A token without a row leads to state 0, and a special token changes nothing, since it is left out of the text. Run specs from before #27 lack this field.
+- `cue_sets`: which cues each method watches. `dynasor_hesitation` is no longer read (#28): `stop_strings` took its place, and it stays so that earlier run specs still pass T6.
+- `stop_strings` (#27): strings at whose first occurrence in its own text a side branch stops, such as `deer.trial_answer`. Each entry has its `name`, `strings`, and `source`, and a table that finds them over token IDs (ADR-0006), since a string can start in one token and end in another. `states` counts the states; the first is 0. `tokens` holds rows of a token's ID and the next state from each state, where -1 means that a string has occurred. A token without a row leads to state 0, and a special token changes nothing, since it is left out of the text. An entry with `case_sensitive: false` (#28), such as `dynasor.hesitation`, has strings in lowercase and finds them in any case. Entries are only ever appended; an extractor that needs one that is missing says so. Run specs from before #27 lack this field.
 - `probe_prompts` and `exit_suffixes`: inserted strings with their source, each tokenized once on its own (ADR-0006). At most 256 entries each. Each entry's `variant` is its index in its list, which goes into the side-branch ID (§4.3); entries are only ever appended.
 - `sampling`: settings for `main` and for each side-branch kind (`trial_answer`, `probe`, `exit_answer`, `label_answer`; ADR-0009).
 - `branch_kind_codes`: the 7-bit `kind` value of each side-branch kind.
@@ -383,6 +385,7 @@ A signals directory holds `manifest.json` (kind `signals`), `trace_index.jsonl`,
 - `next_token_entropy@1`: the entropy of the model's next token at every token. It is for analysis and is no method's signal.
 - `deer@1` and `deer_paper@1` (#27): before each cue of the cue set `deer` ("Wait"), the confidence of a greedy trial answer after the probe prompt `deer.inducer` (`deer.inducer_gpqa` on GPQA). The answer ends where one of the stop strings `deer.trial_answer` occurs, at an EOS, or after the 20 tokens of a `trial_answer`. Its confidence is the mean probability of its tokens without the first, which the code skips: the `{` after `\boxed`, or a token that starts with it, such as `{\`; it is 0 if there is no other token. `deer@1` takes the arithmetic mean and only the first 10 cues of a trace, as the code does; `deer_paper@1` takes the geometric mean at every cue, as the paper does. They are the signals of DEER (§7). They need `stop_strings`. Running both probes the first 10 cues twice.
 - `eat@1` (#26): at every step boundary, the entropy in bits of the next token after the probe prompt `eat.prefix`, at temperature 0.6 and over the full vocabulary. Its side branch runs the prompt and decodes nothing. It is the signal of EAT (§7).
+- `dynasor@1` (#28): after every 64 tokens, the answer of a sampled probe (kind `probe`: temperature 0.6, top-p 0.95, at most 20 tokens) after the probe prompt `dynasor.probe`, which ends in `\boxed{`. The value is the tokens in the box, as for `answer_stability@1`. It is empty if the probe's text holds one of the stop strings `dynasor.hesitation`, before or after the box closes and also inside another word ("know" holds "no"), as in the code. So a probe goes on after its box closes, and stops early only at a hesitation word, after which its answer cannot count. It is the signal of Dynasor-CoT (§7), and needs `brace_tokens`, `stop_strings`, and traces with a seed.
 - `answer_stability@1` (#25): after every 64 tokens, a greedy trial answer after Dynasor's probe prompt, which ends in `\boxed{`. The value is the tokens in the box (`nanoinfer/signals/boxed_answer.h`): up to the first `}` without a `{` of its own, as in the Dynasor code. The closing token is left out, so that `}` and `}.` end the same answer, unless `keep` says that it may hold text of the answer; then the token that `keep` names takes its place, so that `)}` and `)}.` also give one answer. The probe stops where the box closes, and pays for no token after it. A box that is empty, or still open after the 20 tokens of a `trial_answer`, gives an empty value. It needs `brace_tokens`.
 
 **Checkpoints** (`nanoinfer/signals/checkpoints.h`):
@@ -622,7 +625,7 @@ Every method is a signal extractor (in NanoInfer) plus a stopping rule (in `exit
 | NoThinking [20] | prompt variant `nothinking` (§6.2) | — | — | — | not used: from the paper | — |
 | Answer stability (simple) | `answer_stability@1`: IDs of a greedy boxed answer (§6.4) | every N tokens, N = 64 | P1 | k identical in a row | ours | — |
 | DEER [2] | confidence of a greedy trial answer (≤ 20 tokens): mean of max-token probabilities (`deer@1` as in the code for R1-Distill, `deer_paper@1` as in the paper) | cue: before an emitted "Wait" | P1 | C > λ, λ = 0.95 | yes, MIT | 2-level |
-| Dynasor-CoT [9][10] | probe answer IDs (sampled probe, ≤ 20 tokens) | every N tokens, N = 64 | P1 | last k answers equal, non-empty, no hesitation word (the extractor stores an empty answer for a probe with one, which breaks the run); k ∈ {2, 3, 5, 8} | yes, MIT | 2-level |
+| Dynasor-CoT [9][10] | `dynasor@1`: probe answer IDs (sampled probe, ≤ 20 tokens; §6.4) | every N tokens, N = 64 | P1 | last k answers equal, non-empty, no hesitation word (the extractor stores an empty answer for a probe with one, which breaks the run); k ∈ {2, 3, 5, 8} | yes, MIT | 2-level |
 | EAT [11] | entropy of the next token after `</think>` + answer prefix, over the full vocabulary | step ("\n\n" line end) | P2 | de-biased EMA variance < δ, α ≈ 0.2, δ swept | yes, no license file | 2-level |
 | EAT + BEP | entropy bounds | step | P2 (bounded) | same rule; decide from bounds, fall back if inconclusive | — | agreement with EAT |
 | Linear probe [12] | 2-layer MLP (or linear) on the last-layer hidden state | step: end of a reasoning chunk (paper: keyword split + offline LLM answer extraction; online we need a token rule, a deviation) | P3 | p > Thr, Thr = 0.85–0.9 | yes, no license file | 2-level |
@@ -645,6 +648,18 @@ Every method is a signal extractor (in NanoInfer) plus a stopping rule (in `exit
 - Main sequence: unchanged, so DEER is a pure stopping rule. The script goes on from `Wait` even where the model wrote a longer token.
 - Thinking limit: the script also ends the reasoning at `--think_ratio` of the token limit. That is a budget, and is off on both sides of the fidelity check.
 - The Qwen3 script differs: it stops a trial answer at `</think>`, gives 0 to one that does not reach it, and takes the geometric mean. That variant is not implemented; `deer@1` is the code's method for R1-Distill models only.
+
+**Dynasor-CoT** (#28) is reimplemented from the reference code (`dynasor/core/cot.py`); only its strings are copied. Where the code and the paper differ, or ours differs from the code:
+- Rule: the code's, k equal answers in a row. The paper instead asks for a large enough share of the last w answers, and leaves out those with a hesitation word; that variant is not implemented.
+- Comparison: answers are equal as token IDs (ADR-0006). The code's `math_equal()` is looser: it ignores case, takes equal mathematics for equal (`14/3` and `\dfrac{14}{3}` differ for us), and numbers also if they differ by a factor of 100 or by a relative 1e-4. So we can exit later than the code, and the fidelity check reports how often the two disagree.
+- Inserted string: the probe prompt is tokenized on its own (ADR-0006), while the code tokenizes it together with the text before it, so the token IDs can differ. The outcome level includes this.
+- Main sequence: sampled with the model card's settings (temperature 0.6), where the code's default temperature is 0.7.
+- Exit position: ours is the checkpoint itself, as in the paper. The code sends each probe together with the request for the next 64 tokens, and so exits 64 tokens after the probe that decided it.
+- First checkpoint: ours is after 64 tokens. The code also probes before the first token.
+- Exit answer: the model writes it after the exit suffix, as for every method. The code prints the answer that the probes agree on, and generates nothing.
+- Cost: our probe stops at a hesitation word, where the code decodes all 20 tokens. No decision depends on the tokens after it.
+- Interval: 64 tokens, as at every effort level of the code but the most aggressive one (32).
+- The code's servers (`dynasor/cli/vllm_server.py`, `sglang_server.py`) decide in a function, `should_early_exit()`, that ends in `return True`. Read literally, they exit at the first probe without a hesitation word once there are k, whether or not the answers agree. We follow `cot.py`, which does compare them.
 
 **EAT** (#26) is reimplemented from the paper and the reference code, none of it copied. Where the paper is silent or the two differ:
 - Temperature and unit: the paper gives neither. The entropy is that of the distribution at temperature 0.6, in bits, as in the code, which reads the scores that sampling at 0.6 has already divided. Both set the scale of δ.
@@ -700,7 +715,33 @@ Every method with public reference code passes both levels on R1-Distill-Qwen-1.
 
   Against the script's sampling, one config is outside the 5 points: `deer_paper@1` at λ = 0.95, by 6.0; the other five are within both limits. On the whole traces, both sides have the same 2,806 cues, and our geometric mean differs from the reference's by 0.019 on average, where the text before the inducer is tokenized together with it (§7).
 
-Methods without reference code are marked "reimplemented from paper", with every interpretation listed in the appendix. The reference code runs only in the Python tier (`edgeexit/fidelity/`). For Dynasor-CoT, the check also reports how often token-ID answer comparison and string comparison disagree (ADR-0006).
+**Dynasor-CoT** (`python -m edgeexit.fidelity.dynasor`, #28; passed, see the result below). `--code` names a checkout of hao-ai-lab/Dynasor at 0d2f1b9, which the tool verifies. The loop of `dynasor/core/cot.py` runs as it is, with a client that plays back a stored trace and answers its probes; the module's docstring lists what differs around it.
+- Random numbers: the reference's probes draw those of our sampler for the same checkpoint (§4.3), so the two sides differ by their methods and not by luck.
+- Signal level: three checkpoints from each of the first 30 MATH-500 traces, after at most 4,096 tokens, with identical token IDs: two with a usable answer on our side and one without, where there are such. An answer has no distance, so the tolerance is in which prefixes count. One is left out if some token of the FP32 probe changes when its random number and top-p each move by 0.02, or if the reference's own BF16 and FP32 probes differ: there, rounding alone can change the answer. On the others, at least 30 and at least 15 of them with a usable answer of the reference's, every answer must equal the reference's in FP32 as text, without the spaces around it.
+- Outcome level: both sides decide on the same 100 stored traces with k = 2, 3, 5, and 8 (`configs/sweeps/dynasor_fidelity.json`). The reference decides from its own probes, text, and tokenization, and exits 64 tokens after the probe that decides (§7), so this level includes the deviations in rule timing, first checkpoint, and comparison. NanoInfer generates the exit answers of both sides, with the exit suffix `dynasor`. Every k must pass. The report also gives the reference's reduction without the lag, and how many of the answers it prints itself are correct.
+- Answer comparison (ADR-0006): on our own answers, over the checkpoints whose last k are all usable, how often token IDs, text, and the code's `eqaul_group()` find them equal. The differences are the disagreement rates.
+- Steps: those of EAT, with `dynasor@1`, and a run directory under `data/fidelity/dynasor/`.
+- Result (run `dynasor-20270102-193158-1cb0730`, `report.json`; labels `labels-20270103-003822-410ed9e`): **passed**. Signal level: on the 43 prefixes that remain of 78, 36 of them with an answer, all 43 answers are the reference's. Outcome level, in percent over the same 100 traces; "without lag" is the reference's reduction if it exited at the probe that decides, as ours does:
+
+  | k | reduction, reference | reduction, ours | accuracy, reference [95% CI] | accuracy, ours | reduction, reference without lag |
+  |---|---|---|---|---|---|
+  | 2 | 45.6 | 45.2 | 84 [76, 91] | 84 | 46.5 |
+  | 3 | 31.2 | 31.0 | 84 [77, 91] | 84 | 31.9 |
+  | 5 | 19.0 | 18.6 | 85 [78, 92] | 85 | 19.5 |
+  | 8 | 14.5 | 14.9 | 85 [78, 92] | 85 | 14.7 |
+
+  For every k, as many of the answers that the script prints itself are correct as of those that the model writes after the same exits. On the whole traces, 7,170 of 7,493 answers (95.7%) have the reference's text, where it tokenizes the trace's text itself (§7).
+
+  Answer comparison, on the runs of k usable answers in a row; the last two columns are the disagreement rates, in percent of the runs:
+
+  | k | runs | equal as token IDs | equal as text | equal for the script | IDs against text | IDs against the script |
+  |---|---|---|---|---|---|---|
+  | 2 | 1,479 | 1,060 | 1,060 | 1,119 | 0.0 | 4.0 |
+  | 3 | 1,128 | 746 | 746 | 791 | 0.0 | 4.0 |
+  | 5 | 790 | 475 | 475 | 498 | 0.0 | 2.9 |
+  | 8 | 572 | 307 | 307 | 317 | 0.0 | 1.7 |
+
+Methods without reference code are marked "reimplemented from paper", with every interpretation listed in the appendix. The reference code runs only in the Python tier (`edgeexit/fidelity/`).
 
 ---
 

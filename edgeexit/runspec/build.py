@@ -23,7 +23,13 @@ from edgeexit.manifest import (
     write_manifest,
 )
 from edgeexit.runspec.benchmarks import Query
-from edgeexit.runspec.config import BenchmarkConfig, InsertedString, ModelConfig, RunSpecConfig
+from edgeexit.runspec.config import (
+    BenchmarkConfig,
+    InsertedString,
+    ModelConfig,
+    RunSpecConfig,
+    StopStrings,
+)
 from edgeexit.runspec.patterns import (
     TokenTable,
     brace_tokens,
@@ -130,6 +136,14 @@ def _tokenized(
     ]
 
 
+def _stop_strings(emitted: Sequence[str], s: StopStrings) -> dict[str, Any]:
+    entry: dict[str, Any] = {"name": s.name, "strings": s.strings, "source": s.source}
+    if s.case_sensitive:
+        return entry | stop_table(emitted, s.strings)
+    lowered = [text.lower() for text in emitted]
+    return entry | {"case_sensitive": False} | stop_table(lowered, s.strings)
+
+
 def build_runspec(inputs: RunSpecInputs) -> RunSpec:
     tok, model, bench, cfg = inputs.tok, inputs.model, inputs.bench, inputs.cfg
     if len(inputs.queries) > MAX_QUERY_ID + 1:
@@ -160,11 +174,7 @@ def build_runspec(inputs: RunSpecInputs) -> RunSpec:
         "think_end_ids": string_alternatives(tok, cfg.think_end),
         "step_boundary_ids": tokens_containing(table, cfg.step_boundary),
         "brace_tokens": brace_tokens(table),
-        "stop_strings": [
-            {"name": s.name, "strings": s.strings, "source": s.source}
-            | stop_table(emitted, s.strings)
-            for s in cfg.stop_strings
-        ],
+        "stop_strings": [_stop_strings(emitted, s) for s in cfg.stop_strings],
         "cue_ids": {c.name: cue_patterns(tok, table, c) for c in cfg.cues},
         "cue_sets": cfg.cue_sets,
         "probe_prompts": _tokenized(tok, cfg.probe_prompts),
@@ -259,7 +269,8 @@ def check_runspec(spec: RunSpec, inputs: RunSpecInputs) -> list[str]:
     - Each record's ``prompt_ids`` decode back to exactly the rendered chat-template text, so
       tokenization lost or added nothing (for example a doubled BOS).
 
-    A field that the run spec is too old to have (``ADDED_FIELDS``) is no problem.
+    A field that the run spec is too old to have (``ADDED_FIELDS``) is no problem, nor are
+    ``stop_strings`` that were appended since.
     Both use HF's own tokenizer and template, so T6 cannot catch a bug inside HF itself.
     Returns one line per problem; an empty list means T6 passes.
     """
@@ -268,7 +279,10 @@ def check_runspec(spec: RunSpec, inputs: RunSpecInputs) -> list[str]:
     for key in sorted(set(spec.header) | set(fresh.header)):
         if key in ADDED_FIELDS and key not in spec.header:
             continue
-        if _as_json(spec.header.get(key)) != _as_json(fresh.header.get(key)):
+        want = fresh.header.get(key)
+        if key == "stop_strings" and spec.header[key]:
+            want = want[: len(spec.header[key])]
+        if _as_json(spec.header.get(key)) != _as_json(want):
             problems.append(f"runspec.json {key} differs from a fresh build")
     if len(spec.queries) != len(fresh.queries):
         problems.append(f"{len(spec.queries)} records, expected {len(fresh.queries)}")
