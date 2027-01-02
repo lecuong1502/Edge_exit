@@ -28,7 +28,8 @@ for each k. What differs from a run of the script:
 - the trace ends at the last position where a method can exit. The script also probes the answer
   after ``</think>``;
 - ``latex2sympy2`` is stood in for by ``latex2sympy2_extended``, its fork, which math-verify brings
-  along. The original needs an ANTLR version that math-verify cannot use.
+  along. The original needs an ANTLR version that math-verify cannot use;
+- its comparison of two answers has a time limit, 10 seconds, and counts as different after it.
 
 Its servers (such as ``dynasor/cli/vllm_server.py``) are not what we compare with: their
 ``should_early_exit()`` ends in ``return True``, so they exit at the first probe without a
@@ -47,6 +48,8 @@ import importlib
 import io
 import itertools
 import json
+import multiprocessing
+import resource
 import sys
 import types
 from collections.abc import Callable, Iterator, Mapping, Sequence
@@ -95,17 +98,28 @@ EXIT_TEXT = "Oh, I have got the answer to the whole problem"
 # move by this much. Where one is not, BF16 rounding alone can change the probe, and its prefix is
 # left out, as are those where the reference's own probes in BF16 and FP32 differ.
 NEAR_TIE = 0.02
-# Prefixes per query: with a usable answer on our side, and without.
+# Prefixes per query: with a usable answer on our side, and without. So many of those that are left
+# must have one on the reference's.
 WITH_ANSWER, WITHOUT_ANSWER = 2, 1
+MIN_WITH_ANSWER = 15
+
+# The limits of one call of the script's math_equal().
+EQUAL_SECONDS = 10.0
+EQUAL_BYTES = 8 * 2**30
 
 
 def load_reference(code: Path) -> Any:
     """The reference's ``dynasor/core/cot.py``, at the pinned commit."""
     check_checkout(code, REPO, REFERENCE_COMMIT)
-    return import_reference(code)
+    cot, evaluator = import_reference(code)
+    cot.limited_equal = LimitedEqual(code)
+    # The same pairs come back in every window and for every k.
+    evaluator.math_equal = functools.cache(cot.limited_equal)
+    return cot
 
 
-def import_reference(code: Path) -> Any:
+def import_reference(code: Path) -> tuple[Any, Any]:
+    """The reference's ``cot`` and ``evaluator`` modules. They do not stay in ``sys.modules``."""
     import latex2sympy2_extended
 
     # word2number is for a function that nothing here calls.
@@ -121,9 +135,75 @@ def import_reference(code: Path) -> Any:
             del sys.modules[name]
         evaluator = importlib.import_module("dynasor.core.evaluator")
         cot = importlib.import_module("dynasor.core.cot")
-    # The same pairs come back in every window and for every k.
-    evaluator.math_equal = functools.lru_cache(maxsize=None)(evaluator.math_equal)
-    return cot
+    return cot, evaluator
+
+
+class LimitedEqual:
+    """The script's ``math_equal()`` in a process of its own, with a time limit.
+
+    It gives a model's text to sympy without one, and an answer such as ``9^{9^{9}}`` never returns.
+    A pair that reaches the limit counts as different, and is kept in ``cut_off``.
+    """
+
+    def __init__(self, code: Path, seconds: float = EQUAL_SECONDS):
+        self.code, self.seconds = code, seconds
+        self.cut_off: list[tuple[str, str]] = []
+        self.worker: Any = None
+        self.pipe: Any = None
+
+    def __call__(self, a: str, b: str) -> bool:
+        if self.worker is None:
+            self._start()
+        self.pipe.send((a, b))
+        if self.pipe.poll(self.seconds):
+            try:
+                equal, error = self.pipe.recv()
+            except EOFError:  # It died, out of memory in C code for example.
+                self._stop()
+            else:
+                if error is None:
+                    return equal
+                if not isinstance(error, MemoryError):
+                    raise error
+        else:
+            self._stop()
+        self.cut_off.append((a, b))
+        print(f"comparison cut off, taken as different: {a!r}, {b!r}", file=sys.stderr, flush=True)
+        return False
+
+    def _start(self) -> None:
+        # Not a fork: this process may use CUDA.
+        context = multiprocessing.get_context("spawn")
+        self.pipe, theirs = context.Pipe()
+        self.worker = context.Process(target=_compare, args=(self.code, theirs), daemon=True)
+        self.worker.start()
+        theirs.close()  # So that the end of the worker is the end of the pipe.
+        try:
+            self.pipe.recv()  # Its start does not count.
+        except EOFError:
+            self._stop()
+            raise RuntimeError("the process that compares answers did not start") from None
+
+    def _stop(self) -> None:
+        self.worker.kill()
+        self.worker.join()
+        self.pipe.close()
+        self.worker = self.pipe = None
+
+
+def _compare(code: Path, pipe: Any) -> None:
+    """The process of ``LimitedEqual``: says that it is ready, then answers pair after pair."""
+    resource.setrlimit(resource.RLIMIT_AS, (EQUAL_BYTES, EQUAL_BYTES))
+    _, evaluator = import_reference(code)
+    pipe.send(None)
+    with contextlib.suppress(EOFError):  # The other side has ended.
+        while True:
+            a, b = pipe.recv()
+            try:
+                result = bool(evaluator.math_equal(a, b)), None
+            except Exception as error:
+                result = False, error
+            pipe.send(result)
 
 
 class StoredTrace:
@@ -268,11 +348,11 @@ def probe_prompt(header: Mapping[str, Any]) -> dict[str, Any]:
 def steady(logits: torch.Tensor, params: SamplingParams, u: float, token: int) -> bool:
     from edgeexit.oracle.sampling import draw
 
-    def moved(d: float, e: float) -> int:
-        near = dataclasses.replace(params, top_p=min(params.top_p + d, 1.0))
-        return draw(logits, near, min(max(u + e, 0.0), 1.0 - 2**-24)).token
+    def moved(by_top_p: float, by_u: float) -> int:
+        near = dataclasses.replace(params, top_p=min(params.top_p + by_top_p, 1.0))
+        return draw(logits, near, min(max(u + by_u, 0.0), 1.0 - 2**-24)).token
 
-    return all(moved(d, e) == token for d, e in itertools.product((-NEAR_TIE, NEAR_TIE), repeat=2))
+    return all(moved(*by) == token for by in itertools.product((-NEAR_TIE, NEAR_TIE), repeat=2))
 
 
 def usable_answer(cot: Any, text: str) -> str:
@@ -303,7 +383,8 @@ def comparisons(
 
     ``runs`` counts the checkpoints whose last k answers are all usable, so that the comparison is
     what decides; the others, those that each way finds equal: token IDs (ours, ADR-0006), text, and
-    the script's own, which also takes equal mathematics for equal.
+    the script's own, which also takes equal mathematics for equal. This counts how the comparisons
+    differ (ADR-0006) and decides no exit: that is ``exitrules::KIdentical`` (ADR-0004).
     """
     out = {}
     for k in ks:
@@ -452,7 +533,7 @@ def run_reference(code: Path, signals: Path, queries: int, root: Path, command: 
             f.flush()
             print(f"[{i + 1}/{len(index)}] query {q}: {len(found)} probes", flush=True)
     results = common.results(out, command, commit, REFERENCE_COMMIT, signals, manifest)
-    results |= {"near_tie": NEAR_TIE}
+    results |= {"near_tie": NEAR_TIE, "comparisons_cut_off": cot.limited_equal.cut_off}
     (out / "results.json").write_text(json.dumps(results, indent=2) + "\n")
     return out
 
@@ -483,6 +564,9 @@ def clear_prefixes(prefixes: Sequence[Mapping[str, Any]]) -> list[Mapping[str, A
     clear = [p for p in prefixes if p["steady"] and p["probe_bf16"] == p["probe_fp32"]]
     if len(clear) < MIN_PREFIXES:
         raise ValueError(f"SPEC §8 asks for {MIN_PREFIXES} prefixes, and {len(clear)} are clear")
+    answers = sum(p["reference_fp32"] != "" for p in clear)
+    if answers < MIN_WITH_ANSWER:
+        raise ValueError(f"SPEC §8 asks for {MIN_WITH_ANSWER} answers, and there are {answers}")
     return clear
 
 

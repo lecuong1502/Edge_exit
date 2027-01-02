@@ -116,6 +116,46 @@ def test_the_signal_level_wants_every_answer_that_rounding_cannot_change():
         dynasor.signal_level([prefix()] * 29 + unclear)
 
 
+def test_empty_answers_alone_are_no_check():
+    with pytest.raises(ValueError, match="asks for 15 answers"):
+        dynasor.signal_level([prefix("", "")] * 40 + [prefix()] * 14)
+
+
+EVALUATOR = """
+import time
+from latex2sympy2 import latex2sympy
+from word2number import w2n
+
+
+def math_equal(a, b):
+    if a == "slow":
+        time.sleep(60)
+    if a == "big":
+        bytearray(2**40)
+    return a.strip() == b.strip()
+"""
+
+
+def test_a_comparison_that_never_ends_is_cut_off_and_the_next_one_works(tmp_path):
+    core = tmp_path / "dynasor" / "core"
+    core.mkdir(parents=True)
+    for package in (core.parent, core):
+        (package / "__init__.py").write_text("")
+    (core / "evaluator.py").write_text(EVALUATOR)
+    (core / "cot.py").write_text("from dynasor.core.evaluator import math_equal\n")
+    equal_within = dynasor.LimitedEqual(tmp_path, seconds=1.0)
+    assert equal_within("4", " 4") and not equal_within("4", "5")
+    assert not equal_within("slow", "slow")
+    assert equal_within("4", "4")
+    assert not equal_within("big", "big")
+    assert equal_within.cut_off == [("slow", "slow"), ("big", "big")]
+
+
+def test_a_comparison_process_that_cannot_start_is_an_error_and_no_hang(tmp_path):
+    with pytest.raises(RuntimeError, match="did not start"):
+        dynasor.LimitedEqual(tmp_path)("4", "4")
+
+
 def test_prefixes_are_chosen_with_and_without_an_answer():
     ours = {64 * i: [1] if i > 5 else [] for i in range(1, 11)}
     got = dynasor.prefix_positions(ours, prompt_tokens=10)
