@@ -103,7 +103,7 @@ using ExtractorRegistry =
 // The prompt and the idea of comparing successive answers are from Dynasor-CoT: Y. Fu et al.,
 // Efficiently Scaling LLM Reasoning Programs with Certaindex, arXiv:2412.20993. What makes this
 // baseline simpler: its probes are greedy, and it does not look for hesitation words. Dynasor-CoT
-// itself is issue #28.
+// itself is dynasor().
 std::unique_ptr<SignalExtractor> answer_stability(const io::RunSpec& spec, std::int64_t n);
 
 // EAT, entropy after </think>: X. Wang, J. McInerney, L. Wang, N. Kallus, Entropy After </Think>
@@ -135,9 +135,25 @@ enum class DeerVersion { kCode, kPaper };
 std::unique_ptr<SignalExtractor> trial_answer_confidence(const io::RunSpec& spec,
                                                          DeerVersion version);
 
+// Dynasor-CoT: Y. Fu, J. Chen, Y. Zhuang, Z. Fu, I. Stoica, H. Zhang, Reasoning Without
+// Self-Doubt: More Efficient Chain-of-Thought Through Certainty Probing, ICLR 2025 Workshop
+// FM-Wild, and Y. Fu et al., Efficiently Scaling LLM Reasoning Programs with Certaindex,
+// arXiv:2412.20993. After every `n` output tokens, a side branch runs the prompt "dynasor.probe"
+// and decodes a sampled probe of at most 20 tokens (temperature 0.6, top-p 0.95). The value is the
+// tokens in the box, or none if the probe's text holds a hesitation word ("dynasor.hesitation"),
+// before or after the box closes. So the box does not end a probe, but a hesitation word does. The
+// rule is exitrules::KIdentical.
+//
+// Reimplemented from the reference code (hao-ai-lab/Dynasor at 0d2f1b9, MIT, dynasor/core/cot.py),
+// none of it copied but the strings. docs/SPEC.md §7 lists the deviations. Throws
+// std::invalid_argument if the run spec lacks the brace tokens, the words, or the prompt.
+std::unique_ptr<SignalExtractor> dynasor(const io::RunSpec& spec, std::int64_t n);
+
 // The extractors of the engine:
 // - eat@1: entropy_after_think();
 // - deer@1 and deer_paper@1: trial_answer_confidence(), as in the code and as in the paper;
+// - dynasor@1: dynasor() after every 64 tokens, the code's interval but for its most
+//   aggressive level (32);
 // - answer_stability@1: answer_stability() after every 64 tokens, Dynasor's interval;
 // - next_token_entropy@1: the entropy of the model's next token at every token, for analysis. It is
 //   no method's signal.

@@ -50,6 +50,7 @@ class ProbeAnswer : public SignalExtractor {
 ExtractorRegistry registry() {
   ExtractorRegistry r = builtin_extractors();
   r["stability@8"] = [](const RunSpec& spec) { return answer_stability(spec, 8); };
+  r["dynasor@4"] = [](const RunSpec& spec) { return dynasor(spec, 4); };
   r["probe_answer@3"] = [](const RunSpec&) { return std::make_unique<ProbeAnswer>(); };
   return r;
 }
@@ -198,6 +199,80 @@ TEST_F(Signals, AnswerStabilityStoresTheBoxedAnswerOfAGreedyProbe) {
     tokens += 2 + (last - all.output_ids.begin());
   }
   EXPECT_EQ(doc.root().at("probe_tokens").as_int64(), tokens);
+}
+
+// Here 40 tokens close a box and 20 others are hesitation words, so that the random model's sampled
+// probes end in every way.
+TEST_F(Signals, DynasorStoresTheAnswerOfASampledProbeWithoutHesitation) {
+  FakeRunSpec spec;
+  std::string braces = "\"brace_tokens\": [", words = "\"tokens\": [";
+  for (int id = 60; id < 100; ++id) {
+    braces += (id == 60 ? "[" : ", [") + std::to_string(id) + ", -1, -1, null]";
+  }
+  for (int id = 40; id < 60; ++id) {
+    words += (id == 40 ? "[" : ", [") + std::to_string(id) + ", -1]";
+  }
+  const auto from = spec.branches.find("\"brace_tokens\"");
+  spec.branches.replace(from, spec.branches.find("]]", from) + 2 - from, braces + "]");
+  const std::string old = "\"tokens\": [[70, -1], [71, -1]";
+  spec.branches.replace(spec.branches.find(old), old.size(), words);
+  f_ = write_fake_traces("engine_signals_dynasor", spec);
+  auto o = options("dynasor");
+  o.extractors = {"dynasor@4"};
+  o.batch = 3;
+  run(o);
+  const JsonDocument doc = JsonDocument::parse(lines(o.out_dir / "signals/dynasor@4.jsonl")[0]);
+  EXPECT_EQ(doc.root().at("checkpoint_kind").as_string(), "every_n");
+  ASSERT_EQ(doc.root().at("positions").elements().size(), 8u);
+
+  CausalLm model(nanoinfer::model::load_model(f_.model), 64);
+  std::int64_t tokens = 0;
+  int answers = 0, hesitations = 0, after_the_box = 0;
+  for (std::size_t i = 0; i < 8; ++i) {
+    const int position = 4 * (static_cast<int>(i) + 1);
+    ASSERT_EQ(doc.root().at("positions")[i].as_int64(), position);
+    KvCache cache(model.config(), {.capacity = 64, .branches = 1, .branch_capacity = 8});
+    std::vector<std::int32_t> ids = f_.prompts[0];
+    ids.insert(ids.end(), f_.outputs[0].begin(), f_.outputs[0].begin() + position);
+    for (std::size_t t = 0; t < ids.size(); ++t) {
+      model.forward(cache, cache.main(0), std::span(ids).subspan(t, 1), static_cast<int>(t));
+    }
+    // The whole probe, which no word and no brace ends.
+    const auto all = nanoinfer::runtime::decode_side_branches(
+        model, cache, {.sequence = cache.main(0), .prompt_tokens = 3, .query_id = 0, .seed = 7},
+        nanoinfer::io::read_run_spec(f_.spec), BranchKind::kProbe,
+        std::vector<Fork>{{.position = position, .variant = 2}}, 1)[0];
+    const auto& out = all.output_ids;
+    const auto word = std::ranges::find_if(out, [](int id) { return id >= 40 && id < 60; });
+    const auto close = std::ranges::find_if(out, [](int id) { return id >= 60; });
+    std::vector<std::int32_t> want;
+    if (word == out.end() && close != out.end()) want.assign(out.begin(), close);
+    std::vector<std::int32_t> got;
+    for (const auto& id : doc.root().at("values")[i].elements()) {
+      got.push_back(static_cast<std::int32_t>(id.as_int64()));
+    }
+    EXPECT_EQ(got, want) << position;
+    answers += !want.empty();
+    hesitations += word != out.end();
+    after_the_box += word != out.end() && close < word;
+    // Two inserted tokens, and every decoded one before the last. The box does not end a probe.
+    const auto last = word == out.end() ? out.end() - 1 : word;
+    tokens += 2 + (last - out.begin());
+  }
+  EXPECT_GT(answers, 0);
+  EXPECT_GT(hesitations, 0);
+  EXPECT_GT(after_the_box, 0);
+  EXPECT_EQ(doc.root().at("probe_tokens").as_int64(), tokens);
+}
+
+TEST_F(Signals, DynasorNeedsARunSpecWithItsHesitationWords) {
+  FakeRunSpec old;
+  old.branches.replace(old.branches.find("dynasor.hesitation"), 18, "other");
+  f_ = write_fake_traces("engine_signals_dynasor_old_spec", old);
+  auto o = options("dynasor_old");
+  o.extractors = {"dynasor@1"};
+  EXPECT_NE(error_of(o).find("dynasor.hesitation"), std::string::npos);
+  EXPECT_FALSE(fs::exists(o.out_dir));
 }
 
 // The entropy from its definition, in bits at temperature 0.6, on a sequence with no fork.

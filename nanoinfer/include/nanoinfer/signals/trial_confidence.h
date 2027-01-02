@@ -1,18 +1,11 @@
 #pragma once
 
-// DEER's trial answer: where it ends, and how sure the model is of it (docs/SPEC.md §6.4). The
-// paper and the code it follows are cited at trial_answer_confidence() (signals/extractor.h).
-// CUDA-free.
+// How sure the model is of DEER's trial answer (docs/SPEC.md §6.4). The paper and the code it
+// follows are cited at trial_answer_confidence() (signals/extractor.h). CUDA-free.
 
-#include <cstdint>
 #include <span>
 
-#include "nanoinfer/io/run_spec.h"
-
 namespace nanoinfer::signals {
-
-// Whether one of the table's stop strings occurs in the text of `ids`.
-bool stops(const io::StopTable& table, std::span<const std::int32_t> ids);
 
 enum class Mean { kArithmetic, kGeometric };
 

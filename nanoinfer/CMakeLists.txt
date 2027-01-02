@@ -28,6 +28,7 @@ add_library(nanoinfer_core
   src/model/config.cpp
   src/model/weight_specs.cpp
   src/signals/boxed_answer.cpp
+  src/signals/stop_strings.cpp
   src/signals/trial_confidence.cpp
   src/signals/checkpoints.cpp
   src/signals/signal_file.cpp
@@ -52,6 +53,7 @@ if(BUILD_TESTING)
     tests/answers_test.cpp
     tests/bf16_test.cpp
     tests/boxed_answer_test.cpp
+    tests/stop_strings_test.cpp
     tests/trial_confidence_test.cpp
     tests/checkpoints_test.cpp
     tests/fp8_test.cpp

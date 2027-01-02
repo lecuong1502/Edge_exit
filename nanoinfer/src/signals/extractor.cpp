@@ -9,6 +9,7 @@
 
 #include "nanoinfer/kernels/kernel.h"
 #include "nanoinfer/signals/boxed_answer.h"
+#include "nanoinfer/signals/stop_strings.h"
 #include "nanoinfer/signals/trial_confidence.h"
 
 namespace nanoinfer::signals {
@@ -115,6 +116,38 @@ class TrialAnswerConfidence : public SignalExtractor {
   DeerVersion version_;
 };
 
+class Dynasor : public SignalExtractor {
+ public:
+  Dynasor(io::BraceTokens braces, io::StopTable hesitation, std::uint32_t prompt, std::int64_t n)
+      : braces_(std::move(braces)), hesitation_(std::move(hesitation)), prompt_(prompt), n_(n) {}
+  CheckpointRule checkpoints() const override { return {.kind = CheckpointKind::kEveryN, .n = n_}; }
+  std::vector<BranchUse> side_branches() const override {
+    return {{io::BranchKind::kProbe, prompt_}};
+  }
+  std::vector<SignalValue> extract(TraceProbe& probe,
+                                   std::span<const Checkpoint> checkpoints) override {
+    std::vector<runtime::Fork> forks;
+    for (const Checkpoint& c : checkpoints) {
+      forks.push_back({.position = c.position, .variant = prompt_});
+    }
+    const auto hesitates = [this](std::span<const std::int32_t> ids) {
+      return stops(hesitation_, ids);
+    };
+    std::vector<SignalValue> out;
+    for (const auto& g : probe.decode(io::BranchKind::kProbe, forks, hesitates)) {
+      out.emplace_back(hesitates(g.output_ids) ? std::vector<std::int32_t>{}
+                                               : boxed_answer(braces_, g.output_ids));
+    }
+    return out;
+  }
+
+ private:
+  io::BraceTokens braces_;
+  io::StopTable hesitation_;
+  std::uint32_t prompt_;  // Its variant.
+  std::int64_t n_;
+};
+
 // The variant of the probe prompt with this name.
 std::uint32_t prompt_variant(const io::RunSpec& spec, std::string_view name) {
   const auto& names = spec.probe_prompt_names;
@@ -123,6 +156,26 @@ std::uint32_t prompt_variant(const io::RunSpec& spec, std::string_view name) {
     throw std::invalid_argument("the run spec has no probe prompt '" + std::string(name) + "'");
   }
   return static_cast<std::uint32_t>(it - names.begin());
+}
+
+const io::BraceTokens& brace_tokens(const io::RunSpec& spec) {
+  if (!spec.brace_tokens) {
+    throw std::invalid_argument(
+        "the run spec has no brace_tokens, which tell where an answer ends; build a new one with "
+        "`python -m edgeexit.runspec build --out <dir>` and pass it with --spec");
+  }
+  return *spec.brace_tokens;
+}
+
+const io::StopTable& stop_table(const io::RunSpec& spec, const std::string& name) {
+  const auto it = spec.stop_strings.find(name);
+  if (it == spec.stop_strings.end()) {
+    throw std::invalid_argument("the run spec has no stop_strings '" + name +
+                                "', which tell where a side branch ends; build a new one with "
+                                "`python -m edgeexit.runspec build --out <dir>` and pass it with "
+                                "--spec");
+  }
+  return it->second;
 }
 
 }  // namespace
@@ -162,13 +215,8 @@ void TraceProbe::pay(std::int64_t inserted, std::int64_t decoded) {
 }
 
 std::unique_ptr<SignalExtractor> answer_stability(const io::RunSpec& spec, std::int64_t n) {
-  if (!spec.brace_tokens) {
-    throw std::invalid_argument(
-        "the run spec has no brace_tokens, which tell where an answer ends; build a new one with "
-        "`python -m edgeexit.runspec build --out <dir>` and pass it with --spec");
-  }
   // The prompt ends in "\\boxed{".
-  return std::make_unique<AnswerStability>(*spec.brace_tokens,
+  return std::make_unique<AnswerStability>(brace_tokens(spec),
                                            prompt_variant(spec, "dynasor.probe"), n);
 }
 
@@ -178,16 +226,15 @@ std::unique_ptr<SignalExtractor> entropy_after_think(const io::RunSpec& spec) {
 
 std::unique_ptr<SignalExtractor> trial_answer_confidence(const io::RunSpec& spec,
                                                          DeerVersion version) {
-  const auto stop = spec.stop_strings.find("deer.trial_answer");
-  if (stop == spec.stop_strings.end()) {
-    throw std::invalid_argument(
-        "the run spec has no stop_strings 'deer.trial_answer', which tell where a trial answer "
-        "ends; build a new one with `python -m edgeexit.runspec build --out <dir>` and pass it "
-        "with --spec");
-  }
   const bool gpqa = spec.benchmark.starts_with("gpqa");
   return std::make_unique<TrialAnswerConfidence>(
-      stop->second, prompt_variant(spec, gpqa ? "deer.inducer_gpqa" : "deer.inducer"), version);
+      stop_table(spec, "deer.trial_answer"),
+      prompt_variant(spec, gpqa ? "deer.inducer_gpqa" : "deer.inducer"), version);
+}
+
+std::unique_ptr<SignalExtractor> dynasor(const io::RunSpec& spec, std::int64_t n) {
+  return std::make_unique<Dynasor>(brace_tokens(spec), stop_table(spec, "dynasor.hesitation"),
+                                   prompt_variant(spec, "dynasor.probe"), n);
 }
 
 const ExtractorRegistry& builtin_extractors() {
@@ -197,6 +244,7 @@ const ExtractorRegistry& builtin_extractors() {
        [](const io::RunSpec& spec) { return trial_answer_confidence(spec, DeerVersion::kCode); }},
       {"deer_paper@1",
        [](const io::RunSpec& spec) { return trial_answer_confidence(spec, DeerVersion::kPaper); }},
+      {"dynasor@1", [](const io::RunSpec& spec) { return dynasor(spec, 64); }},
       {"eat@1", entropy_after_think},
       {"next_token_entropy@1",
        [](const io::RunSpec&) { return std::make_unique<NextTokenEntropy>(); }},
