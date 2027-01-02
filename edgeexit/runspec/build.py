@@ -28,7 +28,9 @@ from edgeexit.runspec.patterns import (
     TokenTable,
     brace_tokens,
     cue_patterns,
+    emitted_texts,
     encode,
+    stop_table,
     string_alternatives,
     tokens_containing,
 )
@@ -39,7 +41,8 @@ if TYPE_CHECKING:
 HEADER_FILE = "runspec.json"
 QUERIES_FILE = "queries.jsonl"
 THINK_OPEN = "<think>\n"
-ADDED_FIELDS = ("brace_tokens",)  # Absent in run specs from before issue #25.
+# Absent in run specs from before issues #25 and #27.
+ADDED_FIELDS = ("brace_tokens", "stop_strings")
 MAX_QUERY_ID = 2**32 - 1  # query_id is the u32 counter word of the Philox key (SPEC §4.3)
 
 
@@ -132,6 +135,7 @@ def build_runspec(inputs: RunSpecInputs) -> RunSpec:
     if len(inputs.queries) > MAX_QUERY_ID + 1:
         raise ValueError(f"{len(inputs.queries)} queries do not fit a u32 query_id")
     table = TokenTable.of(tok)
+    emitted = emitted_texts(tok, table)
     header = {
         "query_count": len(inputs.queries),
         "model": {
@@ -156,6 +160,11 @@ def build_runspec(inputs: RunSpecInputs) -> RunSpec:
         "think_end_ids": string_alternatives(tok, cfg.think_end),
         "step_boundary_ids": tokens_containing(table, cfg.step_boundary),
         "brace_tokens": brace_tokens(table),
+        "stop_strings": [
+            {"name": s.name, "strings": s.strings, "source": s.source}
+            | stop_table(emitted, s.strings)
+            for s in cfg.stop_strings
+        ],
         "cue_ids": {c.name: cue_patterns(tok, table, c) for c in cfg.cues},
         "cue_sets": cfg.cue_sets,
         "probe_prompts": _tokenized(tok, cfg.probe_prompts),

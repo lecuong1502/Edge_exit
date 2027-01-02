@@ -44,7 +44,11 @@ arXiv:2504.15895v3 (2025-09-28). ICLR 2026 poster (OpenReview). Code: iie-ycx/DE
 **Signal.** At a checkpoint the model gets an answer-inducing suffix and greedily decodes a short trial answer inside `\boxed{…}`. Confidence C is the mean of the per-token maximum probabilities of the trial-answer tokens.
 - Paper (Eq. 4): geometric mean.
 - Code: `--policy` selects `min`, `avg1` (arithmetic mean), or `avg2` (geometric mean). The defaults differ by script: `vllm-deer.py` (R1-Distill) defaults to `avg1`, and `vllm-deer-qwen3.py` defaults to `avg2`. The README uses `avg1` for R1-Distill-14B and `avg2` for Qwen3-4B.
-- Code: the mean skips the first generated token and covers the rest up to a stop string that closes the box (`}` and variants). The trial answer is capped at 20 tokens (`--prob_check_max_tokens`).
+- The paper compares both means (Table 7), finds that the arithmetic one exits too early, and recommends the geometric one.
+- Code: the mean skips the first generated token and covers the rest up to and with the token that completes a stop string (`}` followed by a newline, `.`, `\` or `}`, or preceded by a space or `)`; a bare `}` does not stop). The trial answer is capped at 20 tokens (`--prob_check_max_tokens`).
+- Code: `vllm-deer.py` leaves the temperature of the trial answer commented out, so vLLM samples it at temperature 1, and the confidence uses the sampled tokens' probabilities. The paper and `vanilla_deer.py` decode greedily.
+- Code: only the first 10 cues are checked (`--max_judge_steps`); the paper does not mention a limit.
+- Code for Qwen3: the trial answer stops at `</think>`, and its confidence is 0 if it does not get there.
 
 **Strings.**
 - Inducer, vLLM code: `"\n**Final Answer**\n\\boxed"`. For GPQA: `"\n**Final Answer**\nI believe the final answer, rather than the option, is \\boxed"`.
@@ -57,7 +61,7 @@ arXiv:2504.15895v3 (2025-09-28). ICLR 2026 poster (OpenReview). Code: iie-ycx/DE
 **Notes for us.**
 - Probe type P1. Cost per checkpoint: prefill the inducer suffix plus up to 20 decoded tokens, on a KV fork.
 - The paper itself names probe latency as a cost and proposes branch-parallel decoding to hide it. That supports measuring ρ.
-- Decide `avg1` vs `avg2` per model in the fidelity check. Record the choice.
+- `avg1` and `avg2` are two extractors, and both go through the fidelity check (SPEC §7, §8).
 - The `think_ratio` cutoff is a budget rule layered on DEER; replay must model it separately, or disable it in both implementations.
 
 ## Dynasor-CoT / Certaindex [9][10]

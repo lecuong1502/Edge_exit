@@ -9,6 +9,7 @@
 #include <optional>
 #include <stdexcept>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 namespace nanoinfer::io {
@@ -50,6 +51,14 @@ struct BraceToken {
 };
 using BraceTokens = std::map<std::int32_t, BraceToken>;
 
+// How to find the first token that completes one of a list of stop strings (docs/SPEC.md §6.2),
+// from state 0: next[id][state] is the state after token `id`, or -1 once a string has occurred. A
+// token that is not in `next` leads to state 0.
+struct StopTable {
+  std::int32_t states = 1;
+  std::unordered_map<std::int32_t, std::vector<std::int32_t>> next;
+};
+
 struct RunSpec {
   std::string model_id;
   std::string model_revision;
@@ -67,6 +76,8 @@ struct RunSpec {
   std::map<std::string, std::vector<std::vector<std::int32_t>>> cue_sets;
   // Every token with a brace; nullopt in a run spec from before issue #25.
   std::optional<BraceTokens> brace_tokens;
+  // By name, such as "deer.trial_answer"; empty in a run spec from before issue #27.
+  std::map<std::string, StopTable> stop_strings;
   // The strings a side branch starts with. The index is the string's variant.
   std::vector<std::vector<std::int32_t>> probe_prompts;
   std::vector<std::string> probe_prompt_names;  // By variant.

@@ -6,6 +6,7 @@
 // up to its position, and an exit there keeps the tokens up to its exit position.
 
 #include <cstdint>
+#include <optional>
 #include <span>
 #include <string>
 #include <string_view>
@@ -25,6 +26,8 @@ struct CheckpointRule {
   std::string cue_set{};   // kCue: one of the run spec's cue_sets.
   bool after_cue = false;  // kCue: after the cue's last token, exiting before its first.
   std::int64_t n = 0;      // kEveryN.
+  // Only the first ones of a trace, for a method that gives up after so many; none for all.
+  std::optional<std::int64_t> limit = std::nullopt;
 };
 
 // "step", "every_token", "every_n:<n>", "cue:<set>" (before the cue), or "after_cue:<set>". Throws
@@ -43,7 +46,8 @@ struct Checkpoint {
 //   has one checkpoint, and it exits before the longest cue that ends there;
 // - kEveryN: after every n tokens;
 // - kEveryToken: after each token.
-// Throws std::invalid_argument if the run spec has no such cue set, or n is not positive.
+// Throws std::invalid_argument if the run spec has no such cue set, or n or the limit is not
+// positive.
 std::vector<Checkpoint> place_checkpoints(const CheckpointRule& rule, const io::RunSpec& spec,
                                           std::span<const std::int32_t> output_ids,
                                           std::int64_t last_exit_pos);

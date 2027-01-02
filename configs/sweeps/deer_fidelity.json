@@ -1,0 +1,5 @@
+{"rules": [
+  {"rule": "threshold", "extractor": "deer@1", "exit_suffix_id": 0, "threshold": [0.9, 0.95, 0.97]},
+  {"rule": "threshold", "extractor": "deer_paper@1", "exit_suffix_id": 0,
+   "threshold": [0.9, 0.95, 0.97]}
+]}

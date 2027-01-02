@@ -251,6 +251,83 @@ TEST_F(Signals, EatReadsTracesWithoutASeedAndGivesTheSameBytesBesideOtherExtract
   EXPECT_EQ(error_of(greedy), "");
 }
 
+// Both of DEER's signals, on sequences with no fork. Half of the vocabulary ends a trial answer.
+TEST_F(Signals, DeerIsTheMeanProbabilityOfAGreedyTrialAnswerBeforeEachCue) {
+  FakeRunSpec spec;
+  std::string rows;
+  for (int id = 50; id < 100; ++id) {
+    rows += (id == 50 ? "[" : ", [") + std::to_string(id) + ", -1, -1]";
+  }
+  const std::string old = "[45, 1, 1], [46, 0, -1], [47, -1, -1]";
+  spec.branches.replace(spec.branches.find(old), old.size(), rows);
+  const std::string cues = R"("Wait": [[30], [31]])";  // So that there are more than 10.
+  std::string many = R"("Wait": [)";
+  for (int id = 0; id < 100; ++id) {
+    if (id == 5 || id == 8) continue;
+    many += (id == 0 ? "[" : ", [") + std::to_string(id) + "]";
+  }
+  spec.branches.replace(spec.branches.find(cues), cues.size(), many + "]");
+  f_ = write_fake_traces("engine_signals_deer", spec);
+  auto o = options("deer");
+  o.extractors = {"deer@1", "deer_paper@1"};
+  o.batch = 4;
+  run(o);
+  const JsonDocument code = JsonDocument::parse(lines(o.out_dir / "signals/deer@1.jsonl")[0]);
+  const JsonDocument paper =
+      JsonDocument::parse(lines(o.out_dir / "signals/deer_paper@1.jsonl")[0]);
+  EXPECT_EQ(code.root().at("checkpoint_kind").as_string(), "cue");
+  const auto positions = paper.root().at("positions").elements();
+  ASSERT_GT(positions.size(), 10u);
+  ASSERT_EQ(code.root().at("positions").elements().size(), 10u);  // The code's limit.
+
+  CausalLm model(nanoinfer::model::load_model(f_.model), 64);
+  std::int64_t tokens = 0, code_tokens = 0;
+  for (std::size_t i = 0; i < positions.size(); ++i) {
+    std::vector<std::int32_t> ids = f_.prompts[0];
+    ids.insert(ids.end(), f_.outputs[0].begin(), f_.outputs[0].begin() + positions[i].as_int64());
+    ids.insert(ids.end(), {60, 61, 62});
+    KvCache cache(model.config(), {.capacity = 64});
+    const auto all =
+        nanoinfer::runtime::decode(model, cache, cache.main(0), ids, std::vector{7, 9}, 5);
+    std::size_t n = 0;  // The tokens up to the one that ends the answer.
+    while (n < all.output_ids.size() && all.output_ids[n++] < 50) {
+    }
+    double sum = 0.0, product = 1.0;
+    for (std::size_t t = 1; t < n; ++t) {
+      sum += std::exp(all.sampled_logprobs[t]);
+      product *= std::exp(all.sampled_logprobs[t]);
+    }
+    const double count = static_cast<double>(n) - 1;
+    EXPECT_NEAR(paper.root().at("values")[i].as_double(),
+                n < 2 ? 0.0 : std::pow(product, 1 / count), 1e-6)
+        << i;
+    tokens += 3 + static_cast<std::int64_t>(n) - 1;
+    if (i >= 10) continue;
+    EXPECT_EQ(code.root().at("positions")[i].as_int64(), positions[i].as_int64());
+    EXPECT_NEAR(code.root().at("values")[i].as_double(), n < 2 ? 0.0 : sum / count, 1e-6) << i;
+    code_tokens = tokens;
+  }
+  EXPECT_EQ(paper.root().at("probe_tokens").as_int64(), tokens);
+  EXPECT_EQ(code.root().at("probe_tokens").as_int64(), code_tokens);
+}
+
+TEST_F(Signals, DeerNeedsARunSpecWithItsStopStrings) {
+  FakeRunSpec old;
+  old.branches.replace(old.branches.find("stop_strings"), 12, "unknown");
+  f_ = write_fake_traces("engine_signals_deer_old_spec", old);
+  auto o = options("deer_old");
+  o.extractors = {"deer@1"};
+  EXPECT_NE(error_of(o).find("stop_strings"), std::string::npos);
+}
+
+// The DEER code has a prompt of its own for GPQA.
+TEST(DeerExtractor, InsertsTheInducerOfItsBenchmark) {
+  RunSpec spec = nanoinfer::io::read_run_spec(write_run_spec("deer_inducer"));
+  EXPECT_EQ(trial_answer_confidence(spec, DeerVersion::kCode)->side_branches()[0].variant, 4u);
+  spec.benchmark = "gpqa_diamond";
+  EXPECT_EQ(trial_answer_confidence(spec, DeerVersion::kCode)->side_branches()[0].variant, 5u);
+}
+
 TEST_F(Signals, ANewerRunSpecCanTakeThePlaceOfTheTracesOwn) {
   FakeRunSpec old;
   const std::string name = "\"brace_tokens\"";

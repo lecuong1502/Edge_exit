@@ -9,6 +9,7 @@
 
 #include "nanoinfer/kernels/kernel.h"
 #include "nanoinfer/signals/boxed_answer.h"
+#include "nanoinfer/signals/trial_confidence.h"
 
 namespace nanoinfer::signals {
 
@@ -80,6 +81,40 @@ class EntropyAfterThink : public SignalExtractor {
   std::uint32_t prompt_;  // Its variant.
 };
 
+class TrialAnswerConfidence : public SignalExtractor {
+ public:
+  TrialAnswerConfidence(io::StopTable stop, std::uint32_t inducer, DeerVersion version)
+      : stop_(std::move(stop)), inducer_(inducer), version_(version) {}
+  CheckpointRule checkpoints() const override {
+    CheckpointRule rule{.kind = CheckpointKind::kCue, .cue_set = "deer"};
+    if (version_ == DeerVersion::kCode) rule.limit = 10;
+    return rule;
+  }
+  std::vector<BranchUse> side_branches() const override {
+    return {{io::BranchKind::kTrialAnswer, inducer_}};
+  }
+  std::vector<SignalValue> extract(TraceProbe& probe,
+                                   std::span<const Checkpoint> checkpoints) override {
+    std::vector<runtime::Fork> forks;
+    for (const Checkpoint& c : checkpoints) {
+      forks.push_back({.position = c.position, .variant = inducer_});
+    }
+    const auto ended = [this](std::span<const std::int32_t> ids) { return stops(stop_, ids); };
+    const Mean mean = version_ == DeerVersion::kCode ? Mean::kArithmetic : Mean::kGeometric;
+    std::vector<SignalValue> out;
+    for (const auto& g : probe.decode(io::BranchKind::kTrialAnswer, forks, ended)) {
+      // The tokens are greedy, so each one's probability is the largest.
+      out.emplace_back(trial_confidence(g.sampled_logprobs, mean));
+    }
+    return out;
+  }
+
+ private:
+  io::StopTable stop_;
+  std::uint32_t inducer_;  // Its variant.
+  DeerVersion version_;
+};
+
 // The variant of the probe prompt with this name.
 std::uint32_t prompt_variant(const io::RunSpec& spec, std::string_view name) {
   const auto& names = spec.probe_prompt_names;
@@ -141,9 +176,27 @@ std::unique_ptr<SignalExtractor> entropy_after_think(const io::RunSpec& spec) {
   return std::make_unique<EntropyAfterThink>(prompt_variant(spec, "eat.prefix"));
 }
 
+std::unique_ptr<SignalExtractor> trial_answer_confidence(const io::RunSpec& spec,
+                                                         DeerVersion version) {
+  const auto stop = spec.stop_strings.find("deer.trial_answer");
+  if (stop == spec.stop_strings.end()) {
+    throw std::invalid_argument(
+        "the run spec has no stop_strings 'deer.trial_answer', which tell where a trial answer "
+        "ends; build a new one with `python -m edgeexit.runspec build --out <dir>` and pass it "
+        "with --spec");
+  }
+  const bool gpqa = spec.benchmark.starts_with("gpqa");
+  return std::make_unique<TrialAnswerConfidence>(
+      stop->second, prompt_variant(spec, gpqa ? "deer.inducer_gpqa" : "deer.inducer"), version);
+}
+
 const ExtractorRegistry& builtin_extractors() {
   static const ExtractorRegistry registry = {
       {"answer_stability@1", [](const io::RunSpec& spec) { return answer_stability(spec, 64); }},
+      {"deer@1",
+       [](const io::RunSpec& spec) { return trial_answer_confidence(spec, DeerVersion::kCode); }},
+      {"deer_paper@1",
+       [](const io::RunSpec& spec) { return trial_answer_confidence(spec, DeerVersion::kPaper); }},
       {"eat@1", entropy_after_think},
       {"next_token_entropy@1",
        [](const io::RunSpec&) { return std::make_unique<NextTokenEntropy>(); }},

@@ -46,6 +46,17 @@ TEST(Checkpoints, ACueCheckpointStandsBeforeTheCue) {
   EXPECT_EQ(place("cue:lynx", {1, 2, 33}, 2), Checkpoints{});  // The cue is cut off.
 }
 
+TEST(Checkpoints, ALimitKeepsTheFirstOnes) {
+  auto rule = parse_checkpoint_rule("cue:deer");
+  const Ids ids = {30, 1, 31, 30, 2, 30};
+  rule.limit = 2;
+  EXPECT_EQ(place_checkpoints(rule, spec(), ids, 4), (Checkpoints{{0, 0}, {2, 2}}));
+  rule.limit = 9;
+  EXPECT_EQ(place_checkpoints(rule, spec(), ids, 4), (Checkpoints{{0, 0}, {2, 2}, {3, 3}}));
+  rule.limit = 0;
+  EXPECT_THROW(place_checkpoints(rule, spec(), ids, 4), std::invalid_argument);
+}
+
 TEST(Checkpoints, AnAfterCueCheckpointExitsBeforeTheCue) {
   EXPECT_EQ(place("after_cue:deer", {30, 1, 31, 2}, 3), (Checkpoints{{1, 0}, {3, 2}}));
   EXPECT_EQ(place("after_cue:lynx", {1, 33, 34, 2}, 3), (Checkpoints{{3, 1}}));  // The longest.

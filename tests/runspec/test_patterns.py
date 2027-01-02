@@ -11,6 +11,7 @@ from edgeexit.runspec.patterns import (  # noqa: E402
     TokenTable,
     brace_tokens,
     cue_patterns,
+    stop_table,
     string_alternatives,
     tokens_containing,
 )
@@ -98,3 +99,36 @@ def test_brace_tokens_tell_where_a_box_closes(text, row):
 def test_closing_tokens_that_hold_the_same_text_are_kept_as_one():
     rows = brace_tokens(TokenTable([")}.", "]}", ")}", ")}\n", "}."]))
     assert [r[3] for r in rows] == [0, 1, 0, 0, None]
+
+
+@pytest.mark.parametrize(
+    "answer",
+    [
+        ["{", "14", "}", "\n"],  # The newline after the brace completes the string.
+        ["{", "14", "}", " is", "}", "}"],
+        ["{", "\\frac", "{", "1", "}", "{", "2", "}}"],
+        ["{", "(", "A", ")", "}"],
+        ["{", "x ", "}"],
+        ["{", "x", " ", "", "}"],  # A token without text changes nothing.
+        ["{", "14", "}", "$"],  # Never found.
+        ["{}\n"],
+    ],
+)
+def test_a_stop_table_finds_what_a_search_of_the_text_finds(answer):
+    strings = [" }", "}\n", "}\n\n", "}.", "}\\", "}}", ")}", ")}."]
+    texts = sorted(set(answer))
+    table = stop_table(texts, strings)
+    rows = {row[0]: row[1:] for row in table["tokens"]}
+    state, found = 0, None
+    for n, token in enumerate(answer):
+        state = rows.get(texts.index(token), [0] * table["states"])[state]
+        if state < 0:
+            found = n
+            break
+    want = [n for n in range(len(answer)) if any(s in "".join(answer[: n + 1]) for s in strings)]
+    assert found == (want[0] if want else None)
+
+
+def test_a_stop_table_lists_only_the_tokens_that_matter():
+    table = stop_table(["a", "}", ".", "}."], ["}."])
+    assert table == {"states": 2, "tokens": [[1, 1, 1], [2, 0, -1], [3, -1, -1]]}

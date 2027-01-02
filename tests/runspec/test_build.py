@@ -221,8 +221,24 @@ def test_nothinking_closes_an_empty_think_block_in_the_prompt(inputs, spec, open
     assert any("prompt_variant" in p for p in check_runspec(nothinking, inputs))
 
 
-def test_t6_passes_on_a_run_spec_from_before_a_field_was_added(spec, inputs):
-    old = replace(spec, header={k: v for k, v in spec.header.items() if k != "brace_tokens"})
+def test_stop_strings_hold_for_the_models_own_tokens(spec, tok):
+    (stop,) = spec.header["stop_strings"]
+    assert stop["name"] == "deer.trial_answer"
+    rows = {row[0]: row[1:] for row in stop["tokens"]}
+    ids = tok("{4}.\n\nWait", add_special_tokens=False)["input_ids"]
+    state, n = 0, 0
+    while state >= 0:
+        state = rows.get(ids[n], [0] * stop["states"])[state]
+        n += 1
+    assert "}." in tok.decode(ids[:n]) and "}." not in tok.decode(ids[: n - 1])
+    # Special tokens are left out of the text that is searched, and </think> is one here.
+    (think_end,) = tok("</think>", add_special_tokens=False)["input_ids"]
+    assert rows[think_end] == list(range(stop["states"]))
+
+
+@pytest.mark.parametrize("field", ["brace_tokens", "stop_strings"])
+def test_t6_passes_on_a_run_spec_from_before_a_field_was_added(spec, inputs, field):
+    old = replace(spec, header={k: v for k, v in spec.header.items() if k != field})
     assert check_runspec(old, inputs) == []
-    wrong = replace(spec, header={**spec.header, "brace_tokens": []})
-    assert any("brace_tokens" in p for p in check_runspec(wrong, inputs))
+    wrong = replace(spec, header={**spec.header, field: []})
+    assert any(field in p for p in check_runspec(wrong, inputs))

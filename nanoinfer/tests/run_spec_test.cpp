@@ -72,9 +72,10 @@ TEST(RunSpec, ReadsTheCheckpointTokensAndTheSideBranches) {
   EXPECT_EQ(s.step_boundary_ids, (std::vector<std::int32_t>{20, 21}));
   EXPECT_EQ(s.cue_sets.at("deer"), (Spellings{{30}, {31}}));
   EXPECT_EQ(s.cue_sets.at("lynx"), (Spellings{{32}, {33, 34}, {30}, {31}}));
-  EXPECT_EQ(s.probe_prompts, (Spellings{{40, 41}, {42}, {43, 44}, {48, 5, 49}}));
-  EXPECT_EQ(s.probe_prompt_names,
-            (std::vector<std::string>{"a", "b", "dynasor.probe", "eat.prefix"}));
+  EXPECT_EQ(s.probe_prompts,
+            (Spellings{{40, 41}, {42}, {43, 44}, {48, 5, 49}, {60, 61, 62}, {63}}));
+  EXPECT_EQ(s.probe_prompt_names, (std::vector<std::string>{"a", "b", "dynasor.probe", "eat.prefix",
+                                                            "deer.inducer", "deer.inducer_gpqa"}));
   EXPECT_EQ(s.exit_suffixes, (Spellings{{5, 50}, {5, 51, 52}}));
   EXPECT_EQ(s.side_branches.at(BranchKind::kTrialAnswer).code, 1u);
   EXPECT_EQ(s.side_branches.at(BranchKind::kProbe).code, 2u);
@@ -115,11 +116,29 @@ TEST(RunSpec, ReadsTheBraceTokensIfThereAreAny) {
   EXPECT_ERROR(write_run_spec("rs_bad_brace", f), "brace_tokens");
 }
 
+TEST(RunSpec, ReadsTheStopStringsIfThereAreAny) {
+  const RunSpec s = read_run_spec(write_run_spec("rs_stops"));
+  const auto& stop = s.stop_strings.at("deer.trial_answer");
+  EXPECT_EQ(stop.states, 2);
+  EXPECT_EQ(stop.next.size(), 3u);
+  EXPECT_EQ(stop.next.at(46), (std::vector<std::int32_t>{0, -1}));
+  auto with = [](const std::string& from, const std::string& to) {
+    FakeRunSpec f;
+    f.branches.replace(f.branches.find(from), from.size(), to);
+    return write_run_spec("rs_other_stops", f);
+  };
+  EXPECT_TRUE(read_run_spec(with("stop_strings", "unknown")).stop_strings.empty());
+  EXPECT_ERROR(with("[46, 0, -1]", "[46, 0]"), "stop_strings");      // A state without a next one.
+  EXPECT_ERROR(with("[46, 0, -1]", "[46, 2, -1]"), "stop_strings");  // No such state.
+  EXPECT_ERROR(with("[46, 0, -1]", "[100, 0, -1]"), "stop_strings");
+}
+
 TEST(RunSpec, ATraceFitsAnotherRunSpecWithTheSameMainRun) {
   const RunSpec made = read_run_spec(write_run_spec("rs_made"));
   RunSpec other = made;
   other.manifest_sha256 = "another";
   other.brace_tokens.reset();
+  other.stop_strings.clear();
   other.exit_suffixes.push_back({1});
   EXPECT_NO_THROW(require_same_traces(made, other));
   const auto refused = [&](auto change) {
