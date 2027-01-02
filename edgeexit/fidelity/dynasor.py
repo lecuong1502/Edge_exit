@@ -13,7 +13,8 @@ own with ``--code``.
         --decisions DIR --grades data/grades/RUN --labels data/labels/RUN
 
 The steps are those of ``edgeexit.fidelity.deer``, with a run directory
-``data/fidelity/dynasor/<run-id>/`` and the sweep ``configs/sweeps/dynasor_fidelity.json``.
+``data/fidelity/dynasor/<run-id>/`` and the sweep ``configs/sweeps/dynasor_fidelity.json``. A
+``reference`` run that was interrupted after its prefixes goes on with ``--out RUN``.
 
 The reference's whole loop, ``openai_chat_completion_stream()``, is called as it is. It talks to a
 model through a client, and ``StoredTrace`` is that client: it plays the stored trace back, 64
@@ -222,8 +223,12 @@ class StoredTrace:
         self.last, self.text, self.probe = last_exit_pos, text, probe
         self.start = self.done = 0  # The output tokens before the last request, and with it.
         self.finished = False
-        self.completions = self
         self._probe_is_next = False
+
+    @property
+    def completions(self) -> StoredTrace:
+        # Not an attribute: a cycle would keep the KV cache behind ``probe`` after the trace.
+        return self
 
     def create(self, *, model: str, prompt: str, stream: bool, **settings: Any) -> Iterator[Any]:
         """The script asks in turns for the next tokens, and for a probe before them."""
@@ -467,58 +472,85 @@ def run_reference(code: Path, signals: Path, queries: int, root: Path, command: 
     outputs = {t["query_id"]: t["output_ids"] for t in read_lines(traces_dir / "traces.jsonl")}
     tok = AutoTokenizer.from_pretrained(manifest["model_id"], revision=manifest["model_revision"])
     commit = repo_commit()
-    out = root / f"dynasor-{datetime.now():%Y%m%d-%H%M%S}-{commit[:7]}"
-    out.mkdir(parents=True)
+    resumed = (root / "prefixes.jsonl").exists()
+    if (root / "results.json").exists():
+        raise ValueError(f"{root} is a complete run")
+    out = root if resumed else root / f"dynasor-{datetime.now():%Y%m%d-%H%M%S}-{commit[:7]}"
+    out.mkdir(parents=True, exist_ok=resumed)
 
     def probes(model: Any, query_id: int, seed: int) -> Probes:
         n = len(prompts[query_id])
         return Probes(model, tok, spec.header, seed=seed, query_id=query_id, prompt_tokens=n)
 
-    model = common.load_model(manifest, torch.bfloat16, "cuda")
-    prefixes = []
-    for t in index[:PREFIX_QUERIES]:
-        q, seed = t["query_id"], t["seed"]
-        trace_probes = probes(model, q, seed)
-        for p in prefix_positions(ours[q], len(prompts[q])):
-            ids = [*prompts[q], *outputs[q][:p], *suffix["ids"]]
-            probe = trace_probes.decode(ids, p, params, limit)
-            prefixes.append(
-                {
-                    "query_id": q,
-                    "seed": seed,
-                    "position": p,
-                    "ids": ids,
-                    "nanoinfer": answer_text(cot, tok, ours[q][p]),
-                    "reference_bf16": usable_answer(cot, probe.text),
-                    "probe_bf16": probe.ids,
-                }
-            )
-    del model, trace_probes  # FP32 runs on the CPU, and comes first: it says if there is a check.
-    torch.cuda.empty_cache()
+    def run_prefixes() -> list[dict[str, Any]]:
+        model = common.load_model(manifest, torch.bfloat16, "cuda")
+        prefixes = []
+        for t in index[:PREFIX_QUERIES]:
+            q, seed = t["query_id"], t["seed"]
+            trace_probes = probes(model, q, seed)
+            for p in prefix_positions(ours[q], len(prompts[q])):
+                ids = [*prompts[q], *outputs[q][:p], *suffix["ids"]]
+                probe = trace_probes.decode(ids, p, params, limit)
+                prefixes.append(
+                    {
+                        "query_id": q,
+                        "seed": seed,
+                        "position": p,
+                        "ids": ids,
+                        "nanoinfer": answer_text(cot, tok, ours[q][p]),
+                        "reference_bf16": usable_answer(cot, probe.text),
+                        "probe_bf16": probe.ids,
+                    }
+                )
+        # FP32 runs on the CPU, and comes first: it says if there is a check.
+        del model, trace_probes
+        torch.cuda.empty_cache()
 
-    model = common.load_model(manifest, torch.float32, "cpu")
-    for i, prefix in enumerate(prefixes):
-        probe = probes(model, prefix["query_id"], prefix["seed"]).decode(
-            prefix.pop("ids"), prefix["position"], params, limit, check_steady=True
-        )
-        prefix["reference_fp32"] = usable_answer(cot, probe.text)
-        prefix |= {"probe_fp32": probe.ids, "steady": probe.steady}
-        print(f"[{i + 1}/{len(prefixes)}] FP32 prefix", flush=True)
-    write_lines(out / "prefixes.jsonl", prefixes)
+        model = common.load_model(manifest, torch.float32, "cpu")
+        for i, prefix in enumerate(prefixes):
+            probe = probes(model, prefix["query_id"], prefix["seed"]).decode(
+                prefix.pop("ids"), prefix["position"], params, limit, check_steady=True
+            )
+            prefix["reference_fp32"] = usable_answer(cot, probe.text)
+            prefix |= {"probe_fp32": probe.ids, "steady": probe.steady}
+            print(f"[{i + 1}/{len(prefixes)}] FP32 prefix", flush=True)
+        return prefixes
+
+    if resumed:
+        prefixes = read_lines(out / "prefixes.jsonl")
+        expected = [
+            (t["query_id"], p, answer_text(cot, tok, ours[t["query_id"]][p]))
+            for t in index[:PREFIX_QUERIES]
+            for p in prefix_positions(ours[t["query_id"]], len(prompts[t["query_id"]]))
+        ]
+        if [(x["query_id"], x["position"], x["nanoinfer"]) for x in prefixes] != expected:
+            raise ValueError(f"{out} compares other signals than {signals}")
+    else:
+        prefixes = run_prefixes()
+        write_lines(out / "prefixes.jsonl", prefixes)
     clear_prefixes(prefixes)  # Before the long pass: raises if too few are left.
-    del model
 
     model = common.load_model(manifest, torch.bfloat16, "cuda")
     ks = [config["k"] for _, config in _sweep()]
-    with open(out / "reference.jsonl", "w") as f:
+    done = finished_records(out / "reference.jsonl")
+    write_lines(out / "reference.jsonl", done)
+    with open(out / "reference.jsonl", "a") as f:
         for i, t in enumerate(index):
             q, last = t["query_id"], t["last_exit_pos"]
+            texts = {p: answer_text(cot, tok, v) for p, v in ours[q].items()}
+            compared = comparisons(cot, list(ours[q].values()), list(texts.values()), ks)
+            if i < len(done):
+                same = {"query_id": q, "last_exit_pos": last, "comparisons": compared}
+                same["nanoinfer"] = [texts.get(p) for p in done[i]["positions"]]
+                if done[i] != done[i] | same:
+                    raise ValueError(f"{out} compares other signals than {signals}")
+                continue
             prompt = tok.decode(prompts[q], skip_special_tokens=False)
             if encode(tok, prompt) != list(prompts[q]):
                 raise ValueError("the prompt's text does not give its tokens back")
             trace_probes = probes(model, q, t["seed"])
+            torch.cuda.empty_cache()  # The last trace's, in blocks of other sizes.
             found = collect_probes(cot, tok, prompt, outputs[q], last, trace_probes, suffix["text"])
-            texts = {p: answer_text(cot, tok, v) for p, v in ours[q].items()}
             record = {
                 "query_id": q,
                 "last_exit_pos": last,
@@ -527,15 +559,23 @@ def run_reference(code: Path, signals: Path, queries: int, root: Path, command: 
                 "answers": [usable_answer(cot, text) for text in found.values()],
                 # Ours at the same places, or null where we have no checkpoint.
                 "nanoinfer": [texts.get(p) for p in found],
-                "comparisons": comparisons(cot, list(ours[q].values()), list(texts.values()), ks),
+                "comparisons": compared,
             }
             f.write(json.dumps(record) + "\n")
             f.flush()
             print(f"[{i + 1}/{len(index)}] query {q}: {len(found)} probes", flush=True)
     results = common.results(out, command, commit, REFERENCE_COMMIT, signals, manifest)
     results |= {"near_tie": NEAR_TIE, "comparisons_cut_off": cot.limited_equal.cut_off}
+    if resumed:  # These are from the commit in the run ID, the rest from nanoinfer_commit.
+        results["resumed_after"] = {"prefixes": len(prefixes), "traces": len(done)}
     (out / "results.json").write_text(json.dumps(results, indent=2) + "\n")
     return out
+
+
+def finished_records(path: Path) -> list[dict[str, Any]]:
+    """The records that an interrupted run wrote whole."""
+    lines = path.read_text().splitlines(keepends=True) if path.exists() else []
+    return [json.loads(line) for line in lines if line.endswith("\n")]
 
 
 def read_exits(code: Path, run: Path, decisions: Path) -> list[Exits]:

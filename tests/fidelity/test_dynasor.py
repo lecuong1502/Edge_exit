@@ -1,7 +1,9 @@
 """Dynasor-CoT's fidelity check (docs/SPEC.md §8), with a stand-in for the reference code."""
 
+import gc
 import json
 import types
+import weakref
 
 import pytest
 from tiny_tokenizer import tiny_tokenizer
@@ -228,6 +230,22 @@ def test_probes_are_those_of_each_prefix_on_its_own_with_our_random_numbers(tok)
             )
         assert text == tok.decode(want, skip_special_tokens=True), p
     assert cot.eqaul_group is equal  # Only that pass has no exit.
+
+    # Two long traces' KV caches do not fit on the GPU, so the first must go with its trace.
+    cache = weakref.ref(run.prefixes)
+    gc.disable()
+    try:
+        del run
+        assert cache() is None
+    finally:
+        gc.enable()
+
+
+def test_an_interrupted_run_keeps_its_whole_records(tmp_path):
+    path = tmp_path / "reference.jsonl"
+    assert dynasor.finished_records(path) == []
+    path.write_text('{"query_id": 0}\n{"query_id": 1}\n{"query')
+    assert dynasor.finished_records(path) == [{"query_id": 0}, {"query_id": 1}]
 
 
 def test_a_token_is_steady_if_no_boundary_is_near_its_random_number():
