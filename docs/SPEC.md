@@ -715,12 +715,31 @@ Every method with public reference code passes both levels on R1-Distill-Qwen-1.
 
   Against the script's sampling, one config is outside the 5 points: `deer_paper@1` at λ = 0.95, by 6.0; the other five are within both limits. On the whole traces, both sides have the same 2,806 cues, and our geometric mean differs from the reference's by 0.019 on average, where the text before the inducer is tokenized together with it (§7).
 
-**Dynasor-CoT** (`python -m edgeexit.fidelity.dynasor`, #28; not run yet). `--code` names a checkout of hao-ai-lab/Dynasor at 0d2f1b9, which the tool verifies. The loop of `dynasor/core/cot.py` runs as it is, with a client that plays back a stored trace and answers its probes; the module's docstring lists what differs around it.
+**Dynasor-CoT** (`python -m edgeexit.fidelity.dynasor`, #28; passed, see the result below). `--code` names a checkout of hao-ai-lab/Dynasor at 0d2f1b9, which the tool verifies. The loop of `dynasor/core/cot.py` runs as it is, with a client that plays back a stored trace and answers its probes; the module's docstring lists what differs around it.
 - Random numbers: the reference's probes draw those of our sampler for the same checkpoint (§4.3), so the two sides differ by their methods and not by luck.
 - Signal level: three checkpoints from each of the first 30 MATH-500 traces, after at most 4,096 tokens, with identical token IDs: two with a usable answer on our side and one without, where there are such. An answer has no distance, so the tolerance is in which prefixes count. One is left out if some token of the FP32 probe changes when its random number and top-p each move by 0.02, or if the reference's own BF16 and FP32 probes differ: there, rounding alone can change the answer. On the others, at least 30 and at least 15 of them with a usable answer of the reference's, every answer must equal the reference's in FP32 as text, without the spaces around it.
 - Outcome level: both sides decide on the same 100 stored traces with k = 2, 3, 5, and 8 (`configs/sweeps/dynasor_fidelity.json`). The reference decides from its own probes, text, and tokenization, and exits 64 tokens after the probe that decides (§7), so this level includes the deviations in rule timing, first checkpoint, and comparison. NanoInfer generates the exit answers of both sides, with the exit suffix `dynasor`. Every k must pass. The report also gives the reference's reduction without the lag, and how many of the answers it prints itself are correct.
 - Answer comparison (ADR-0006): on our own answers, over the checkpoints whose last k are all usable, how often token IDs, text, and the code's `eqaul_group()` find them equal. The differences are the disagreement rates.
 - Steps: those of EAT, with `dynasor@1`, and a run directory under `data/fidelity/dynasor/`.
+- Result (run `dynasor-20270102-193158-1cb0730`, `report.json`; labels `labels-20270103-003822-410ed9e`): **passed**. Signal level: on the 43 prefixes that remain of 78, 36 of them with an answer, all 43 answers are the reference's. Outcome level, in percent over the same 100 traces; "without lag" is the reference's reduction if it exited at the probe that decides, as ours does:
+
+  | k | reduction, reference | reduction, ours | accuracy, reference [95% CI] | accuracy, ours | reduction, reference without lag |
+  |---|---|---|---|---|---|
+  | 2 | 45.6 | 45.2 | 84 [76, 91] | 84 | 46.5 |
+  | 3 | 31.2 | 31.0 | 84 [77, 91] | 84 | 31.9 |
+  | 5 | 19.0 | 18.6 | 85 [78, 92] | 85 | 19.5 |
+  | 8 | 14.5 | 14.9 | 85 [78, 92] | 85 | 14.7 |
+
+  For every k, as many of the answers that the script prints itself are correct as of those that the model writes after the same exits. On the whole traces, 7,170 of 7,493 answers (95.7%) have the reference's text, where it tokenizes the trace's text itself (§7).
+
+  Answer comparison, on the runs of k usable answers in a row; the last two columns are the disagreement rates, in percent of the runs:
+
+  | k | runs | equal as token IDs | equal as text | equal for the script | IDs against text | IDs against the script |
+  |---|---|---|---|---|---|---|
+  | 2 | 1,479 | 1,060 | 1,060 | 1,119 | 0.0 | 4.0 |
+  | 3 | 1,128 | 746 | 746 | 791 | 0.0 | 4.0 |
+  | 5 | 790 | 475 | 475 | 498 | 0.0 | 2.9 |
+  | 8 | 572 | 307 | 307 | 317 | 0.0 | 1.7 |
 
 Methods without reference code are marked "reimplemented from paper", with every interpretation listed in the appendix. The reference code runs only in the Python tier (`edgeexit/fidelity/`).
 
