@@ -123,7 +123,8 @@ TEST_F(SideBranches, SizeTheCacheByTheInsertedStringAndTheTokenLimit) {
   EXPECT_EQ(branch_tokens(spec_, BranchKind::kExitAnswer, 1), 3 + 12);  // [5, 51, 52]
   EXPECT_EQ(branch_tokens(spec_, BranchKind::kLabelAnswer, 0), 2 + 12);
   EXPECT_EQ(branch_tokens(spec_, BranchKind::kTrialAnswer, 1), 1 + 12);  // [42]
-  EXPECT_THROW(branch_tokens(spec_, BranchKind::kProbe, 4), std::invalid_argument);
+  const auto none = static_cast<std::uint32_t>(spec_.probe_prompts.size());
+  EXPECT_THROW(branch_tokens(spec_, BranchKind::kProbe, none), std::invalid_argument);
 }
 
 // 18 inserted tokens take two passes.
@@ -165,7 +166,8 @@ TEST_F(SideBranches, EntropiesAreThoseOfTheSameTokensInASequenceOfTheirOwn) {
 
 TEST_F(SideBranches, RefusesForksItCannotRun) {
   EXPECT_THROW(branches(BranchKind::kProbe, {{54, 0}}, 1), std::invalid_argument);
-  EXPECT_THROW(branches(BranchKind::kProbe, {{3, 4}}, 1), std::invalid_argument);
+  const auto none = static_cast<std::uint32_t>(spec_.probe_prompts.size());
+  EXPECT_THROW(branches(BranchKind::kProbe, {{3, none}}, 1), std::invalid_argument);
   EXPECT_THROW(branches(BranchKind::kProbe, {{3, 0}}, 1, std::nullopt), std::runtime_error);
   EXPECT_NO_THROW(branches(BranchKind::kExitAnswer, {{3, 0}}, 1, std::nullopt));  // Greedy.
 }
