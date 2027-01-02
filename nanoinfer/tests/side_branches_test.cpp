@@ -123,12 +123,49 @@ TEST_F(SideBranches, SizeTheCacheByTheInsertedStringAndTheTokenLimit) {
   EXPECT_EQ(branch_tokens(spec_, BranchKind::kExitAnswer, 1), 3 + 12);  // [5, 51, 52]
   EXPECT_EQ(branch_tokens(spec_, BranchKind::kLabelAnswer, 0), 2 + 12);
   EXPECT_EQ(branch_tokens(spec_, BranchKind::kTrialAnswer, 1), 1 + 12);  // [42]
-  EXPECT_THROW(branch_tokens(spec_, BranchKind::kProbe, 3), std::invalid_argument);
+  EXPECT_THROW(branch_tokens(spec_, BranchKind::kProbe, 4), std::invalid_argument);
+}
+
+// 18 inserted tokens take two passes.
+TEST_F(SideBranches, EntropiesAreThoseOfTheSameTokensInASequenceOfTheirOwn) {
+  const std::vector<std::vector<std::int32_t>> strings = {{5, 50}, tokens(18)};
+  const std::vector<Fork> forks = {{0, 1}, {20, 0}, {5, 1}, {20, 0}, {53, 1}};
+  KvCache cache(model_.config(), {.capacity = 60, .branches = 1, .branch_capacity = 18});
+  const MainSequence main{
+      .sequence = cache.main(0), .prompt_tokens = kPrompt, .query_id = 3, .seed = std::nullopt};
+  for (int i = 0; i < 60; i += 10) {
+    model_.forward(cache, main.sequence, std::span(ids_).subspan(i, 10), i);
+  }
+  const auto got = side_branch_entropies(model_, cache, main, strings, forks, 0.6f);
+  ASSERT_EQ(got.size(), forks.size());
+  for (std::size_t i = 0; i < forks.size(); ++i) {
+    std::vector<std::int32_t> ids(ids_.begin(), ids_.begin() + kPrompt + forks[i].position);
+    const auto& inserted = strings[forks[i].variant];
+    ids.insert(ids.end(), inserted.begin(), inserted.end());
+    KvCache own(model_.config(), {.capacity = 100, .branches = 1, .branch_capacity = 1});
+    const auto prefix = std::span(ids).first(ids.size() - 1);
+    for (std::size_t t = 0; t < prefix.size(); ++t) {
+      model_.forward(own, own.main(0), prefix.subspan(t, 1), static_cast<int>(t));
+    }
+    const MainSequence whole{.sequence = own.main(0),
+                             .prompt_tokens = static_cast<std::int64_t>(prefix.size()),
+                             .query_id = 3,
+                             .seed = std::nullopt};
+    const std::vector<std::vector<std::int32_t>> last = {{ids.back()}};
+    const auto want =
+        side_branch_entropies(model_, own, whole, last, std::vector<Fork>{{0, 0}}, 0.6f);
+    EXPECT_EQ(got[i], want[0]) << i;  // The same bits.
+  }
+  EXPECT_THROW(side_branch_entropies(model_, cache, main, strings, std::vector<Fork>{{3, 2}}, 0.6f),
+               std::invalid_argument);
+  EXPECT_THROW(
+      side_branch_entropies(model_, cache, main, strings, std::vector<Fork>{{54, 0}}, 0.6f),
+      std::invalid_argument);
 }
 
 TEST_F(SideBranches, RefusesForksItCannotRun) {
   EXPECT_THROW(branches(BranchKind::kProbe, {{54, 0}}, 1), std::invalid_argument);
-  EXPECT_THROW(branches(BranchKind::kProbe, {{3, 3}}, 1), std::invalid_argument);
+  EXPECT_THROW(branches(BranchKind::kProbe, {{3, 4}}, 1), std::invalid_argument);
   EXPECT_THROW(branches(BranchKind::kProbe, {{3, 0}}, 1, std::nullopt), std::runtime_error);
   EXPECT_NO_THROW(branches(BranchKind::kExitAnswer, {{3, 0}}, 1, std::nullopt));  // Greedy.
 }

@@ -2,7 +2,9 @@
 
 #include <algorithm>
 #include <cmath>
+#include <numbers>
 #include <stdexcept>
+#include <string_view>
 #include <utility>
 
 #include "nanoinfer/kernels/kernel.h"
@@ -54,6 +56,40 @@ class AnswerStability : public SignalExtractor {
   std::int64_t n_;
 };
 
+class EntropyAfterThink : public SignalExtractor {
+ public:
+  explicit EntropyAfterThink(std::uint32_t prompt) : prompt_(prompt) {}
+  CheckpointRule checkpoints() const override { return {.kind = CheckpointKind::kStep}; }
+  std::vector<BranchUse> side_branches() const override {
+    return {{.kind = std::nullopt, .variant = prompt_}};
+  }
+  std::vector<SignalValue> extract(TraceProbe& probe,
+                                   std::span<const Checkpoint> checkpoints) override {
+    std::vector<runtime::Fork> forks;
+    for (const Checkpoint& c : checkpoints) {
+      forks.push_back({.position = c.position, .variant = prompt_});
+    }
+    std::vector<SignalValue> out;
+    for (const float nats : probe.entropy_after(forks, /*temperature=*/0.6f)) {
+      out.emplace_back(static_cast<float>(nats / std::numbers::ln2));  // Bits.
+    }
+    return out;
+  }
+
+ private:
+  std::uint32_t prompt_;  // Its variant.
+};
+
+// The variant of the probe prompt with this name.
+std::uint32_t prompt_variant(const io::RunSpec& spec, std::string_view name) {
+  const auto& names = spec.probe_prompt_names;
+  const auto it = std::ranges::find(names, name);
+  if (it == names.end()) {
+    throw std::invalid_argument("the run spec has no probe prompt '" + std::string(name) + "'");
+  }
+  return static_cast<std::uint32_t>(it - names.begin());
+}
+
 }  // namespace
 
 float TraceProbe::next_token_entropy(std::int64_t position) const {
@@ -70,14 +106,24 @@ std::vector<runtime::Generation> TraceProbe::decode(io::BranchKind kind,
                                                     const runtime::StopCondition& stop) {
   auto out = runtime::decode_side_branches(model_, cache_, main_, spec_, kind, forks, batch_, stop);
   for (std::size_t i = 0; i < forks.size(); ++i) {
-    const auto inserted = static_cast<std::int64_t>(
-        runtime::inserted_strings(spec_, kind).at(forks[i].variant).size());
     // The last token is chosen but never run.
-    const auto decoded = static_cast<std::int64_t>(out[i].output_ids.size()) - 1;
-    cost_.tokens += inserted + decoded;
-    cost_.forwards += (inserted + kernels::kMaxRows - 1) / kernels::kMaxRows + decoded;
+    pay(std::ssize(runtime::inserted_strings(spec_, kind).at(forks[i].variant)),
+        std::ssize(out[i].output_ids) - 1);
   }
   return out;
+}
+
+std::vector<float> TraceProbe::entropy_after(std::span<const runtime::Fork> forks,
+                                             float temperature) {
+  auto out = runtime::side_branch_entropies(model_, cache_, main_, spec_.probe_prompts, forks,
+                                            temperature);
+  for (const runtime::Fork& f : forks) pay(std::ssize(spec_.probe_prompts.at(f.variant)), 0);
+  return out;
+}
+
+void TraceProbe::pay(std::int64_t inserted, std::int64_t decoded) {
+  cost_.tokens += inserted + decoded;
+  cost_.forwards += (inserted + kernels::kMaxRows - 1) / kernels::kMaxRows + decoded;
 }
 
 std::unique_ptr<SignalExtractor> answer_stability(const io::RunSpec& spec, std::int64_t n) {
@@ -86,18 +132,19 @@ std::unique_ptr<SignalExtractor> answer_stability(const io::RunSpec& spec, std::
         "the run spec has no brace_tokens, which tell where an answer ends; build a new one with "
         "`python -m edgeexit.runspec build --out <dir>` and pass it with --spec");
   }
-  const auto& names = spec.probe_prompt_names;
-  const auto prompt = std::ranges::find(names, "dynasor.probe");  // It ends in "\\boxed{".
-  if (prompt == names.end()) {
-    throw std::invalid_argument("the run spec has no probe prompt 'dynasor.probe'");
-  }
+  // The prompt ends in "\\boxed{".
   return std::make_unique<AnswerStability>(*spec.brace_tokens,
-                                           static_cast<std::uint32_t>(prompt - names.begin()), n);
+                                           prompt_variant(spec, "dynasor.probe"), n);
+}
+
+std::unique_ptr<SignalExtractor> entropy_after_think(const io::RunSpec& spec) {
+  return std::make_unique<EntropyAfterThink>(prompt_variant(spec, "eat.prefix"));
 }
 
 const ExtractorRegistry& builtin_extractors() {
   static const ExtractorRegistry registry = {
       {"answer_stability@1", [](const io::RunSpec& spec) { return answer_stability(spec, 64); }},
+      {"eat@1", entropy_after_think},
       {"next_token_entropy@1",
        [](const io::RunSpec&) { return std::make_unique<NextTokenEntropy>(); }},
   };

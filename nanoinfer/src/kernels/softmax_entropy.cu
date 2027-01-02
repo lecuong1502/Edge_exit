@@ -13,11 +13,12 @@ constexpr int kPerThread = 8;
 constexpr int kChunk = kThreads * kPerThread;
 
 // The numbers kept per chunk, as scratch [rows, chunks, 3].
+// kTop is the largest logit itself, before the temperature divides it.
 enum : int { kTop = 0, kSum = 1, kWeighted = 2, kNumStats = 3 };
 
 // One block per (chunk, row).
 __global__ void chunk_kernel(const float* __restrict__ logits, int vocab, int chunks,
-                             double* __restrict__ stats) {
+                             float temperature, double* __restrict__ stats) {
   __shared__ float warp_top[kWarps];
   __shared__ double warp_s[kWarps], warp_t[kWarps];
   const int tid = threadIdx.x, warp = tid / kLanes, lane = tid % kLanes;
@@ -42,7 +43,7 @@ __global__ void chunk_kernel(const float* __restrict__ logits, int vocab, int ch
 #pragma unroll
   for (int i = 0; i < kPerThread; ++i) {
     if (z[i] == -INFINITY) continue;  // Probability 0: 0 * -inf must count as 0, not NaN.
-    const float d = z[i] - top;
+    const float d = (z[i] - top) / temperature;  // Exact division at temperature 1.
     const double e = static_cast<double>(expf(d));
     s += e;
     t = fma(e, static_cast<double>(d), t);
@@ -63,7 +64,7 @@ __global__ void chunk_kernel(const float* __restrict__ logits, int vocab, int ch
 }
 
 // One block, of one warp, per row.
-__global__ void merge_kernel(const double* __restrict__ stats, int chunks,
+__global__ void merge_kernel(const double* __restrict__ stats, int chunks, double temperature,
                              float* __restrict__ logsumexp, float* __restrict__ entropy) {
   const int row = blockIdx.x, lane = threadIdx.x;
   const double* in = stats + static_cast<std::size_t>(row) * chunks * kNumStats;
@@ -79,7 +80,7 @@ __global__ void merge_kernel(const double* __restrict__ stats, int chunks,
     const double* chunk = in + c * kNumStats;
     if (chunk[kSum] == 0.0) continue;  // Every logit of the chunk is -inf.
     // Rescale from the chunk's largest logit to the row's: z - top = (z - m) + shift.
-    const double shift = chunk[kTop] - top;
+    const double shift = (chunk[kTop] - top) / temperature;
     const double scale = exp(shift);
     s = fma(scale, chunk[kSum], s);
     t = fma(scale, fma(shift, chunk[kSum], chunk[kWeighted]), t);
@@ -88,7 +89,7 @@ __global__ void merge_kernel(const double* __restrict__ stats, int chunks,
   t = warp_sum(t);
   if (lane == 0) {
     const double log_s = log(s);
-    logsumexp[row] = static_cast<float>(top + log_s);
+    logsumexp[row] = static_cast<float>(top / temperature + log_s);
     entropy[row] = static_cast<float>(log_s - t / s);
   }
 }
@@ -100,12 +101,15 @@ std::size_t softmax_entropy_scratch_size(int vocab, int rows) {
 }
 
 void softmax_entropy(const float* logits, int vocab, int rows, double* scratch, float* logsumexp,
-                     float* entropy, cudaStream_t stream) {
+                     float* entropy, cudaStream_t stream, float temperature) {
   require(vocab > 0 && rows > 0, "softmax_entropy: vocab and rows must be > 0");
+  require(temperature > 0.0f && temperature < INFINITY,
+          "softmax_entropy: the temperature must be finite and > 0");
   const int chunks = div_ceil(vocab, kChunk);
-  chunk_kernel<<<dim3(chunks, rows), kThreads, 0, stream>>>(logits, vocab, chunks, scratch);
+  chunk_kernel<<<dim3(chunks, rows), kThreads, 0, stream>>>(logits, vocab, chunks, temperature,
+                                                            scratch);
   check_launch("softmax_entropy");
-  merge_kernel<<<rows, kLanes, 0, stream>>>(scratch, chunks, logsumexp, entropy);
+  merge_kernel<<<rows, kLanes, 0, stream>>>(scratch, chunks, temperature, logsumexp, entropy);
   check_launch("softmax_entropy merge");
 }
 
