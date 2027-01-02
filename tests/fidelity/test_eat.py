@@ -12,6 +12,7 @@ from edgeexit.manifest import ManifestError, file_sha256, new_manifest, write_ma
 
 @pytest.fixture(scope="module")
 def tok():
+    pytest.importorskip("transformers")
     # As in the R1-Distill tokenizers, "<think>" is not skipped as a special token.
     return tiny_tokenizer(think_special=False)
 
