@@ -713,7 +713,14 @@ Every method with public reference code passes both levels on R1-Distill-Qwen-1.
 
   Against the script's sampling, one config is outside the 5 points: `deer_paper@1` at λ = 0.95, by 6.0; the other five are within both limits. On the whole traces, both sides have the same 2,806 cues, and our geometric mean differs from the reference's by 0.019 on average, where the text before the inducer is tokenized together with it (§7).
 
-Methods without reference code are marked "reimplemented from paper", with every interpretation listed in the appendix. The reference code runs only in the Python tier (`edgeexit/fidelity/`). For Dynasor-CoT, the check also reports how often token-ID answer comparison and string comparison disagree (ADR-0006).
+**Dynasor-CoT** (`python -m edgeexit.fidelity.dynasor`, #28; not run yet). `--code` names a checkout of hao-ai-lab/Dynasor at 0d2f1b9, which the tool verifies. The loop of `dynasor/core/cot.py` runs as it is, with a client that plays back a stored trace and answers its probes; the module's docstring lists what differs around it.
+- Random numbers: the reference's probes draw those of our sampler for the same checkpoint (§4.3), so the two sides differ by their methods and not by luck.
+- Signal level: three checkpoints from each of the first 30 MATH-500 traces, after at most 4,096 tokens, with identical token IDs: two with a usable answer on our side and one without, where there are such. An answer has no distance, so the tolerance is in which prefixes count. One is left out if some token of the FP32 probe changes when its random number and top-p each move by 0.02, or if the reference's own BF16 and FP32 probes differ: there, rounding alone can change the answer. On the others, at least 30, every answer must equal the reference's in FP32 as text, without the spaces around it.
+- Outcome level: both sides decide on the same 100 stored traces with k = 2, 3, 5, and 8 (`configs/sweeps/dynasor_fidelity.json`). The reference decides from its own probes, text, and tokenization, and exits 64 tokens after the probe that decides (§7), so this level includes the deviations in rule timing, first checkpoint, and comparison. NanoInfer generates the exit answers of both sides, with the exit suffix `dynasor`. Every k must pass. The report also gives the reference's reduction without the lag, and how many of the answers it prints itself are correct.
+- Answer comparison (ADR-0006): on our own answers, over the checkpoints whose last k are all usable, how often token IDs, text, and the code's `eqaul_group()` find them equal. The differences are the disagreement rates.
+- Steps: those of EAT, with `dynasor@1`, and a run directory under `data/fidelity/dynasor/`.
+
+Methods without reference code are marked "reimplemented from paper", with every interpretation listed in the appendix. The reference code runs only in the Python tier (`edgeexit/fidelity/`).
 
 ---
 
