@@ -183,6 +183,15 @@ class InsertedString:
 
 
 @dataclass(frozen=True)
+class StopStrings:
+    """Strings at whose first occurrence in its text a side branch stops."""
+
+    name: str
+    strings: list[str]
+    source: str
+
+
+@dataclass(frozen=True)
 class Cue:
     name: str
     text: str
@@ -207,6 +216,7 @@ class RunSpecConfig:
     cue_sets: dict[str, list[str]]
     branch_kinds: dict[str, BranchKind] = field(default_factory=dict)
     prompt_variants: dict[str, InsertedString] = field(default_factory=dict)
+    stop_strings: list[StopStrings] = field(default_factory=list)
 
 
 MAX_VARIANTS = 256  # the 8-bit variant field of a side-branch ID (SPEC §4.3)
@@ -244,6 +254,14 @@ def load_runspec_config(path: Path = CONFIG_DIR / "runspec.yaml") -> RunSpecConf
     codes = [k.code for k in kinds.values()]
     if len(set(codes)) != len(codes) or not all(1 <= c < 128 for c in codes):
         raise ConfigError(f"{path}: branch kind codes must be unique and in 1..127")
+    stops = [
+        StopStrings(s["name"], [str(t) for t in s["strings"]], s.get("source", ""))
+        for s in raw.get("stop_strings", [])
+    ]
+    if len({s.name for s in stops}) != len(stops) or not all(s.strings for s in stops):
+        raise ConfigError(f"{path}: stop_strings need unique names and at least one string each")
+    if any(t == "" for s in stops for t in s.strings):
+        raise ConfigError(f"{path}: a stop string must not be empty")
     return RunSpecConfig(
         think_end=raw["think_end"],
         step_boundary=raw["step_boundary"],
@@ -254,4 +272,5 @@ def load_runspec_config(path: Path = CONFIG_DIR / "runspec.yaml") -> RunSpecConf
         cue_sets=cue_sets,
         branch_kinds=kinds,
         prompt_variants={s.name: s for s in _strings(path, raw, "prompt_variants")},
+        stop_strings=stops,
     )

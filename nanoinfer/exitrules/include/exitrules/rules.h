@@ -9,8 +9,8 @@
 // between machines.
 //
 // The rules are written from the papers below, and from their code where a rule says so. The
-// numbers are those of docs/RESEARCH_PLAN.md; docs/research/core-papers.md has the details. No
-// method has passed its fidelity check yet (docs/SPEC.md §8).
+// numbers are those of docs/RESEARCH_PLAN.md; docs/research/core-papers.md has the details, and
+// docs/SPEC.md §8 the methods that have passed their fidelity check.
 //   [2]  C. Yang, Q. Si et al. Dynamic Early Exit in Reasoning Models. arXiv:2504.15895.
 //   [9]  Y. Fu, J. Chen, Y. Zhuang, Z. Fu, I. Stoica, H. Zhang. Reasoning Without Self-Doubt: More
 //        Efficient Chain-of-Thought Through Certainty Probing. ICLR 2025 Workshop FM-Wild.

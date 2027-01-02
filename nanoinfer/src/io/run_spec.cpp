@@ -90,6 +90,26 @@ std::vector<std::vector<std::int32_t>> inserted(const JsonValue& array, std::int
   return out;
 }
 
+StopTable stop_table(const JsonValue& v, std::int64_t vocab_size) {
+  const std::int64_t states = v.at("states").as_int64();
+  if (states < 1 || states > 1024) throw std::runtime_error(v.path() + ": not a stop table");
+  StopTable out{.states = static_cast<std::int32_t>(states), .next = {}};
+  for (const JsonValue& row : v.at("tokens").elements()) {
+    const auto cells = row.elements();
+    if (std::ssize(cells) != states + 1) {
+      throw std::runtime_error(row.path() + ": not a next state for each state");
+    }
+    std::vector<std::int32_t> next;
+    for (std::size_t i = 1; i < cells.size(); ++i) {
+      const std::int64_t state = cells[i].as_int64();
+      if (state < -1 || state >= states) throw std::runtime_error(row.path() + ": no such state");
+      next.push_back(static_cast<std::int32_t>(state));
+    }
+    out.next.emplace(token_id(cells[0], vocab_size), std::move(next));
+  }
+  return out;
+}
+
 // What the signal pass and exit-answer generation read.
 void read_branches(const JsonValue& spec, RunSpec& out) {
   out.step_boundary_ids = token_ids(spec.at("step_boundary_ids"), out.vocab_size);
@@ -113,6 +133,11 @@ void read_branches(const JsonValue& spec, RunSpec& out) {
         throw std::runtime_error(row.path() + ": not a brace token");
       }
       out.brace_tokens->emplace(static_cast<std::int32_t>(id), t);
+    }
+  }
+  if (const auto stops = spec.find("stop_strings")) {
+    for (const JsonValue& v : stops->elements()) {
+      out.stop_strings[std::string(v.at("name").as_string())] = stop_table(v, out.vocab_size);
     }
   }
   out.probe_prompts = inserted(spec.at("probe_prompts"), out.vocab_size);

@@ -118,8 +118,26 @@ std::unique_ptr<SignalExtractor> answer_stability(const io::RunSpec& spec, std::
 // spec has no such prompt.
 std::unique_ptr<SignalExtractor> entropy_after_think(const io::RunSpec& spec);
 
+// DEER: C. Yang, Q. Si et al., Dynamic Early Exit in Reasoning Models, arXiv:2504.15895. Before
+// each "Wait", a side branch runs the answer inducer "deer.inducer" and decodes a greedy trial
+// answer of at most 20 tokens, which ends at a stop string of the code ("deer.trial_answer"). The
+// value is the mean probability of its tokens after the first. The rule is exitrules::Threshold.
+//
+// Reimplemented from the paper and its reference code (iie-ycx/DEER at c9dd19f, MIT,
+// vllm-deer.py), none of it copied but the strings. The two disagree, so there are two versions:
+// - kCode, the script's defaults for R1-Distill models: the arithmetic mean, and only the first 10
+//   cues of a trace (--max_judge_steps);
+// - kPaper: the geometric mean (Eq. 4), at every cue (Alg. 1).
+// docs/SPEC.md §7 lists the deviations; the largest is that the script samples the trial answer at
+// temperature 1, where the paper decodes greedily. Throws std::invalid_argument if the run spec
+// lacks the cue set, the stop strings, or the prompt.
+enum class DeerVersion { kCode, kPaper };
+std::unique_ptr<SignalExtractor> trial_answer_confidence(const io::RunSpec& spec,
+                                                         DeerVersion version);
+
 // The extractors of the engine:
 // - eat@1: entropy_after_think();
+// - deer@1 and deer_paper@1: trial_answer_confidence(), as in the code and as in the paper;
 // - answer_stability@1: answer_stability() after every 64 tokens, Dynasor's interval;
 // - next_token_entropy@1: the entropy of the model's next token at every token, for analysis. It is
 //   no method's signal.

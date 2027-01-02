@@ -8,8 +8,9 @@ are what the engine appends.
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from dataclasses import dataclass
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from edgeexit.runspec.config import Cue
 
@@ -89,6 +90,37 @@ def brace_tokens(table: TokenTable) -> list[list[int | None]]:
         keep = first.setdefault(before, i) if close and before.strip("{} \t\r\n") else None
         rows.append([i, low, depth, keep])
     return rows
+
+
+def emitted_texts(tok: PreTrainedTokenizerBase, table: TokenTable) -> list[str]:
+    """What each token adds to the decoded output: nothing for a special token."""
+    added = {i: text for text, i in tok.get_added_vocab().items()}
+    special = set(tok.all_special_ids)
+    return [
+        t if t is not None else "" if i in special else added[i] for i, t in enumerate(table.texts)
+    ]
+
+
+def stop_table(texts: Sequence[str], strings: Sequence[str]) -> dict[str, Any]:
+    """How a decoder that sees only token IDs finds the first token that completes a stop string.
+
+    It is in state 0 at the start. ``tokens`` holds one row per token, ``[id, next state from state
+    0, from state 1, ...]``, where -1 means that one of ``strings`` has now occurred in the text.
+    After a token without a row the state is 0. A state stands for the end of the text so far that
+    could begin a stop string. ``texts`` holds the text of every token, by ID.
+    """
+    starts = {s[:n] for s in strings for n in range(len(s))}
+    states = sorted(p for p in starts if not any(s in p for s in strings))  # "" is the first.
+    index = {p: k for k, p in enumerate(states)}
+
+    def step(state: str, text: str) -> int:
+        seen = state + text
+        if any(s in seen for s in strings):
+            return -1
+        return next(index[seen[n:]] for n in range(len(seen) + 1) if seen[n:] in index)
+
+    rows = ([i, *(step(p, text) for p in states)] for i, text in enumerate(texts))
+    return {"states": len(states), "tokens": [row for row in rows if any(row[1:])]}
 
 
 def _normalize_word(token_text: str) -> str:

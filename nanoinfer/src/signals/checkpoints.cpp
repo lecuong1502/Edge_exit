@@ -36,6 +36,24 @@ std::vector<Checkpoint> at_cues(const CheckpointRule& rule, const io::RunSpec& s
   return out;
 }
 
+std::vector<Checkpoint> every_checkpoint(const CheckpointRule& rule, const io::RunSpec& spec,
+                                         std::span<const std::int32_t> output_ids,
+                                         std::int64_t last_exit_pos) {
+  if (rule.kind == CheckpointKind::kCue) return at_cues(rule, spec, output_ids, last_exit_pos);
+  if (rule.kind == CheckpointKind::kEveryN && rule.n < 1) refuse("every_n needs a positive n");
+  std::vector<Checkpoint> out;
+  const auto size = static_cast<std::int64_t>(output_ids.size());
+  for (std::int64_t p = 1; p <= std::min(last_exit_pos, size); ++p) {
+    const bool here = rule.kind == CheckpointKind::kEveryToken ||
+                      (rule.kind == CheckpointKind::kEveryN && p % rule.n == 0) ||
+                      (rule.kind == CheckpointKind::kStep &&
+                       std::ranges::find(spec.step_boundary_ids, output_ids[p - 1]) !=
+                           spec.step_boundary_ids.end());
+    if (here) out.push_back({.position = p, .exit_position = p});
+  }
+  return out;
+}
+
 }  // namespace
 
 std::string_view kind_name(CheckpointKind kind) {
@@ -77,18 +95,10 @@ CheckpointRule parse_checkpoint_rule(std::string_view text) {
 std::vector<Checkpoint> place_checkpoints(const CheckpointRule& rule, const io::RunSpec& spec,
                                           std::span<const std::int32_t> output_ids,
                                           std::int64_t last_exit_pos) {
-  if (rule.kind == CheckpointKind::kCue) return at_cues(rule, spec, output_ids, last_exit_pos);
-  if (rule.kind == CheckpointKind::kEveryN && rule.n < 1) refuse("every_n needs a positive n");
-  std::vector<Checkpoint> out;
-  const auto size = static_cast<std::int64_t>(output_ids.size());
-  for (std::int64_t p = 1; p <= std::min(last_exit_pos, size); ++p) {
-    const bool here = rule.kind == CheckpointKind::kEveryToken ||
-                      (rule.kind == CheckpointKind::kEveryN && p % rule.n == 0) ||
-                      (rule.kind == CheckpointKind::kStep &&
-                       std::ranges::find(spec.step_boundary_ids, output_ids[p - 1]) !=
-                           spec.step_boundary_ids.end());
-    if (here) out.push_back({.position = p, .exit_position = p});
-  }
+  if (rule.limit && *rule.limit < 1) refuse("the limit must be positive");
+  auto out = every_checkpoint(rule, spec, output_ids, last_exit_pos);
+  if (rule.limit && std::ssize(out) > *rule.limit)
+    out.resize(static_cast<std::size_t>(*rule.limit));
   return out;
 }
 
