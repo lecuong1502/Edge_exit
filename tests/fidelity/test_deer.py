@@ -7,16 +7,13 @@ from tiny_tokenizer import tiny_tokenizer
 
 from edgeexit.fidelity import common, deer
 from edgeexit.manifest import file_sha256
+from edgeexit.runspec.patterns import encode
 
 
 @pytest.fixture(scope="module")
 def tok():
     pytest.importorskip("transformers")
     return tiny_tokenizer(think_special=False)
-
-
-def encode(tok, text):
-    return tok(text, add_special_tokens=False)["input_ids"]
 
 
 def test_cues_are_cut_out_of_the_text_where_the_engine_has_its_checkpoints(tok):
@@ -55,13 +52,15 @@ def test_the_reference_exits_at_the_first_cue_above_the_threshold_within_its_lim
     assert deer.reference_exit(late, config("deer_paper@1", 0.9)) == 110
 
 
-def prefix(ours, margin=1.0):
+def prefix(ours, margin=1.0, bf16=(5, 6)):
     side = {"avg1": 0.8, "avg2": 0.7}
     return {
         "nanoinfer": {"avg1": ours, "avg2": 0.7},
         "reference_bf16": {k: v + 0.01 for k, v in side.items()},
         "reference_fp32": side,
         "margin": margin,
+        "trial_bf16": list(bf16),
+        "trial_fp32": [5, 6],
     }
 
 
@@ -69,9 +68,11 @@ def test_the_signal_level_leaves_out_near_ties_and_checks_both_means():
     got = deer.signal_levels([prefix(0.81)] * 30 + [prefix(0.1, margin=0.1)] * 5)
     assert got["near_ties_left_out"] == 5
     assert got["deer@1"]["passed"] and got["deer_paper@1"]["passed"]
-    got = deer.signal_levels([prefix(0.9)] * 30)
+    # Nor does a trial answer that the reference itself changes in BF16 widen the tolerance.
+    other = prefix(0.8, bf16=(5, 7)) | {"reference_bf16": {"avg1": 0.1, "avg2": 0.1}}
+    got = deer.signal_levels([prefix(0.9)] * 30 + [other])
     assert not got["deer@1"]["passed"] and got["deer_paper@1"]["passed"]
-    with pytest.raises(ValueError, match="at least 30"):
+    with pytest.raises(ValueError, match="asks for 30"):
         deer.signal_levels([prefix(0.8)] * 20 + [prefix(0.8, margin=0.1)] * 20)
 
 
@@ -122,7 +123,12 @@ def test_sampled_trials_are_reported_beside_the_check_and_do_not_decide_it(tmp_p
     assert not any(r["passed"] for r in got["as_scripted"])
     assert got["whole_traces"]["mean_absolute_difference"] == pytest.approx(0.01)
     with pytest.raises(ValueError, match="deer_fidelity"):
-        deer.report(tmp_path, exits[:6], tmp_path, tmp_path)
+        deer.report(tmp_path, exits[1:], tmp_path, tmp_path)
+    # Another sweep is refused before the exit answers are generated, not after.
+    configs = (tmp_path / "configs.jsonl").read_text().splitlines(keepends=True)
+    (tmp_path / "configs.jsonl").write_text("".join(configs[:5]))
+    with pytest.raises(ValueError, match="deer_fidelity"):
+        deer.read_exits(tmp_path, tmp_path, tmp_path)
 
 
 STAND_IN = """

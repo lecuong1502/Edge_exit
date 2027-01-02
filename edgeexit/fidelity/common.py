@@ -36,6 +36,7 @@ TRACES = 100
 # Signal level: prefixes with identical token IDs, run by the reference in BF16 and in FP32. The
 # tolerances follow the golden files' rule (SPEC §6.8): a factor times the reference's own BF16 gap.
 PREFIX_QUERIES = 30
+MIN_PREFIXES = 30
 PREFIXES_PER_QUERY = 2
 MAX_PREFIX_TOKENS = 4096  # FP32 runs on the CPU.
 TOLERANCE_SAFETY = 4.0
@@ -86,17 +87,21 @@ def new_cache() -> Any:
     return Cache()
 
 
-def choose_prefixes(positions: Sequence[int], prompt_tokens: int) -> list[int]:
-    """Up to PREFIXES_PER_QUERY checkpoints of a trace, spread over those short enough."""
+def choose_prefixes(
+    positions: Sequence[int], prompt_tokens: int, count: int = PREFIXES_PER_QUERY
+) -> list[int]:
+    """Up to ``count`` checkpoints of a trace, spread over those short enough."""
     fit = [p for p in positions if prompt_tokens + p <= MAX_PREFIX_TOKENS]
-    n = min(PREFIXES_PER_QUERY, len(fit))
+    n = min(count, len(fit))
     return [fit[(2 * i + 1) * len(fit) // (2 * n)] for i in range(n)]
 
 
 def signal_level(prefixes: Sequence[Mapping[str, Any]], unit: str) -> dict[str, Any]:
     """Our value against the reference on identical token IDs."""
-    if len(prefixes) < 30:
-        raise ValueError(f"SPEC §8 asks for at least 30 prefixes, and there are {len(prefixes)}")
+    if len(prefixes) < MIN_PREFIXES:
+        raise ValueError(
+            f"SPEC §8 asks for at least {MIN_PREFIXES} prefixes, and there are {len(prefixes)}"
+        )
     gaps = [abs(p["reference_bf16"] - p["reference_fp32"]) for p in prefixes]
     errors = [abs(p["nanoinfer"] - p["reference_fp32"]) for p in prefixes]
     max_tolerance = TOLERANCE_SAFETY * max(gaps)
@@ -165,6 +170,7 @@ class Exits(NamedTuple):
     reference: dict[int, int | None]  # By query_id.
     ours: dict[int, int | None]
     extractor: str = ""
+    gated: bool = True  # Whether the check must pass on it, or only reports it.
 
 
 # Where the reference exits on one record of reference.jsonl under one record of configs.jsonl, in
@@ -300,15 +306,21 @@ def main(check: Check, argv: list[str] | None = None) -> int:
 
 
 def results(
-    out: Path, command: str, reference_commit: str, signals: Path, manifest: Mapping[str, Any]
+    out: Path,
+    command: str,
+    commit: str,
+    reference_commit: str,
+    signals: Path,
+    manifest: Mapping[str, Any],
 ) -> dict[str, Any]:
-    """results.json of a reference run, whose data files are written."""
+    """results.json of a reference run, whose data files are written. ``commit`` is ours when the
+    run started."""
     import torch
     import transformers
 
     return {
         "run_id": out.name,
-        "nanoinfer_commit": repo_commit(),
+        "nanoinfer_commit": commit,
         "command": command,
         "reference_commit": reference_commit,
         **{f: manifest[f] for f in (*SETUP, "model_revision", "split", "seeds")},

@@ -45,7 +45,7 @@ arXiv:2504.15895v3 (2025-09-28). ICLR 2026 poster (OpenReview). Code: iie-ycx/DE
 - Paper (Eq. 4): geometric mean.
 - Code: `--policy` selects `min`, `avg1` (arithmetic mean), or `avg2` (geometric mean). The defaults differ by script: `vllm-deer.py` (R1-Distill) defaults to `avg1`, and `vllm-deer-qwen3.py` defaults to `avg2`. The README uses `avg1` for R1-Distill-14B and `avg2` for Qwen3-4B.
 - The paper compares both means (Table 7), finds that the arithmetic one exits too early, and recommends the geometric one.
-- Code: the mean skips the first generated token and covers the rest up to and with the token that completes a stop string (`}` followed by a newline, `.`, `\\` or `}`, or preceded by a space or `)`; a bare `}` does not stop). The trial answer is capped at 20 tokens (`--prob_check_max_tokens`).
+- Code: the mean skips the first generated token and covers the rest up to and with the token that completes a stop string (`}` followed by a newline, `.`, `\` or `}`, or preceded by a space or `)`; a bare `}` does not stop). The trial answer is capped at 20 tokens (`--prob_check_max_tokens`).
 - Code: `vllm-deer.py` leaves the temperature of the trial answer commented out, so vLLM samples it at temperature 1, and the confidence uses the sampled tokens' probabilities. The paper and `vanilla_deer.py` decode greedily.
 - Code: only the first 10 cues are checked (`--max_judge_steps`); the paper does not mention a limit.
 - Code for Qwen3: the trial answer stops at `</think>`, and its confidence is 0 if it does not get there.

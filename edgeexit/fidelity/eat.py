@@ -239,7 +239,8 @@ def run_reference(code: Path, signals: Path, queries: int, root: Path, command: 
     outputs = {t["query_id"]: t["output_ids"] for t in read_lines(traces_dir / "traces.jsonl")}
 
     tok = AutoTokenizer.from_pretrained(manifest["model_id"], revision=manifest["model_revision"])
-    out = root / f"eat-{datetime.now():%Y%m%d-%H%M%S}-{repo_commit()[:7]}"
+    commit = repo_commit()
+    out = root / f"eat-{datetime.now():%Y%m%d-%H%M%S}-{commit[:7]}"
     out.mkdir(parents=True)
 
     model = common.load_model(manifest, torch.bfloat16, "cuda")
@@ -278,7 +279,7 @@ def run_reference(code: Path, signals: Path, queries: int, root: Path, command: 
         prefix["reference_fp32"] = reference_entropy(generation, model, prefix.pop("ids"))
         print(f"[{i + 1}/{len(prefixes)}] FP32 prefix", flush=True)
     write_lines(out / "prefixes.jsonl", prefixes)
-    results = common.results(out, command, REFERENCE_COMMIT, signals, manifest)
+    results = common.results(out, command, commit, REFERENCE_COMMIT, signals, manifest)
     (out / "results.json").write_text(json.dumps(results, indent=2) + "\n")
     return out
 
