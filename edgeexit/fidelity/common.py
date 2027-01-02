@@ -23,6 +23,7 @@ from edgeexit.analysis.curves import read_lines, traces_pin, upstream
 from edgeexit.manifest import MANIFEST_NAME, ManifestError, file_sha256, read_manifest, repo_commit
 
 if TYPE_CHECKING:
+    import torch
     from transformers import PreTrainedTokenizerBase
 
 # What the check is about (SPEC §8).
@@ -85,6 +86,30 @@ def new_cache() -> Any:
                 super().crop(drop)
 
     return Cache()
+
+
+class Prefixes:
+    """A model after growing prefixes of one trace, which share a KV cache."""
+
+    def __init__(self, model: Any):
+        self.model = model
+        self.cache, self.held = new_cache(), []  # The tokens in the cache.
+
+    def logits(self, ids: Sequence[int]) -> torch.Tensor:
+        """Those of the token after ``ids``, in FP32."""
+        import torch
+
+        same = len(self.held) if list(ids[: len(self.held)]) == self.held else 0
+        same = min(same, len(ids) - 1)
+        while same < min(len(self.held), len(ids) - 1) and self.held[same] == ids[same]:
+            same += 1
+        self.cache.crop(same)
+        with torch.inference_mode():
+            for start in range(same, len(ids), 1024):
+                part = torch.tensor([ids[start : start + 1024]], device=self.model.device)
+                out = self.model(part, past_key_values=self.cache, use_cache=True, logits_to_keep=1)
+        self.held = list(ids)
+        return out.logits[0, -1].float()
 
 
 def choose_prefixes(

@@ -83,7 +83,9 @@ Dynasor-CoT: ICLR 2025 Workshop FM-Wild (ML Anthology, OpenReview). Certaindex: 
 **Notes for us.**
 - Probe type P1, about 20 decoded tokens every 64 tokens. This is the most probe-heavy method in the matrix.
 - Probes are *sampled*. Resolved by ADR-0009 (2026-12-12): the sampler key includes a branch ID derived from the fork position, so probes are sampled as in the reference code and stay replay-exact.
-- The hesitation-word check is a substring test on decoded text. Under ADR-0006 the engine sees only token IDs, so this needs a token-ID formulation. The fidelity check should report how often it disagrees with the string version (SPEC §8 already asks this for answer comparison).
+- The hesitation-word check is a substring test on decoded text. Since #28 the engine makes the same test with a table over token IDs (SPEC §6.2, `stop_strings`), so there is no disagreement to report; only the answer comparison has one.
+- Code (`dynasor/core/cot.py`, read for #28): the probe after p tokens is sent together with the request for tokens p to p + 64, and is read after them. So the code probes at 0, 64, 128, ..., and exits 64 tokens after the probe that decided it.
+- Code: the servers (`dynasor/cli/vllm_server.py`, `sglang_server.py`) do not compare the answers: `should_early_exit()` in `dynasor/core/entropy.py` ends in `return True` where `return False` seems meant.
 
 ## EAT: Entropy After `</think>` [11]
 
