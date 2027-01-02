@@ -653,10 +653,21 @@ Every method with public reference code passes both levels on R1-Distill-Qwen-1.
 1. **Signal level.** The reference code and NanoInfer receive identical prefixes (identical token IDs, at least 30 prefixes from MATH-500), and the signal values must agree within a BF16 tolerance stated per signal.
 2. **Outcome level.** On 100 MATH-500 queries, token reduction must agree within 5 percentage points, and accuracy must fall within the bootstrap 95% CI of the reference.
 
-**EAT** (`python -m edgeexit.fidelity.eat`, #26; not run yet). `--code` names a checkout of xidulu/EAT at 93a46f7, which the tool verifies. Its entropy and exit functions are called as they are; the module's docstring lists what differs around them.
+**EAT** (`python -m edgeexit.fidelity.eat`, #26; passed, see the result below). `--code` names a checkout of xidulu/EAT at 93a46f7, which the tool verifies. Its entropy and exit functions are called as they are; the module's docstring lists what differs around them.
 - Signal level: 60 prefixes, two from each of the first 30 MATH-500 traces, of at most 4,096 tokens. NanoInfer's value is compared with the reference's in FP32. The tolerance follows §6.8: the largest and the mean error are each at most 4 times those of the reference in BF16.
 - Outcome level: both sides decide on the same 100 stored traces with the code's rule, α = 0.2, and the seven δ of `configs/sweeps/eat_fidelity.json`. The reference decides from its own signal, with its own strings and tokenization, so this level includes every deviation of §7. It drops single newlines from the first and the last line, which ours keeps. Reduction counts reasoning tokens. NanoInfer generates the exit answers of both sides, with exit suffix 0, so that only the exits differ; the paper samples 128 answers per exit instead. Every δ must pass.
 - Steps: `nanoinfer signals` with `eat@1`; `reference`, into a new run directory `data/fidelity/eat/<run-id>/` with `results.json`, `reference.jsonl`, and `prefixes.jsonl`; `edgeexit-replay` with the sweep; `requests`, `nanoinfer answers`, and `edgeexit.eval.labels`; then `report`, which adds `report.json`. `report` refuses other traces, fewer than 100 of them, and another sweep.
+- Result (run `eat-20270102-001838-bd81220`, `report.json`; labels `labels-20270102-091108-bd81220`): **passed**. Signal level: the largest error is 0.096 bits (tolerance 0.441) and the mean error 0.020 bits (tolerance 0.107). Outcome level, in percent over the same 100 traces:
+
+  | δ | reduction, reference | reduction, ours | accuracy, reference [95% CI] | accuracy, ours |
+  |---|---|---|---|---|
+  | 1 | 75.7 | 75.1 | 81 [73, 88] | 77 |
+  | 2^-2 | 75.2 | 74.6 | 80 [72, 88] | 76 |
+  | 2^-4 | 72.9 | 72.5 | 78 [70, 86] | 78 |
+  | 2^-6 | 63.8 | 63.5 | 80 [72, 88] | 80 |
+  | 2^-8 | 49.8 | 51.1 | 82 [74, 89] | 83 |
+  | 2^-10 | 30.1 | 30.0 | 85 [78, 92] | 85 |
+  | 2^-12 | 25.4 | 25.7 | 82 [74, 89] | 84 |
 
 Methods without reference code are marked "reimplemented from paper", with every interpretation listed in the appendix. The reference code runs only in the Python tier (`edgeexit/fidelity/`). For Dynasor-CoT, the check also reports how often token-ID answer comparison and string comparison disagree (ADR-0006).
 
